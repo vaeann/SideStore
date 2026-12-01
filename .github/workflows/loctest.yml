@@ -17,12 +17,15 @@ jobs:
       - name: Build LocTest
         run: |
           set -o pipefail
-          xcodebuild -project LocTest/LocTest.xcodeproj -target LocTest -configuration Release -sdk iphoneos -derivedDataPath "$PWD/build/DD" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 | tee build.log | tail -5
-          test -d build/DD/Build/Products/Release-iphoneos/LocTest.app
+          xcodebuild -project LocTest/LocTest.xcodeproj -target LocTest -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 | tee build.log | tail -5
+          APP=$(find ~/Library/Developer/Xcode/DerivedData -type d -name "LocTest.app" -path "*Release-iphoneos*" | head -1)
+          echo "APP=$APP"
+          test -n "$APP"
+          mkdir -p build && cp -R "$APP" build/LocTest.app
       - name: Package IPA
         run: |
           mkdir -p build/Payload
-          cp -R build/DD/Build/Products/Release-iphoneos/LocTest.app build/Payload/
+          cp -R build/LocTest.app build/Payload/
           cd build && zip -qry LocTest.ipa Payload
       - name: Upload IPA
         uses: actions/upload-artifact@v4

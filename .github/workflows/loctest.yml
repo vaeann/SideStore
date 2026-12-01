@@ -1,0 +1,37 @@
+name: LocTest
+
+on:
+  push:
+    branches: [loctest]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Xcode
+        uses: maxim-lobanov/setup-xcode@v1.6.0
+        with:
+          xcode-version: "27.2"
+      - name: Build LocTest
+        run: |
+          set -o pipefail
+          xcodebuild -project LocTest/LocTest.xcodeproj -target LocTest -configuration Release -sdk iphoneos -derivedDataPath "$PWD/build/DD" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 | tee build.log | tail -5
+          test -d build/DD/Build/Products/Release-iphoneos/LocTest.app
+      - name: Package IPA
+        run: |
+          mkdir -p build/Payload
+          cp -R build/DD/Build/Products/Release-iphoneos/LocTest.app build/Payload/
+          cd build && zip -qry LocTest.ipa Payload
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: LocTest-ipa
+          path: build/LocTest.ipa
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: LocTest-build-log
+          path: build.log

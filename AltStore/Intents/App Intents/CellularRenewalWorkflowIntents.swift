@@ -97,6 +97,10 @@ enum CellularWorkflowHandoff
         var cellularEnabled: Bool
         var finished: Bool
         var boolValue: Bool
+        // 刷新全部（工作流版）专用：成功数与失败原因。旧纸条没有
+        // 这两个字段也能解（可选），四个老口不写它们。
+        var refreshedCount: Int?
+        var errorMessage: String?
     }
 
     private static var pendingRequestURL: URL? {
@@ -313,5 +317,144 @@ struct FinishCellularRenewalWorkflowIntent: AppIntent
         let finished = CellularWorkflowCoordinator.shared.finishSession(continuation: effectiveContinuation)
         CellularWorkflowHandoff.writeResultNote(.init(nonce: pending?.nonce, kind: "finish", continuation: effectiveContinuation, cellularEnabled: true, finished: finished, boolValue: finished))
         return .result(value: finished)
+    }
+}
+
+// MARK: - 刷新全部应用（工作流版）
+//
+// Ann 2026-12-05 拍板重写：上游「刷新所有应用」在二合一冷启动下
+// 一直死（链条太长：代理口 → XPC 监听 → 拉客人 → 回连 → 下令 →
+// 客人转交真口，多手交接、报错还看不见；已修对走错门、名单变空、
+// 中间人三处仍死）。改走本文件四个工作流口同款的路：LC 代理口经
+// 已验冷跑的转发通道把活儿递进 guest，guest 里直接在本进程跑完
+// 整条刷新管线，结果经结果纸条 + 抛错回带——错误原文能回到快捷
+// 指令，不再是泛化的「App 出现问题」。
+//
+// 与上游 RefreshAllAppsIntent 的分工：老口一行不动（独立版继续用
+// 它）；本口是新增动作，两边共用（新代码不存在隔离问题，取名单
+// 两边都用常驻 viewContext + 空编号过滤——老口在独立版上的一次
+// 性上下文取法正是名单变空的病根，新口不重蹈）。
+// 本口没有 27 秒转前台那套（那是老口在客人进程里多半失败的嫌疑
+// 步）：管线跑多久就等多久，外层有 LC 转发通道的 120 秒看门狗
+// 兜底；刷新操作创建不出来时明确抛错回传，绝不像老口那样忘了
+// resume 让 perform 悬空。
+
+@available(iOS 17.0, tvOS 17.0, *)
+struct RefreshAllAppsWorkflowIntent: AppIntent
+{
+    static var title: LocalizedStringResource = "刷新全部应用（工作流）"
+    static var description = IntentDescription("刷新你侧载的应用，防止它们过期。走蜂窝续签工作流同款通道，冷启动可用。")
+    static var openAppWhenRun = false
+
+    init() {}
+
+    func perform() async throws -> some IntentResult & ReturnsValue<Int>
+    {
+        // 宿主语境护栏：与老口同口径抛错，让快捷指令显示中文说明。
+        if CellularWorkflowHostForwarding.isLiveContainerHostContext
+        {
+            throw NSError(domain: "SideStore", code: 1, userInfo: [NSLocalizedDescriptionKey: "SideStore 未在运行，无法刷新应用。请先打开一次 SideStore 再运行此快捷指令。"])
+        }
+
+        let pending = CellularWorkflowHandoff.takePendingRequest()
+        do
+        {
+            let refreshedCount = try await Self.refreshAllApps()
+            debugLog("[RefreshAllWorkflow] Refreshed \(refreshedCount) app(s)")
+            CellularWorkflowHandoff.writeResultNote(.init(nonce: pending?.nonce, kind: "refreshAll", continuation: "", cellularEnabled: false, finished: true, boolValue: true, refreshedCount: refreshedCount, errorMessage: nil))
+            return .result(value: refreshedCount)
+        }
+        catch
+        {
+            // 结果纸条记下失败，错误本身照常抛出：LC 转发侧靠抛错
+            // 把原文带回宿主（纸条的 errorMessage 只作留痕）。
+            debugLog("[RefreshAllWorkflow] Refresh failed: \(error)")
+            CellularWorkflowHandoff.writeResultNote(.init(nonce: pending?.nonce, kind: "refreshAll", continuation: "", cellularEnabled: false, finished: true, boolValue: false, refreshedCount: nil, errorMessage: error.localizedDescription))
+            throw error
+        }
+    }
+
+    /// 在本进程直接跑完整刷新管线，返回成功续签数。任一应用失败
+    /// 即整体抛错（与老口返回值口径一致）；名单为空返回 0。
+    private static func refreshAllApps() async throws -> Int
+    {
+        try await DatabaseManager.shared.start()
+
+        let context = DatabaseManager.shared.viewContext
+        let installedApps: [InstalledApp] = await context.perform {
+            let fetchedApps = InstalledApp.fetchAppsForRefreshingAll(in: context)
+            var usableApps: [InstalledApp] = []
+            usableApps.reserveCapacity(fetchedApps.count)
+            for app in fetchedApps
+            {
+                if app.bundleIdentifier.isEmpty
+                {
+                    debugLog("[RefreshAllWorkflow] Skipping defective installed app record with empty bundleIdentifier (objectID: \(app.objectID.uriRepresentation().absoluteString), name: '\(app.name)', isActive: \(app.isActive))")
+                }
+                else
+                {
+                    usableApps.append(app)
+                }
+            }
+            debugLog("[RefreshAllWorkflow] App selection: fetched \(fetchedApps.count), usable \(usableApps.count) (\(usableApps.map { $0.bundleIdentifier }))")
+            return usableApps
+        }
+
+        if installedApps.isEmpty
+        {
+            return 0
+        }
+
+        // 持有操作到完成回调为止：操作 → 完成闭包 → box → 操作，
+        // AppManager 在回调后释放闭包，环自然断开。
+        final class OperationBox
+        {
+            var operation: BackgroundRefreshAppsOperation?
+        }
+        let box = OperationBox()
+
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int, Error>) in
+            let operation = try? AppManager.shared.backgroundRefresh(installedApps, presentsNotifications: false, refreshAttemptSource: .shortcut) { (result) in
+                box.operation = nil
+                do
+                {
+                    let results = try result.get()
+
+                    var refreshedCount = 0
+                    for (_, appResult) in results
+                    {
+                        switch appResult
+                        {
+                        case .success:
+                            refreshedCount += 1
+
+                        case .failure(let error):
+                            throw error
+                        }
+                    }
+
+                    continuation.resume(returning: refreshedCount)
+                }
+                catch OperationError.noInstalledApps
+                {
+                    continuation.resume(returning: 0)
+                }
+                catch
+                {
+                    continuation.resume(throwing: error)
+                }
+            }
+
+            guard let operation else
+            {
+                // 老口死在这里还忘了 resume（perform 悬空到超时）；
+                // 本口明确抛错，让失败第一时间带原文回去。
+                continuation.resume(throwing: NSError(domain: "SideStore", code: 2, userInfo: [NSLocalizedDescriptionKey: "刷新操作未能启动，请重试；若反复出现请把日志发给开发者。"]))
+                return
+            }
+
+            operation.ignoresServerNotFoundError = false
+            box.operation = operation
+        }
     }
 }

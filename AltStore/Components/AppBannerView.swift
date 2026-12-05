@@ -59,7 +59,16 @@ class AppBannerView: NibView
     var style: Style = .app
     
     private var originalTintColor: UIColor?
-    
+
+    // Row progress display (Ann's fork, 2026-12-05): a fill
+    // layer under the row's content, driven by
+    // MyAppsViewController via the showRowProgress API below.
+    private var progressFillView: UIView?
+    private var progressFillWidthConstraint: NSLayoutConstraint?
+    private var progressFraction: Double = 0
+    private var savedButtonLabelColor: UIColor?
+    private(set) var isShowingRowProgress = false
+
     @IBOutlet var titleLabel: UILabel!
     @IBOutlet var subtitleLabel: UILabel!
     @IBOutlet var iconImageView: AppIconImageView!
@@ -90,6 +99,16 @@ class AppBannerView: NibView
         self.initialize()
     }
     
+    override func layoutSubviews()
+    {
+        super.layoutSubviews()
+
+        if self.isShowingRowProgress
+        {
+            self.progressFillWidthConstraint?.constant = self.bounds.width * CGFloat(self.progressFraction)
+        }
+    }
+
     private func initialize()
     {
         self.accessibilityView.accessibilityTraits.formUnion(.button)
@@ -325,9 +344,10 @@ extension AppBannerView
             self.layoutIfNeeded()
         }
         
-        // Ann's fork (2026-12-05): no longer binds the pill
-        // button's progress — InstallProgressOverlay shows
-        // install progress floating over every page instead.
+        // Ann's fork (2026-12-05): the pill button's own
+        // internal progress bar stays unbound — progress is
+        // drawn on the whole row instead (see showRowProgress
+        // below), driven by MyAppsViewController.
     }
     
     func configure(for source: Source)
@@ -356,6 +376,109 @@ extension AppBannerView
         
         let accessibilityLabel = source.name + "\n" + subtitle
         self.accessibilityLabel = accessibilityLabel
+    }
+}
+
+extension AppBannerView
+{
+    // Ann's fork (2026-12-05): install/update/refresh progress
+    // lives on the app's own row, not in a floating card. The
+    // row's background fills with the app's own tint color
+    // (deepened one shade) up to the job's fraction; the small
+    // label above the pill trades its "Expires in" for the
+    // current pipeline stage; the pill itself trades its day
+    // count for the percentage. MyAppsViewController drives
+    // this from AppManager's progress dictionaries — the
+    // banner only knows how to draw the three states.
+
+    func showRowProgress(fraction: Double, stageText: String, tintColor: UIColor)
+    {
+        self.isShowingRowProgress = true
+        self.progressFraction = fraction
+
+        let deepened = tintColor.deepenedForProgress
+        let fill = self.rowProgressFillView()
+        fill.backgroundColor = deepened.withAlphaComponent(0.30)
+        fill.isHidden = false
+        self.progressFillWidthConstraint?.constant = self.bounds.width * CGFloat(fraction)
+
+        if self.savedButtonLabelColor == nil
+        {
+            self.savedButtonLabelColor = self.buttonLabel.textColor
+        }
+        self.buttonLabel.isHidden = false
+        self.buttonLabel.textColor = self.savedButtonLabelColor
+        self.buttonLabel.text = stageText
+
+        self.button.isIndicatingActivity = false
+        self.button.progress = nil
+        // PillButton rebuilds its background from tintColor.
+        self.button.tintColor = deepened
+        let percent = Int((fraction * 100).rounded())
+        self.button.setTitle("\(percent)%", for: .normal)
+    }
+
+    func showRowProgressFailure(text: String)
+    {
+        self.isShowingRowProgress = true
+        self.progressFraction = 1
+
+        let fill = self.rowProgressFillView()
+        fill.backgroundColor = UIColor.systemRed.withAlphaComponent(0.16)
+        fill.isHidden = false
+        self.progressFillWidthConstraint?.constant = self.bounds.width
+
+        if self.savedButtonLabelColor == nil
+        {
+            self.savedButtonLabelColor = self.buttonLabel.textColor
+        }
+        self.buttonLabel.isHidden = false
+        self.buttonLabel.textColor = .systemRed
+        self.buttonLabel.text = text
+
+        self.button.isIndicatingActivity = false
+        self.button.progress = nil
+        self.button.tintColor = .systemRed
+        self.button.setTitle("✗", for: .normal)
+    }
+
+    /// Hides the fill and hands the label/pill back to the
+    /// normal configure path, which re-sets their text and
+    /// colors on the next cell configuration.
+    func resetRowProgress()
+    {
+        self.isShowingRowProgress = false
+        self.progressFraction = 0
+        self.progressFillView?.isHidden = true
+        if let savedButtonLabelColor = self.savedButtonLabelColor
+        {
+            self.buttonLabel.textColor = savedButtonLabelColor
+        }
+    }
+
+    private func rowProgressFillView() -> UIView
+    {
+        if let progressFillView = self.progressFillView
+        {
+            return progressFillView
+        }
+
+        let fill = UIView()
+        fill.isHidden = true
+        fill.translatesAutoresizingMaskIntoConstraints = false
+        self.insertSubview(fill, aboveSubview: self.backgroundEffectView)
+
+        let width = fill.widthAnchor.constraint(equalToConstant: 0)
+        NSLayoutConstraint.activate([
+            fill.leadingAnchor.constraint(equalTo: self.leadingAnchor),
+            fill.topAnchor.constraint(equalTo: self.topAnchor),
+            fill.bottomAnchor.constraint(equalTo: self.bottomAnchor),
+            width,
+        ])
+
+        self.progressFillView = fill
+        self.progressFillWidthConstraint = width
+        return fill
     }
 }
 

@@ -1199,10 +1199,9 @@ struct SettingsRootView: View
             }
 
             // No onUpdateStarted hop anymore (2026-12-05): the
-            // update's progress shows in the floating
-            // InstallProgressOverlay card on whatever page is
-            // showing, so Settings no longer jumps to the Apps
-            // tab for it.
+            // update's progress shows on the app's own row on
+            // the Apps page, so Settings no longer jumps to the
+            // Apps tab for it.
             let presented = SelfUpdateAlert.present(for: installedApp, from: host, onFinish: {
                 self.refreshSelfUpdateState()
             })

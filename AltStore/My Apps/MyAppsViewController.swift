@@ -81,7 +81,24 @@ class MyAppsViewController: UICollectionViewController
     }()
 
     private var healthCheckTask: Task<Void, Never>?
-    
+
+    // Row progress (Ann 2026-12-05): install/update/refresh
+    // progress is drawn on each app's own row — a tint fill
+    // under the row, the pipeline stage where the "Expires
+    // in" label sits, and the percentage inside the pill —
+    // driven from AppManager's progress dictionaries and
+    // each job's RefreshGroup step. A job that ends in
+    // failure leaves a failure mark on its row until the
+    // app's next job starts.
+    private enum RowProgressKind { case install, refresh }
+    private var rowProgressCancellables = Set<AnyCancellable>()
+    private var rowProgressTimer: Timer?
+    private var rowProgressKinds = [String: RowProgressKind]()
+    private var rowProgressStages = [String: Int]()
+    private var rowProgressTints = [String: UIColor]()
+    private var rowProgressGroups = [String: RefreshGroup]()
+    private var rowProgressFailures = [String: String]()
+
     private var _imagePickerInstalledApp: InstalledApp?
     private var _viewDidAppear = false
     private var pendingImportURL: URL?
@@ -100,6 +117,7 @@ class MyAppsViewController: UICollectionViewController
 
     deinit {
         self.healthCheckTask?.cancel()
+        self.rowProgressTimer?.invalidate()
     }
     
     override func viewDidLoad()
@@ -123,6 +141,8 @@ class MyAppsViewController: UICollectionViewController
         #if !os(tvOS)
         NotificationCenter.default.addObserver(self, selector: #selector(MyAppsViewController.themeColorDidChange(_:)), name: ThemeManager.themeDidChangeNotification, object: nil)
         #endif
+
+        self.startRowProgressTracking()
 
         // Allows us to intercept delegate callbacks.
         self.activeAppsDataSource.fetchedResultsController.delegate = self
@@ -337,6 +357,193 @@ class MyAppsViewController: UICollectionViewController
         #endif
     }
 
+    // MARK: - Row progress
+
+    private func startRowProgressTracking()
+    {
+        let manager = AppManager.shared
+        for publisher in [manager.$installationProgress.eraseToAnyPublisher(),
+                          manager.$refreshProgress.eraseToAnyPublisher()]
+        {
+            publisher
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in self?.syncRowProgress() }
+                .store(in: &self.rowProgressCancellables)
+        }
+        manager.$activeGroups
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] groups in
+                guard let self else { return }
+                // Keep the last group seen per app: when a job
+                // ends, its entries vanish from AppManager, and
+                // the group is the only place its result lives.
+                for (bundleID, group) in groups
+                {
+                    self.rowProgressGroups[bundleID] = group
+                }
+                self.syncRowProgress()
+            }
+            .store(in: &self.rowProgressCancellables)
+    }
+
+    private func syncRowProgress()
+    {
+        let manager = AppManager.shared
+        var activeKinds = [String: RowProgressKind]()
+        for bundleID in manager.installationProgress.keys
+        {
+            activeKinds[bundleID] = .install
+        }
+        for bundleID in manager.refreshProgress.keys where activeKinds[bundleID] == nil
+        {
+            activeKinds[bundleID] = .refresh
+        }
+
+        // Jobs that vanished have finished; settle their rows.
+        for bundleID in Set(self.rowProgressKinds.keys).subtracting(activeKinds.keys)
+        {
+            self.finishRowProgress(for: bundleID)
+        }
+        for (bundleID, kind) in activeKinds where self.rowProgressKinds[bundleID] == nil
+        {
+            self.rowProgressKinds[bundleID] = kind
+            self.rowProgressStages[bundleID] = 0
+            self.rowProgressFailures[bundleID] = nil
+        }
+
+        if activeKinds.isEmpty
+        {
+            self.rowProgressTimer?.invalidate()
+            self.rowProgressTimer = nil
+        }
+        else if self.rowProgressTimer == nil
+        {
+            // Fractions and pipeline steps change without
+            // touching the dictionaries, so visible rows are
+            // refreshed on a tick while anything runs.
+            self.rowProgressTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+                self?.refreshVisibleRowProgress()
+            }
+        }
+        self.refreshVisibleRowProgress()
+    }
+
+    private func finishRowProgress(for bundleID: String)
+    {
+        let kind = self.rowProgressKinds[bundleID]
+        self.rowProgressKinds[bundleID] = nil
+        self.rowProgressStages[bundleID] = nil
+
+        if let group = self.rowProgressGroups[bundleID]
+        {
+            let failed: Bool
+            if let result = group.results[bundleID], case .failure = result
+            {
+                failed = true
+            }
+            else if group.results[bundleID] == nil, group.error != nil
+            {
+                failed = true
+            }
+            else
+            {
+                failed = false
+            }
+            if failed
+            {
+                self.rowProgressFailures[bundleID] = (kind == .refresh) ? "续签失败" : "安装失败"
+            }
+            self.rowProgressGroups[bundleID] = nil
+        }
+
+        // Reconfiguring hands finished rows back to their
+        // countdown (or to the failure mark) in one pass.
+        self.collectionView.reloadData()
+    }
+
+    private func refreshVisibleRowProgress()
+    {
+        for cell in self.collectionView.visibleCells
+        {
+            guard let cell = cell as? InstalledAppCollectionViewCell,
+                  let bundleID = cell.bundleIdentifier else { continue }
+            guard self.rowProgressKinds[bundleID] != nil || self.rowProgressFailures[bundleID] != nil else { continue }
+            self.updateRowProgress(for: cell, bundleID: bundleID)
+        }
+    }
+
+    /// Called at the end of both cell configuration handlers:
+    /// records the app's tint and puts the row into whichever
+    /// of the three states (running, failed, idle) applies.
+    private func applyRowProgress(to cell: InstalledAppCollectionViewCell, installedApp: InstalledApp)
+    {
+        let bundleID = installedApp.bundleIdentifier
+        self.rowProgressTints[bundleID] = installedApp.storeApp?.tintColor ?? .altPrimary
+        self.updateRowProgress(for: cell, bundleID: bundleID)
+    }
+
+    private func updateRowProgress(for cell: InstalledAppCollectionViewCell, bundleID: String)
+    {
+        let banner = cell.bannerView
+        if let kind = self.rowProgressKinds[bundleID],
+           let progress = AppManager.shared.installationProgress[bundleID] ?? AppManager.shared.refreshProgress[bundleID]
+        {
+            let group = AppManager.shared.activeGroups[bundleID] ?? self.rowProgressGroups[bundleID]
+            let stage = max(self.rowProgressStages[bundleID] ?? 0,
+                            Self.rowStageIndex(for: group?.currentStep, kind: kind))
+            self.rowProgressStages[bundleID] = stage
+            banner.showRowProgress(fraction: progress.fractionCompleted,
+                                   stageText: Self.rowStageNames(kind: kind)[stage],
+                                   tintColor: self.rowProgressTints[bundleID] ?? .altPrimary)
+        }
+        else if let failureText = self.rowProgressFailures[bundleID]
+        {
+            banner.showRowProgressFailure(text: failureText)
+        }
+        else
+        {
+            banner.resetRowProgress()
+        }
+    }
+
+    private static func rowStageNames(kind: RowProgressKind) -> [String]
+    {
+        switch kind
+        {
+        case .install: return ["准备中", "正在下载", "正在签名", "准备安装", "正在安装"]
+        case .refresh: return ["准备中", "正在签名", "正在安装"]
+        }
+    }
+
+    /// Buckets the pipeline's many small steps into the stage
+    /// words the row shows. Refresh never downloads and has
+    /// no separate send step, so it only ever lands on its
+    /// three words; stages only move forward within a job.
+    private static func rowStageIndex(for step: PipelineStep?, kind: RowProgressKind) -> Int
+    {
+        guard let step else { return 0 }
+
+        switch step
+        {
+        case .downloadApp:
+            return kind == .install ? 1 : 0
+
+        case .removeAppExtensions, .patchInfoPlist, .verifyApp, .resignApp,
+             .embedSigningCert, .updateAppCertificate, .createIPA,
+             .cacheResignedMetadata, .exportResignedIPA:
+            return kind == .install ? 2 : 1
+
+        case .sendApp:
+            return kind == .install ? 3 : 2
+
+        case .installApp, .refreshApp, .cleanStagedApp:
+            return kind == .install ? 4 : 2
+
+        default:
+            return 0
+        }
+    }
+
     override func prepare(for segue: UIStoryboardSegue, sender: Any?)
     {
         guard let identifier = segue.identifier else { return }
@@ -491,11 +698,10 @@ private extension MyAppsViewController
             
             cell.layoutIfNeeded()
 
-            // Ann's fork (2026-12-05): the row's pill no longer
-            // doubles as a progress bar — install/update/refresh
-            // progress lives in the floating InstallProgressOverlay
-            // card now, visible on every page. The pill only ever
-            // shows its countdown again.
+            // Ann's fork (2026-12-05): install/update/refresh
+            // progress lives on this row (see applyRowProgress
+            // at the end of this handler) — the pill's own
+            // internal progress bar stays unbound.
 
             // Ann's fork: inline update marker on the app's own
             // row — the update cards are gone, so this (plus the
@@ -515,6 +721,10 @@ private extension MyAppsViewController
             {
                 cell.setUpdateMarker(version: nil)
             }
+
+            // Applied last so it wins over the countdown
+            // configuration above while a job is running.
+            self.applyRowProgress(to: cell, installedApp: installedApp)
         }
         dataSource.prefetchHandler = { (item, indexPath) in
             return try await item.loadIcon()
@@ -583,12 +793,13 @@ private extension MyAppsViewController
             // Make sure refresh button is correct size.
             cell.layoutIfNeeded()
 
-            // Ann's fork (2026-12-05): no pill progress here
-            // either — see the active-apps cell above.
-
             // Inactive apps can't have updates (hasUpdate requires
             // isActive); clear any marker left over from reuse.
             cell.setUpdateMarker(version: nil)
+
+            // Row progress applies here too (activation jobs);
+            // see the active-apps cell above.
+            self.applyRowProgress(to: cell, installedApp: installedApp)
         }
         dataSource.prefetchHandler = { (item, indexPath) in
             return try await item.loadIcon()

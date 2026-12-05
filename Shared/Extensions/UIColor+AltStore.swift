@@ -72,6 +72,33 @@ public extension UIColor
         }
     }
 
+    /// Ann's fork (2026-12-05): the same hue, one shade deeper.
+    /// The app-row progress display fills the row and colors
+    /// its pill with the app's own tint color; deepening keeps
+    /// the white pill text readable and makes pastel tints
+    /// still read as progress, not as a faint wash.
+    var deepenedForProgress: UIColor {
+        var hue: CGFloat = 0
+        var saturation: CGFloat = 0
+        var brightness: CGFloat = 0
+        var alpha: CGFloat = 0
+        if self.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
+        {
+            return UIColor(hue: hue,
+                           saturation: min(1, saturation * 1.1 + 0.05),
+                           brightness: brightness * 0.72,
+                           alpha: alpha)
+        }
+
+        var white: CGFloat = 0
+        if self.getWhite(&white, alpha: &alpha)
+        {
+            return UIColor(white: white * 0.72, alpha: alpha)
+        }
+
+        return self
+    }
+
     var isTooBright: Bool {
         var saturation: CGFloat = 0
         var brightness: CGFloat = 0

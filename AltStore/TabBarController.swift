@@ -52,11 +52,10 @@ final class TabBarController: UITabBarController
         NotificationCenter.default.addObserver(self, selector: #selector(TabBarController.selfUpdateOfferDidBecomePossible(_:)), name: AppManager.didFetchSourceNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(TabBarController.selfUpdateOfferDidBecomePossible(_:)), name: UIApplication.didBecomeActiveNotification, object: nil)
 
-        // Ann's fork: start the floating install-progress card;
-        // it watches AppManager from here on and shows itself
-        // over whichever page is up whenever a job runs.
-        InstallProgressOverlay.shared.start()
-        
+        // Ann's fork: install progress lives on the Apps
+        // page's rows; MyAppsViewController tracks AppManager
+        // itself, so there is nothing to start here.
+
         let sourcesNavigationController = self.viewControllers![Tab.sources.rawValue] as! UINavigationController
         self.sourcesViewController = sourcesNavigationController.viewControllers.first as? SourcesViewController
 

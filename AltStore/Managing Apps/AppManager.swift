@@ -50,11 +50,12 @@ final class AppManager: ObservableObject, @unchecked Sendable
     @Published private(set) var refreshProgress = [String: Progress]()
 
     /// The RefreshGroup behind each active install/update/
-    /// refresh job, keyed by bundle identifier — the progress
-    /// card reads the group's current pipeline step and final
-    /// result. Registered by install/update/refresh; entries
-    /// are removed in set(_:for:) when a job's progress is
-    /// cleared at the end of its run.
+    /// refresh job, keyed by bundle identifier — the Apps
+    /// page's rows read the group's current pipeline step
+    /// and final result to draw their progress. Registered
+    /// by install/update/refresh; entries are removed in
+    /// set(_:for:) when a job's progress is cleared at the
+    /// end of its run.
     @Published private(set) var activeGroups = [String: RefreshGroup]()
 
     private func registerActiveGroup(_ group: RefreshGroup, bundleIdentifier: String)

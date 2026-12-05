@@ -1172,7 +1172,25 @@ struct SettingsRootView: View
                 return
             }
 
-            let presented = SelfUpdateAlert.present(for: installedApp, from: host, onFinish: {
+            let presented = SelfUpdateAlert.present(for: installedApp, from: host, onUpdateStarted: {
+                // Settings has no row that could show the update's
+                // progress, so hop to the Apps tab, where the self
+                // row's button binds it — reconfiguring that page's
+                // visible rows once it is selected.
+                guard let tabBarController = host.tabBarController,
+                      let viewControllers = tabBarController.viewControllers
+                else { return }
+                for (index, controller) in viewControllers.enumerated()
+                {
+                    let root = (controller as? UINavigationController)?.viewControllers.first ?? controller
+                    if let appsViewController = root as? MyAppsViewController
+                    {
+                        tabBarController.selectedIndex = index
+                        appsViewController.reconfigureVisibleCellsForUpdateProgress()
+                        break
+                    }
+                }
+            }, onFinish: {
                 self.refreshSelfUpdateState()
             })
             if !presented

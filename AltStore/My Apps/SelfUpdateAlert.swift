@@ -27,8 +27,13 @@ enum SelfUpdateAlert
     /// non-ignored update. Returns false (and presents nothing)
     /// when the app has no offerable update. `onFinish` runs
     /// after any action so callers can refresh badges/dots.
+    /// `onUpdateStarted` runs right after the user picks
+    /// "Update Now" and the update has been kicked off, so the
+    /// caller can surface the progress the usual way (the app
+    /// row's progress bar only binds when the row is
+    /// reconfigured, which nothing else triggers on this path).
     @discardableResult
-    static func present(for installedApp: InstalledApp, from presenter: UIViewController, onFinish: @escaping () -> Void) -> Bool
+    static func present(for installedApp: InstalledApp, from presenter: UIViewController, onUpdateStarted: (() -> Void)? = nil, onFinish: @escaping () -> Void) -> Bool
     {
         guard installedApp.hasUpdate,
               let storeApp = installedApp.storeApp,
@@ -57,6 +62,7 @@ enum SelfUpdateAlert
                     onFinish()
                 }
             }
+            onUpdateStarted?()
         })
 
         alertController.addAction(UIAlertAction(title: "查看更新日志", style: .default) { _ in

@@ -649,12 +649,27 @@ private extension MyAppsViewController
 
         guard let installedApp = InstalledApp.fetchAltStore(in: DatabaseManager.shared.viewContext) else { return }
 
-        if SelfUpdateAlert.present(for: installedApp, from: self, onFinish: { [weak self] in
+        if SelfUpdateAlert.present(for: installedApp, from: self, onUpdateStarted: { [weak self] in
+            // Rebind the visible rows so the self row's button
+            // picks up the just-registered installation progress
+            // and shows its progress bar, like every other
+            // operation started from this page does.
+            self?.reconfigureVisibleCells()
+        }, onFinish: { [weak self] in
             self?.update()
         })
         {
             Self.didPresentSelfUpdateAlert = true
         }
+    }
+
+    /// Entry point for the Settings page's self-update alert:
+    /// after an update starts there and this page's tab is
+    /// selected, rebind the visible rows so the self row shows
+    /// the update's progress bar.
+    func reconfigureVisibleCellsForUpdateProgress()
+    {
+        self.reconfigureVisibleCells()
     }
     
     func updateUnsupportedUpdates()

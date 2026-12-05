@@ -465,15 +465,12 @@ private extension MyAppsViewController
             }
             
             cell.layoutIfNeeded()
-            
-            if let progress = AppManager.shared.refreshProgress(for: installedApp), progress.fractionCompleted < 1.0
-            {
-                cell.bannerView.button.progress = progress
-            }
-            else
-            {
-                cell.bannerView.button.progress = nil
-            }
+
+            // Ann's fork (2026-12-05): the row's pill no longer
+            // doubles as a progress bar — install/update/refresh
+            // progress lives in the floating InstallProgressOverlay
+            // card now, visible on every page. The pill only ever
+            // shows its countdown again.
 
             // Ann's fork: inline update marker on the app's own
             // row — the update cards are gone, so this (plus the
@@ -560,18 +557,9 @@ private extension MyAppsViewController
             
             // Make sure refresh button is correct size.
             cell.layoutIfNeeded()
-            
-            // Ensure no leftover progress from active apps cell reuse.
-            cell.bannerView.button.progress = nil
 
-            if let progress = AppManager.shared.refreshProgress(for: installedApp), progress.fractionCompleted < 1.0
-            {
-                cell.bannerView.button.progress = progress
-            }
-            else
-            {
-                cell.bannerView.button.progress = nil
-            }
+            // Ann's fork (2026-12-05): no pill progress here
+            // either — see the active-apps cell above.
 
             // Inactive apps can't have updates (hasUpdate requires
             // isActive); clear any marker left over from reuse.
@@ -735,21 +723,6 @@ private extension MyAppsViewController
         {
             self.reconfigureVisibleCells()
         }
-    }
-}
-
-extension MyAppsViewController
-{
-    /// Entry point for the Settings page's self-update alert:
-    /// after an update starts there and this page's tab is
-    /// selected, rebind the visible rows so the self row shows
-    /// the update's progress bar. Lives outside the private
-    /// extension above — SettingsRootView.swift calls it from
-    /// another file, and the first build (0.7.0.40 attempt)
-    /// failed on exactly that access level.
-    func reconfigureVisibleCellsForUpdateProgress()
-    {
-        self.reconfigureVisibleCells()
     }
 }
 

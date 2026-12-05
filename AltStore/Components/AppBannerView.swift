@@ -325,14 +325,9 @@ extension AppBannerView
             self.layoutIfNeeded()
         }
         
-        if let progress = AppManager.shared.installationProgress(for: app), progress.fractionCompleted < 1.0
-        {
-            self.button.progress = progress
-        }
-        else
-        {
-            self.button.progress = nil
-        }
+        // Ann's fork (2026-12-05): no longer binds the pill
+        // button's progress — InstallProgressOverlay shows
+        // install progress floating over every page instead.
     }
     
     func configure(for source: Source)

@@ -453,7 +453,6 @@ private extension AppViewController
         
         let title = self.bannerView.button.title(for: .normal)
         self.navigationBarDownloadButton.setTitle(title, for: .normal)
-        self.navigationBarDownloadButton.progress = self.bannerView.button.progress
         self.navigationBarDownloadButton.countdownDate = self.bannerView.button.countdownDate
         
         let currentSizeWidth = max(PillButton.minimumSize.width, self.navigationBarDownloadButton.intrinsicContentSize.width)
@@ -653,7 +652,7 @@ extension AppViewController
         
         InstallAppDialog.present(storeApp: self.app, from: self) { [weak self] in
             guard let self else { return }
-            let group = AppManager.shared.install(.app(self.app), presentingViewController: self) { (result) in
+            AppManager.shared.install(.app(self.app), presentingViewController: self) { (result) in
                 debugLog("AppViewController: install completion handler invoked with result: \(result)")
                 do
                 {
@@ -673,17 +672,8 @@ extension AppViewController
                 }
                 
                 DispatchQueue.main.async {
-                    debugLog("AppViewController: clearing progress and updating UI...")
-                    self.bannerView.button.progress = nil
-                    self.navigationBarDownloadButton.progress = nil
                     self.update()
                 }
-            }
-            
-            if !group.progress.isCancelled
-            {
-                self.bannerView.button.progress = group.progress
-                self.navigationBarDownloadButton.progress = group.progress
             }
         }
     }
@@ -702,7 +692,7 @@ extension AppViewController
             return
         }
         
-        let progress = AppManager.shared.update(installedApp, to: version, presentingViewController: self) { (result) in
+        AppManager.shared.update(installedApp, to: version, presentingViewController: self) { (result) in
             DispatchQueue.main.async {
                 switch result
                 {
@@ -713,16 +703,12 @@ extension AppViewController
                     toastView.opensErrorLog = true
                     toastView.show(in: self)
                 }
-                
-                self.bannerView.button.progress = nil
-                self.navigationBarDownloadButton.progress = nil
+
                 self.update()
             }
         }
-        
+
         self.update()
-        self.bannerView.button.progress = progress
-        self.navigationBarDownloadButton.progress = progress
     }
 }
 

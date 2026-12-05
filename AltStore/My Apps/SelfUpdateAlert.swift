@@ -28,10 +28,11 @@ enum SelfUpdateAlert
     /// when the app has no offerable update. `onFinish` runs
     /// after any action so callers can refresh badges/dots.
     /// `onUpdateStarted` runs right after the user picks
-    /// "Update Now" and the update has been kicked off, so the
-    /// caller can surface the progress the usual way (the app
-    /// row's progress bar only binds when the row is
-    /// reconfigured, which nothing else triggers on this path).
+    /// "Update Now" and the update has been kicked off. No
+    /// current caller needs it — the floating
+    /// InstallProgressOverlay surfaces the progress on every
+    /// page by watching AppManager — but the hook stays for
+    /// callers that ever need a local reaction.
     @discardableResult
     static func present(for installedApp: InstalledApp, from presenter: UIViewController, onUpdateStarted: (() -> Void)? = nil, onFinish: @escaping () -> Void) -> Bool
     {

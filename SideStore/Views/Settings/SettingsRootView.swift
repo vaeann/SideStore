@@ -1172,25 +1172,12 @@ struct SettingsRootView: View
                 return
             }
 
-            let presented = SelfUpdateAlert.present(for: installedApp, from: host, onUpdateStarted: {
-                // Settings has no row that could show the update's
-                // progress, so hop to the Apps tab, where the self
-                // row's button binds it — reconfiguring that page's
-                // visible rows once it is selected.
-                guard let tabBarController = host.tabBarController,
-                      let viewControllers = tabBarController.viewControllers
-                else { return }
-                for (index, controller) in viewControllers.enumerated()
-                {
-                    let root = (controller as? UINavigationController)?.viewControllers.first ?? controller
-                    if let appsViewController = root as? MyAppsViewController
-                    {
-                        tabBarController.selectedIndex = index
-                        appsViewController.reconfigureVisibleCellsForUpdateProgress()
-                        break
-                    }
-                }
-            }, onFinish: {
+            // No onUpdateStarted hop anymore (2026-12-05): the
+            // update's progress shows in the floating
+            // InstallProgressOverlay card on whatever page is
+            // showing, so Settings no longer jumps to the Apps
+            // tab for it.
+            let presented = SelfUpdateAlert.present(for: installedApp, from: host, onFinish: {
                 self.refreshSelfUpdateState()
             })
             if !presented

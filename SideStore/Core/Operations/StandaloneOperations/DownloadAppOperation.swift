@@ -62,6 +62,12 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
         
         debugLog("[DownloadAppOperation] Downloading App: \(self.bundleIdentifier)")
 
+        // Ann's fork (2026-12-06): record whether
+        // this "download" is really a local file, so
+        // progress UI labels the step truthfully
+        // (see SharedPipelineContext).
+        self.context.sharedContext.downloadSourceIsLocalFile = self.sourceURL?.isFileURL ?? false
+
         do {
             var appVersion: AppVersion?
 

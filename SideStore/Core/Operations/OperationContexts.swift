@@ -240,6 +240,19 @@ final class SharedPipelineContext: @unchecked Sendable
         set { lock.withLock { rawHasInjectedProfiles = newValue } }
     }
 
+    private var rawDownloadSourceIsLocalFile: Bool = false
+
+    /// Ann's fork (2026-12-06): set by
+    /// DownloadAppOperation when the install's
+    /// source is a file already on the device (no
+    /// network involved), so progress UI can call
+    /// that step "unpacking" instead of
+    /// "downloading".
+    var downloadSourceIsLocalFile: Bool {
+        get { lock.withLock { rawDownloadSourceIsLocalFile } }
+        set { lock.withLock { rawDownloadSourceIsLocalFile = newValue } }
+    }
+
     var appIDs: [ALTAppID]? {
         get { lock.withLock { rawAppIDs } }
         set { lock.withLock { rawAppIDs = newValue } }

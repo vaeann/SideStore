@@ -509,7 +509,8 @@ class MyAppsViewController: UICollectionViewController
                             Self.rowStageIndex(for: group?.currentStep, kind: kind))
             self.rowProgressStages[bundleID] = stage
             banner.showRowProgress(fraction: progress.fractionCompleted,
-                                   stageText: Self.rowStageNames(kind: kind)[stage],
+                                   stageText: Self.rowStageNames(kind: kind,
+                                                                 localFile: group?.sharedContext.downloadSourceIsLocalFile ?? false)[stage],
                                    tintColor: self.rowProgressTints[bundleID] ?? .altPrimary)
         }
         else if let failureText = self.rowProgressFailures[bundleID]
@@ -522,11 +523,14 @@ class MyAppsViewController: UICollectionViewController
         }
     }
 
-    private static func rowStageNames(kind: RowProgressKind) -> [String]
+    private static func rowStageNames(kind: RowProgressKind, localFile: Bool = false) -> [String]
     {
         switch kind
         {
-        case .install: return ["准备中", "正在下载", "正在签名", "准备安装", "正在安装"]
+        // Ann 2026-12-06: the pipeline's download step
+        // downloads nothing for a local .ipa — it
+        // unpacks it — so the word follows the source.
+        case .install: return ["准备中", localFile ? "正在解包" : "正在下载", "正在签名", "准备安装", "正在安装"]
         case .refresh: return ["准备中", "正在签名", "正在安装"]
         }
     }

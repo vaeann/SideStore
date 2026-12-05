@@ -138,9 +138,6 @@
 				News/tvOS/NewsCollectionViewCell.xib = (
 					tvos,
 				);
-				Settings/Base.lproj/AboutPatreonHeaderView.xib = (
-					ios,
-				);
 				Settings/Base.lproj/Settings.storyboard = (
 					ios,
 				);

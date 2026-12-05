@@ -132,7 +132,7 @@ private extension IntentHandler
             // 同病：一次性 newBackgroundContext 取名单（且没包
             // context.perform），临时上下文失活后管线再读记录时
             // bundleIdentifier 读成空串。此处照新式同一口径治：
-            // 常驻 viewContext 取名单 + 过滤空编号记录并逐条留痕。
+            // 常驻 viewContext 取名单 + 过滤空编号记录。
             // 标记行带 [IntentHandler] 前缀，与新式那份区分，
             // 下次日志一看便知走的是哪个门。
             let context = DatabaseManager.shared.viewContext

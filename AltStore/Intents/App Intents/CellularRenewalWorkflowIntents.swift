@@ -320,7 +320,7 @@ struct FinishCellularRenewalWorkflowIntent: AppIntent
     }
 }
 
-// MARK: - Wi-Fi续签（工作流）
+// MARK: - 开始Wi-Fi续签
 //
 // Ann 2026-12-05 拍板重写：上游「刷新所有应用」在二合一冷启动下
 // 一直死（链条太长：代理口 → XPC 监听 → 拉客人 → 回连 → 下令 →
@@ -342,7 +342,7 @@ struct FinishCellularRenewalWorkflowIntent: AppIntent
 @available(iOS 17.0, tvOS 17.0, *)
 struct RefreshAllAppsWorkflowIntent: AppIntent
 {
-    static var title: LocalizedStringResource = "Wi-Fi续签（工作流）"
+    static var title: LocalizedStringResource = "开始Wi-Fi续签"
     static var description = IntentDescription("Wi-Fi 下刷新你侧载的应用，防止它们过期。冷启动可用。")
     static var openAppWhenRun = false
 

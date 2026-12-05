@@ -61,21 +61,26 @@ struct HealthCheckView: View {
                     isSatisfied: viewModel.networkSatisfied
                 )
                 
-                if viewModel.connectionMode == .localVPN {
-                    DependencyRow(
-                        title: "VPN Tunnel (utun)",
-                        subtitle: viewModel.vpnSatisfied == nil ? "Unknown" : (viewModel.isUTunAvailable ? "Connected" : "Disconnected"),
-                        isSatisfied: viewModel.vpnSatisfied
-                    )
-                    
-                    if !viewModel.isRPPairing {
-                        if #available(iOS 26.4, *) {
-                            DependencyRow(
-                                title: "IPSec/IKEv2 Tunnel",
-                                subtitle: viewModel.ipsecSatisfied == nil ? "Unknown" : (viewModel.isIKEv2IPSecAvailable ? "Connected" : "Disconnected"),
-                                isSatisfied: viewModel.ipsecSatisfied
-                            )
-                        }
+                // Ann (2026-12-06): the tunnel row shows in
+                // remote-server mode too — in her setup the
+                // loopback rides Surge's utun, so the tunnel's
+                // presence is the one standing signal that
+                // reads true on Wi-Fi and cellular alike. The
+                // IPSec row stays local-VPN-only: it is a
+                // legacy-pairing concern of that mode.
+                DependencyRow(
+                    title: "VPN Tunnel (utun)",
+                    subtitle: viewModel.vpnSatisfied == nil ? "Unknown" : (viewModel.isUTunAvailable ? "Connected" : "Disconnected"),
+                    isSatisfied: viewModel.vpnSatisfied
+                )
+                
+                if viewModel.connectionMode == .localVPN && !viewModel.isRPPairing {
+                    if #available(iOS 26.4, *) {
+                        DependencyRow(
+                            title: "IPSec/IKEv2 Tunnel",
+                            subtitle: viewModel.ipsecSatisfied == nil ? "Unknown" : (viewModel.isIKEv2IPSecAvailable ? "Connected" : "Disconnected"),
+                            isSatisfied: viewModel.ipsecSatisfied
+                        )
                     }
                 }
                 

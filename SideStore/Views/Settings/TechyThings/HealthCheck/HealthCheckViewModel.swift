@@ -183,14 +183,14 @@ final class HealthCheckViewModel: ObservableObject {
     /// failures is healthy; anything else (muxer not
     /// started, pairing not loaded — the all-unknown
     /// table) stays undetermined.
+    /// Ann (2026-12-06): the My Apps indicator answers one
+    /// question only — is the tunnel that carries the
+    /// loopback up? In her setup that is Surge's utun
+    /// interface, checked by a local interface scan, so the
+    /// verdict reads the same on Wi-Fi and on cellular.
+    /// Nothing else is consulted.
     func evaluateOverallHealth() async -> Bool? {
-        let metrics = await self.fetchMetrics()
-        let status = self.computeStatuses(metrics)
-        let statuses: [Bool?] = [status.netSat, status.vpnSat, status.ipsecSat,
-                                 status.pingSat, status.pairingSat, status.ddiSat]
-        if statuses.contains(where: { $0 == false }) { return false }
-        if case .success = metrics.readyResult { return true }
-        return nil
+        return minimuxer.network.isUTunAvailable
     }
 
     @MainActor
@@ -204,8 +204,12 @@ final class HealthCheckViewModel: ObservableObject {
         self.isIKEv2IPSecAvailable = network.isIKEv2IPSecAvailable
         self.availableInterfaces = network.activeInterfaces
         self.networkSatisfied = network.isWifiSatisfied
+        // Ann (2026-12-06): the tunnel row is shown in every
+        // mode now, so keep its state fresh in every mode.
+        // (In local-VPN mode this assigns the same value the
+        // mode branch used to assign.)
+        self.vpnSatisfied = network.isUTunAvailable
         if self.connectionMode == .localVPN {
-            self.vpnSatisfied = network.isUTunAvailable
             if !self.isRPPairing {
                 self.ipsecSatisfied = network.isIKEv2IPSecAvailable
             }

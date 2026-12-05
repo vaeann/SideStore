@@ -176,6 +176,42 @@ public var minimuxerStatusPublisher: AnyPublisher<Result<Bool, Error>, Never> {
         .eraseToAnyPublisher()
 }
 
+private var remoteReachableVerificationTask: Task<Void, Never>?
+
+/// Ann's fork (2026-12-05): minimuxer decides the remote
+/// endpoint's Reachable Yes/No with one 250 ms TCP probe.
+/// On cellular the first packet has to wake the radio, so
+/// that probe times out even when the loopback path works
+/// (cellular refresh over this very endpoint succeeds).
+/// When minimuxer reports unreachable in remote-server
+/// mode, re-probe with patience — every 300 ms for up to
+/// ~3 s — and only publish No if every knock goes
+/// unanswered. A Yes from minimuxer is taken as-is, and in
+/// local-VPN mode the No is a deliberate clearing, also
+/// taken as-is.
+private func verifyRemoteReachable(config: ConnectionConfig) {
+    remoteReachableVerificationTask?.cancel()
+    remoteReachableVerificationTask = Task {
+        let ip = config.remoteServerIp
+        guard !config.useLocalVPN, !ip.isEmpty else {
+            await MainActor.run { config.remoteReachable = false }
+            return
+        }
+        for attempt in 0..<10 {
+            if Task.isCancelled { return }
+            if minimuxer.core.testDeviceConnection(ifaddr: ip) {
+                await MainActor.run { config.remoteReachable = true }
+                return
+            }
+            if attempt < 9 {
+                try? await Task.sleep(nanoseconds: 300_000_000)
+            }
+        }
+        if Task.isCancelled { return }
+        await MainActor.run { config.remoteReachable = false }
+    }
+}
+
 func bindConnectionConfig() async {
     defer { debugLog("[SideStore] bindTunnelConfig() completed") }
 
@@ -188,7 +224,22 @@ func bindConnectionConfig() async {
         setTunnelPeerReachable: { value in Task { @MainActor in config.tunnelPeerReachable = value } },
         setTunnelIfaceSubnetMask: { value in Task { @MainActor in config.tunnelIfaceSubnetMask = value } },
         getRemoteServerIp: { config.remoteServerIp },
-        setRemoteReachable: { value in Task { @MainActor in config.remoteReachable = value } },
+        setRemoteReachable: { value in
+            if value
+            {
+                remoteReachableVerificationTask?.cancel()
+                remoteReachableVerificationTask = nil
+                Task { @MainActor in config.remoteReachable = true }
+            }
+            else
+            {
+                // Ann's fork: minimuxer's No comes from a single
+                // 250 ms probe, which false-fails on cellular
+                // while the radio wakes — verify with patience
+                // before letting the page show No.
+                verifyRemoteReachable(config: config)
+            }
+        },
         getOverrideTunnelPeerIp: { config.overrideTunnelPeerIp },
         setOverrideTunnelPeerReachable: { value in Task { @MainActor in config.overrideTunnelPeerReachable = value } },
         getConnectionMode: { config.useLocalVPN ? .localVPN : .remoteServer },

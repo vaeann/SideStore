@@ -72,6 +72,7 @@ final class HealthCheckViewModel: ObservableObject {
         let tunnelIfaceIp: String?
         let tunnelIfaceSubnetMask: String?
         let tunnelPeerIp: String?
+        let tunnelPeerReachable: Bool
         let overrideTunnelPeerIp: String?
         let overrideTunnelPeerEffective: Bool
         let remoteServerIp: String
@@ -99,6 +100,7 @@ final class HealthCheckViewModel: ObservableObject {
         let tunnelIfaceIp = ConnectionConfig.shared.formattedTunnelIface
         let tunnelIfaceSubnetMask = ConnectionConfig.shared.tunnelIfaceSubnetMask
         let tunnelPeerIp = ConnectionConfig.shared.formattedTunnelPeer
+        let tunnelPeerReachable = ConnectionConfig.shared.tunnelPeerReachable
         let overrideTunnelPeerIp = ConnectionConfig.shared.overrideTunnelPeerIp
         let overrideTunnelPeerEffective = ConnectionConfig.shared.overrideTunnelPeerReachable
         let remoteServerIp = ConnectionConfig.shared.remoteServerIp
@@ -117,7 +119,23 @@ final class HealthCheckViewModel: ObservableObject {
         }
         
         let targetIp = mode == .localVPN ? (overrideTunnelPeerEffective ? overrideTunnelPeerIp : (ConnectionConfig.shared.tunnelPeerIp ?? "")) : remoteServerIp
-        let pingSuccess = !targetIp.isEmpty && minimuxer.core.testDeviceConnection(ifaddr: targetIp)
+        // Ann's fork (2026-12-05): the one-shot 250 ms probe
+        // false-fails on cellular while the radio wakes, so
+        // knock a few times before calling the loopback path
+        // unreachable — the same patience the connection
+        // config's Reachable row gets in MinimuxerWrapper.
+        var pingSuccess = false
+        if !targetIp.isEmpty {
+            for attempt in 0..<6 {
+                if minimuxer.core.testDeviceConnection(ifaddr: targetIp) {
+                    pingSuccess = true
+                    break
+                }
+                if attempt < 5 {
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                }
+            }
+        }
         
         let ddi = (try? await minimuxer.core.isDDIMounted()) ?? false
         let pairingVerified = (try? await fetchUDID(forceLive: true)) != nil
@@ -129,13 +147,23 @@ final class HealthCheckViewModel: ObservableObject {
         return HealthCheckMetrics(
             connectionMode: mode,
             wifi: wifi, wired: wired, usb: usb, bridge: bridge, utun: utun, ipsec: ipsec,
-            tunnelIfaceIp: tunnelIfaceIp, tunnelIfaceSubnetMask: tunnelIfaceSubnetMask, tunnelPeerIp: tunnelPeerIp,
+            tunnelIfaceIp: tunnelIfaceIp, tunnelIfaceSubnetMask: tunnelIfaceSubnetMask, tunnelPeerIp: tunnelPeerIp, tunnelPeerReachable: tunnelPeerReachable,
             overrideTunnelPeerIp: overrideTunnelPeerIp, overrideTunnelPeerEffective: overrideTunnelPeerEffective,
             remoteServerIp: remoteServerIp, remotePeerIp: remotePeerIp, remoteReachable: remoteReachable,
             protocolStr: protocolStr, pingSuccess: pingSuccess,
             ddi: ddi, pairingVerified: pairingVerified, isRpPairing: isRpPairing, isPairingLoaded: isPairingLoaded,
             readyResult: readyResult, scanned: scanned
         )
+    }
+
+    /// Manual re-check for the page's refresh button
+    /// (Ann 2026-12-05): one full diagnostic pass, the
+    /// same pass the page opens with.
+    @MainActor
+    func refresh() async {
+        let metrics = await self.fetchMetrics()
+        let status = self.computeStatuses(metrics)
+        self.updateUI(metrics: metrics, status: status)
     }
 
     func observeMetrics() async {
@@ -193,7 +221,10 @@ final class HealthCheckViewModel: ObservableObject {
         self.isUTunAvailable = network.isUTunAvailable
         self.isIKEv2IPSecAvailable = network.isIKEv2IPSecAvailable
         self.availableInterfaces = network.activeInterfaces
-        self.networkSatisfied = network.isWifiSatisfied
+        self.networkSatisfied = Self.networkSatisfied(mode: self.connectionMode, wifi: network.isWifiSatisfied,
+                                                      remoteReachable: ConnectionConfig.shared.remoteReachable,
+                                                      tunnelPeerReachable: ConnectionConfig.shared.tunnelPeerReachable,
+                                                      overridePeerReachable: ConnectionConfig.shared.overrideTunnelPeerReachable)
         if self.connectionMode == .localVPN {
             self.vpnSatisfied = network.isUTunAvailable
             if !self.isRPPairing {
@@ -211,10 +242,31 @@ final class HealthCheckViewModel: ObservableObject {
         ddiSat: Bool?
     )
 
+    /// Ann's fork (2026-12-05): "Network Connectivity" used
+    /// to read isWifiSatisfied alone, so it reported No
+    /// Connection on every cellular run no matter how well
+    /// the loopback path worked. Judge it instead by
+    /// whether the device endpoint is reachable in the
+    /// active connection mode; Wi-Fi still speaks for
+    /// itself when nothing is configured.
+    nonisolated static func networkSatisfied(mode: DeviceConnectionMode, wifi: Bool, remoteReachable: Bool, tunnelPeerReachable: Bool, overridePeerReachable: Bool) -> Bool {
+        switch mode {
+        case .remoteServer:
+            return remoteReachable
+        case .localVPN:
+            return tunnelPeerReachable || overridePeerReachable
+        case .notConfigured:
+            return wifi
+        }
+    }
+
     nonisolated private func computeStatuses(
         _ m: HealthCheckMetrics
     ) -> CoreRequirementStatuses {
-        let netSat = m.wifi
+        let netSat = Self.networkSatisfied(mode: m.connectionMode, wifi: m.wifi,
+                                           remoteReachable: m.remoteReachable,
+                                           tunnelPeerReachable: m.tunnelPeerReachable,
+                                           overridePeerReachable: m.overrideTunnelPeerEffective)
         let vpnSat = m.utun
         let isRp = m.protocolStr == "Remote Pairing"
         let ipsecSat = isRp ? nil : m.ipsec

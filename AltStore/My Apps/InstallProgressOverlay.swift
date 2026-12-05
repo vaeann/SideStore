@@ -269,9 +269,10 @@ final class InstallProgressOverlay
 
         if let error = failure
         {
-            let isCancelled = error is CancellationError
-                || (error as? OperationError) == .cancelled
-            if isCancelled
+            // OperationError.cancelled is literally a
+            // CancellationError (a static factory, not a case),
+            // so this one check covers every cancellation.
+            if error is CancellationError
             {
                 self.hide()
                 return

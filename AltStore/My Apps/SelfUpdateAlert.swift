@@ -86,4 +86,29 @@ enum SelfUpdateAlert
         presenter.present(alertController, animated: true)
         return true
     }
+
+    /// Whether the automatic offer has already been presented
+    /// since launch. The manual Settings › 检查更新 check
+    /// calls present() directly and never touches this.
+    private static var didAutoPresentThisLaunch = false
+
+    /// The automatic, app-wide offer (Ann 2026-12-05: the
+    /// alert used to be reachable only from the Apps page, so
+    /// opening the app onto the Sources page never surfaced
+    /// it). Callers: the tab bar controller (first appearance,
+    /// tab switches, foregrounding, a source fetch landing)
+    /// and the Apps page itself. Every failed guard is a
+    /// silent skip that does NOT spend the once-per-launch
+    /// offer, so the next opportunity can still make it.
+    static func presentAutoIfNeeded(from presenter: UIViewController, onFinish: (() -> Void)? = nil)
+    {
+        guard !didAutoPresentThisLaunch else { return }
+        guard !AppManager.shared.isActivelyManagingAnyApp else { return }
+        guard let installedApp = InstalledApp.fetchAltStore(in: DatabaseManager.shared.viewContext) else { return }
+
+        if present(for: installedApp, from: presenter, onFinish: { onFinish?() })
+        {
+            didAutoPresentThisLaunch = true
+        }
+    }
 }

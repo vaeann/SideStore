@@ -44,10 +44,6 @@ class MyAppsViewController: UICollectionViewController
     private var sideloadingProgressView: UIProgressView!
 
     // State
-    /// Ann's fork: set once the self-update alert has actually
-    /// been presented — it is offered at most once per launch.
-    private static var didPresentSelfUpdateAlert = false
-
     private var isRefreshingAllApps = false
     private var refreshGroup: RefreshGroup?
     private var sideloadingProgress: Progress?
@@ -630,36 +626,21 @@ private extension MyAppsViewController
         self.presentSelfUpdateAlertIfNeeded()
     }
 
-    /// Offers the host app's own update (standalone SideStore,
-    /// or the LiveContainer combo when running as its guest —
-    /// whichever entry InstalledApp.fetchAltStore finds) as an
-    /// alert instead of the old update card. Skips silently
-    /// while anything is being refreshed/installed, while
-    /// another controller is on top, or when this page is not
-    /// the visible one; a skipped attempt does not use up the
-    /// once-per-launch offer.
+    /// One of several presenters for the shared automatic
+    /// self-update offer (see SelfUpdateAlert.presentAutoIfNeeded):
+    /// this page only adds its own visibility guards — the offer
+    /// itself, its once-per-launch limit and its busy check are
+    /// shared with the tab bar controller's app-wide attempts, so
+    /// opening the app onto any page can surface the alert.
     func presentSelfUpdateAlertIfNeeded()
     {
-        guard !Self.didPresentSelfUpdateAlert else { return }
         guard self.isViewLoaded, self.view.window != nil,
               self.navigationController?.visibleViewController == self,
               self.presentedViewController == nil
         else { return }
-        guard !AppManager.shared.isActivelyManagingAnyApp else { return }
 
-        guard let installedApp = InstalledApp.fetchAltStore(in: DatabaseManager.shared.viewContext) else { return }
-
-        if SelfUpdateAlert.present(for: installedApp, from: self, onUpdateStarted: { [weak self] in
-            // Rebind the visible rows so the self row's button
-            // picks up the just-registered installation progress
-            // and shows its progress bar, like every other
-            // operation started from this page does.
-            self?.reconfigureVisibleCells()
-        }, onFinish: { [weak self] in
+        SelfUpdateAlert.presentAutoIfNeeded(from: self) { [weak self] in
             self?.update()
-        })
-        {
-            Self.didPresentSelfUpdateAlert = true
         }
     }
 

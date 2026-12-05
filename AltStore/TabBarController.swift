@@ -43,6 +43,14 @@ final class TabBarController: UITabBarController
     {
         super.viewDidLoad()
         debugLog("[TabBarController] viewDidLoad()")
+
+        // Ann's fork: app-wide attempts at the self-update offer
+        // (see attemptSelfUpdateAlert below) need tab switches,
+        // which only reach a delegate.
+        self.delegate = self
+
+        NotificationCenter.default.addObserver(self, selector: #selector(TabBarController.selfUpdateOfferDidBecomePossible(_:)), name: AppManager.didFetchSourceNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(TabBarController.selfUpdateOfferDidBecomePossible(_:)), name: UIApplication.didBecomeActiveNotification, object: nil)
         
         let sourcesNavigationController = self.viewControllers![Tab.sources.rawValue] as! UINavigationController
         self.sourcesViewController = sourcesNavigationController.viewControllers.first as? SourcesViewController
@@ -86,6 +94,8 @@ final class TabBarController: UITabBarController
             self.initialSegue = nil
             self.performSegue(withIdentifier: identifier, sender: sender)
         }
+
+        self.attemptSelfUpdateAlert()
     }
     
     override func performSegue(withIdentifier identifier: String, sender: Any?)
@@ -179,8 +189,47 @@ extension TabBarController
     }
 }
 
+extension TabBarController: UITabBarControllerDelegate
+{
+    func tabBarController(_ tabBarController: UITabBarController, didSelect viewController: UIViewController)
+    {
+        // Let the switch settle first — the newly selected page
+        // may still be dismissing something of its own.
+        DispatchQueue.main.async { [weak self] in
+            self?.attemptSelfUpdateAlert()
+        }
+    }
+}
+
 private extension TabBarController
 {
+    @objc func selfUpdateOfferDidBecomePossible(_ notification: Notification)
+    {
+        DispatchQueue.main.async { [weak self] in
+            self?.attemptSelfUpdateAlert()
+        }
+    }
+
+    /// Ann's fork (2026-12-05): the self-update alert used to be
+    /// offered only by the Apps page, so opening the app onto the
+    /// Sources page never surfaced it. The tab bar controller now
+    /// attempts the shared offer whenever an opportunity appears —
+    /// first appearance, tab switches, returning to the foreground,
+    /// a source fetch landing — presenting from whichever page is
+    /// currently on top. An attempt made while something is
+    /// presented above the tab bar is skipped without spending the
+    /// once-per-launch offer.
+    func attemptSelfUpdateAlert()
+    {
+        guard self.presentedViewController == nil,
+              let navigationController = self.selectedViewController as? UINavigationController,
+              let visibleViewController = navigationController.visibleViewController,
+              visibleViewController.presentedViewController == nil
+        else { return }
+
+        SelfUpdateAlert.presentAutoIfNeeded(from: visibleViewController)
+    }
+
     @objc func importApp(_ notification: Notification)
     {
         self.selectedIndex = Tab.myApps.rawValue

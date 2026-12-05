@@ -43,8 +43,26 @@ final class AppManager: ObservableObject, @unchecked Sendable
     @Published
     private(set) var updateSourcesResult: Result<Void, Error>? // nil == loading
     
-    @Published private var installationProgress = [String: Progress]()
-    @Published private var refreshProgress = [String: Progress]()
+    // Ann's fork (2026-12-05): private(set) so the floating
+    // install-progress card can subscribe to the publishers;
+    // writes stay inside this class.
+    @Published private(set) var installationProgress = [String: Progress]()
+    @Published private(set) var refreshProgress = [String: Progress]()
+
+    /// The RefreshGroup behind each active install/update/
+    /// refresh job, keyed by bundle identifier — the progress
+    /// card reads the group's current pipeline step and final
+    /// result. Registered by install/update/refresh; entries
+    /// are removed in set(_:for:) when a job's progress is
+    /// cleared at the end of its run.
+    @Published private(set) var activeGroups = [String: RefreshGroup]()
+
+    private func registerActiveGroup(_ group: RefreshGroup, bundleIdentifier: String)
+    {
+        DispatchQueue.main.async {
+            self.activeGroups[bundleIdentifier] = group
+        }
+    }
     private var cancellables: Set<AnyCancellable> = []
     
     private let progressLock = NSLock()
@@ -453,7 +471,7 @@ final class AppManager: ObservableObject, @unchecked Sendable
         let dbContext = self.getValidDbContext(dbBackgroundContext ?? context?.dbBackgroundContext)
 
         let app = self.resolveApp(for: target)
-        return self.pipelineRunner.performSingleOperation(
+        let group = self.pipelineRunner.performSingleOperation(
             .install(app),
             handler: pipelineHandler,
             dbContext: dbContext,
@@ -468,6 +486,8 @@ final class AppManager: ObservableObject, @unchecked Sendable
                 completionHandler(result)
             }
         )
+        self.registerActiveGroup(group, bundleIdentifier: app.bundleIdentifier)
+        return group
     }
 
     private func resolveApp(for target: InstallTarget) -> AppProtocol {
@@ -543,6 +563,7 @@ final class AppManager: ObservableObject, @unchecked Sendable
             dbContext: dbContext, 
             completionHandler: completionHandler
         )
+        self.registerActiveGroup(group, bundleIdentifier: installedApp.bundleIdentifier)
         return group.progress
     }
     
@@ -561,6 +582,10 @@ final class AppManager: ObservableObject, @unchecked Sendable
         } else {
             let context = self.getValidDbContext(dbContext)
             actualGroup = RefreshGroup(dbContext: context)
+        }
+
+        for installedApp in installedApps {
+            self.registerActiveGroup(actualGroup, bundleIdentifier: installedApp.bundleIdentifier)
         }
         
         actualGroup.activeTask = Task.detached {
@@ -608,7 +633,9 @@ final class AppManager: ObservableObject, @unchecked Sendable
         debugLog("[AppManager] reinstall() called for app: \(installedApp.bundleIdentifier)")
         let pipelineHandler = self.makePipelineHandler(presentingViewController: presentingViewController)
         let dbContext = self.getValidDbContext()
-        return self.pipelineRunner.performSingleOperation(.reinstall(installedApp), handler: pipelineHandler, dbContext: dbContext, completionHandler: completionHandler)
+        let group = self.pipelineRunner.performSingleOperation(.reinstall(installedApp), handler: pipelineHandler, dbContext: dbContext, completionHandler: completionHandler)
+        self.registerActiveGroup(group, bundleIdentifier: installedApp.bundleIdentifier)
+        return group
     }
     
     @discardableResult
@@ -817,6 +844,16 @@ extension AppManager: PipelineProgress, PipelineExecutionContext, PipelineErrorL
                 self.refreshProgress[bundleID] = progress
             }
             debugLog("[AppManager] setProgress: \(progress.map { "\($0)" } ?? "nil") for operation: .\(operationName), totalUnitCount: \(progress?.totalUnitCount ?? 0)")
+        }
+
+        if progress == nil
+        {
+            // The job ended; its group is no longer active.
+            // (The progress card keeps its own reference for as
+            // long as it needs to show the outcome.)
+            DispatchQueue.main.async {
+                self.activeGroups[bundleID] = nil
+            }
         }
     }
     

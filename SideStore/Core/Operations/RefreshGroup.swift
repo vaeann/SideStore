@@ -21,6 +21,17 @@ final class RefreshGroup: NSObject
     
     var completionHandler: (([String: Result<InstalledApp, Error>]) -> Void)?
     var beginInstallationHandler: ((InstalledApp) -> Void)?
+
+    /// Ann's fork (2026-12-05): the pipeline step currently
+    /// executing, written by PipelineExecutor as it walks the
+    /// steps. The floating install-progress card reads this to
+    /// label its stages （准备/下载/签名/安装）.
+    private var _currentStep: PipelineStep?
+    var currentStep: PipelineStep?
+    {
+        get { self.lock.withLock { self._currentStep } }
+        set { self.lock.withLock { self._currentStep = newValue } }
+    }
         
     private(set) var results = [String: Result<InstalledApp, Error>]()
     

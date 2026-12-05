@@ -179,9 +179,13 @@ final class BackgroundRefreshAppsOperation: BaseStandaloneOperation<OperationCon
             self.cancelFinishedRefreshingNotification()
             
             let content = UNMutableNotificationContent()
-            
+
             var shouldPresentAlert = true
-            
+            // Ann's fork: whether the composed notice reports
+            // a failure — the 续签通知 preference's
+            // failures-only mode keys on it.
+            var isFailure = false
+
             do {
                 let results = try result.get()
                 shouldPresentAlert = !results.isEmpty
@@ -202,15 +206,23 @@ final class BackgroundRefreshAppsOperation: BaseStandaloneOperation<OperationCon
                     content.title = NSLocalizedString("Failed to Refresh Apps", comment: "")
                     content.body = opError.localizedDescription
                     shouldPresentAlert = true
+                    isFailure = true
                 }
             } catch {
                 self.debugLog("Failed to refresh apps in background: \(error)")
                 content.title = NSLocalizedString("Failed to Refresh Apps", comment: "")
                 content.body = error.localizedDescription
                 shouldPresentAlert = true
+                isFailure = true
             }
 
-            if shouldPresentAlert {
+            // The 续签通知 preference (Ann 2026-12-05): this
+            // operation is the legacy sender shared by the
+            // old shortcut action, the widget and system
+            // background fetch, so gating here governs them
+            // all with the same one value as the workflow
+            // sender.
+            if shouldPresentAlert && RenewalNotificationMode.current.allows(isFailure: isFailure) {
                 // Using nil if delay == 0 fixes race condition where multiple notifications can appear (or none).
                 let trigger = delay == 0 ? nil : UNTimeIntervalNotificationTrigger(timeInterval: delay + 1, repeats: false)
                 

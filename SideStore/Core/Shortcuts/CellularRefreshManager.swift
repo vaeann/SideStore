@@ -278,3 +278,39 @@ public final class CellularRefreshManager: @unchecked Sendable {
         return success
     }
 }
+
+/// Ann's fork: the renewal-completion notifications'
+/// user preference （设置 → 高级设置 → 续签通知， Ann
+/// 2026-12-05). One value governs both senders — the
+/// workflow coordinator's completion notice and the
+/// legacy background-refresh operation's finished
+/// notice — and each consults it right before posting.
+enum RenewalNotificationMode: String
+{
+    case off
+    case on
+    case failuresOnly
+
+    static let userDefaultsKey = "vaeann.renewalNotificationMode"
+
+    static var current: RenewalNotificationMode
+    {
+        guard let raw = UserDefaults.standard.string(forKey: userDefaultsKey),
+              let mode = RenewalNotificationMode(rawValue: raw)
+        else { return .on }
+        return mode
+    }
+
+    /// Whether a notice with this outcome may post:
+    /// success and empty-list notices are not failures;
+    /// partial and total failures are.
+    func allows(isFailure: Bool) -> Bool
+    {
+        switch self
+        {
+        case .off: return false
+        case .on: return true
+        case .failuresOnly: return isFailure
+        }
+    }
+}

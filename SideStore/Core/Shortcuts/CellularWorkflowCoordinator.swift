@@ -63,6 +63,11 @@ private struct CellularWorkflowCompletionNotice
 {
     var title: String
     var body: String
+    /// Whether this notice reports a (partial or total)
+    /// failure — the 续签通知 preference's failures-only
+    /// mode keys on it. Success and empty-list notices
+    /// are not failures.
+    var isFailure: Bool
 }
 
 @available(iOS 17.0, tvOS 17.0, *)
@@ -497,7 +502,7 @@ final class CellularWorkflowCoordinator: @unchecked Sendable
                                                    appResults: [])
                     self?.markFinished(continuation: continuation,
                                        summary: "没有可刷新的应用",
-                                       notice: CellularWorkflowCompletionNotice(title: "蜂窝续签完成", body: "没有可刷新的应用"))
+                                       notice: CellularWorkflowCompletionNotice(title: "蜂窝续签完成", body: "没有可刷新的应用", isFailure: false))
                     return
                 }
 
@@ -519,7 +524,7 @@ final class CellularWorkflowCoordinator: @unchecked Sendable
                                                appResults: [])
                 self?.markFinished(continuation: continuation,
                                    summary: "续签启动失败：\(error.localizedDescription)",
-                                   notice: CellularWorkflowCompletionNotice(title: "蜂窝续签未全部完成", body: "续签启动失败：\(Self.truncatedReason(error.localizedDescription))"))
+                                   notice: CellularWorkflowCompletionNotice(title: "蜂窝续签未全部完成", body: "续签启动失败：\(Self.truncatedReason(error.localizedDescription))", isFailure: true))
             }
         }
     }
@@ -548,7 +553,7 @@ final class CellularWorkflowCoordinator: @unchecked Sendable
                 {
                     body += "，新到期 \(Self.expirationDateText(earliestExpiration))"
                 }
-                notice = CellularWorkflowCompletionNotice(title: "蜂窝续签完成", body: body)
+                notice = CellularWorkflowCompletionNotice(title: "蜂窝续签完成", body: body, isFailure: false)
             }
             else
             {
@@ -557,7 +562,7 @@ final class CellularWorkflowCoordinator: @unchecked Sendable
                 {
                     body += "：\(Self.truncatedReason(firstFailureReason))"
                 }
-                notice = CellularWorkflowCompletionNotice(title: "蜂窝续签未全部完成", body: body)
+                notice = CellularWorkflowCompletionNotice(title: "蜂窝续签未全部完成", body: body, isFailure: true)
             }
             self.saveRefreshAttemptRecord(identifier: continuation,
                                           isSuccess: failed == 0,
@@ -579,7 +584,7 @@ final class CellularWorkflowCoordinator: @unchecked Sendable
                                           appResults: [])
             self.markFinished(continuation: continuation,
                               summary: "没有可刷新的应用",
-                              notice: CellularWorkflowCompletionNotice(title: "蜂窝续签完成", body: "没有可刷新的应用"))
+                              notice: CellularWorkflowCompletionNotice(title: "蜂窝续签完成", body: "没有可刷新的应用", isFailure: false))
         }
         catch
         {
@@ -592,7 +597,7 @@ final class CellularWorkflowCoordinator: @unchecked Sendable
                                           appResults: [])
             self.markFinished(continuation: continuation,
                               summary: "续签失败：\(error.localizedDescription)",
-                              notice: CellularWorkflowCompletionNotice(title: "蜂窝续签未全部完成", body: "续签失败：\(Self.truncatedReason(error.localizedDescription))"))
+                              notice: CellularWorkflowCompletionNotice(title: "蜂窝续签未全部完成", body: "续签失败：\(Self.truncatedReason(error.localizedDescription))", isFailure: true))
         }
     }
 
@@ -668,16 +673,26 @@ final class CellularWorkflowCoordinator: @unchecked Sendable
     private func postCompletionNotification(continuation: String, notice: CellularWorkflowCompletionNotice)
     {
         Self.postCompletionNotification(title: notice.title, body: notice.body,
-                                        identifier: "\(Self.completionNotificationIDPrefix).\(continuation)")
+                                        identifier: "\(Self.completionNotificationIDPrefix).\(continuation)",
+                                        isFailure: notice.isFailure)
     }
 
     /// 投递一份成败通知（标题/正文/标识由调用方组装好）。
     /// 开始Wi-Fi续签的收尾通知共用这条投递路（Ann 2026-12-05：
     /// Wi-Fi 成功也要弹和蜂窝同款的汇总通知），组装口径在它
     /// 那边与本类 pipelineDidFinish 对齐。
-    static func postCompletionNotification(title: String, body: String, identifier: String)
+    static func postCompletionNotification(title: String, body: String, identifier: String, isFailure: Bool)
     {
         #if !os(tvOS)
+        // The 续签通知 preference (Ann 2026-12-05): both
+        // workflow branches post through here, so this
+        // one check governs them all.
+        guard RenewalNotificationMode.current.allows(isFailure: isFailure) else
+        {
+            debugLog("[CellularWorkflow] Completion notification suppressed by the renewal-notification preference (\(identifier))")
+            return
+        }
+
         let center = UNUserNotificationCenter.current()
         center.getNotificationSettings { settings in
             switch settings.authorizationStatus

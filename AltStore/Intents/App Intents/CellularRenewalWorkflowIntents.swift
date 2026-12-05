@@ -455,7 +455,8 @@ struct RefreshAllAppsWorkflowIntent: AppIntent
                         CellularWorkflowCoordinator.postCompletionNotification(
                             title: "WiFi续签未全部完成",
                             body: "续签失败：\(CellularWorkflowCoordinator.truncatedReason(error.localizedDescription))",
-                            identifier: Self.completionNoticeIdentifier(nonce: nonce))
+                            identifier: Self.completionNoticeIdentifier(nonce: nonce),
+                            isFailure: true)
                     }
                     continuation.resume(throwing: error)
                 }
@@ -507,13 +508,15 @@ struct RefreshAllAppsWorkflowIntent: AppIntent
             }
         }
         CellularWorkflowCoordinator.postCompletionNotification(title: title, body: body,
-                                                               identifier: completionNoticeIdentifier(nonce: nonce))
+                                                               identifier: completionNoticeIdentifier(nonce: nonce),
+                                                               isFailure: tally.failedCount > 0)
     }
 
     /// 名单为空时的收尾通知，与蜂窝的空名单口径一致。
     private static func postEmptyCompletionNotice(nonce: String?)
     {
         CellularWorkflowCoordinator.postCompletionNotification(title: "WiFi续签已完成", body: "没有可刷新的应用",
-                                                               identifier: completionNoticeIdentifier(nonce: nonce))
+                                                               identifier: completionNoticeIdentifier(nonce: nonce),
+                                                               isFailure: false)
     }
 }

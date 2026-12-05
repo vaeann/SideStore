@@ -442,6 +442,18 @@ struct SettingsRootView: View
     @AppStorage("isBetaUpdatesEnabled") private var isBetaUpdatesEnabled: Bool = false
     @AppStorage("betaUdpatesTrack") private var betaUpdatesTrack: String = ""
     @AppStorage("useSwiftUISettings") private var useSwiftUISettings: Bool = false
+    @AppStorage(RenewalNotificationMode.userDefaultsKey) private var renewalNotificationModeRaw: String = RenewalNotificationMode.on.rawValue
+
+    /// The 续签通知 preference as its mode type; an
+    /// unreadable stored value falls back to on, matching
+    /// the senders' own fallback.
+    private var renewalNotificationMode: Binding<RenewalNotificationMode>
+    {
+        Binding(
+            get: { RenewalNotificationMode(rawValue: self.renewalNotificationModeRaw) ?? .on },
+            set: { self.renewalNotificationModeRaw = $0.rawValue }
+        )
+    }
 
     @State private var versionCopied: Bool = false
 
@@ -878,6 +890,20 @@ struct SettingsRootView: View
                 self.coordinator.sendFeedback()
             } label: {
                 Text(NSLocalizedString("Send Feedback", comment: ""))
+            }
+
+            // Ann 2026-12-05: the renewal notifications'
+            // three-way switch, directly under Send
+            // Feedback. Literal Chinese like the tab name:
+            // it passes the translator untouched, and the
+            // senders read the same stored value.
+            Picker(selection: self.renewalNotificationMode)
+            {
+                Text("关闭通知").tag(RenewalNotificationMode.off)
+                Text("开启通知").tag(RenewalNotificationMode.on)
+                Text("仅通知失败").tag(RenewalNotificationMode.failuresOnly)
+            } label: {
+                Text("续签通知")
             }
 
             self.storyboardRow(title: NSLocalizedString("View Refresh Attempts", comment: ""), storyboardName: "Settings", identifier: "refreshAttemptsViewController")

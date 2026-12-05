@@ -168,13 +168,6 @@ struct RefreshAllAppsIntent: AppIntent, CustomIntentMigratedAppIntent, Predictab
             throw IntentError(NSError(domain: "SideStore", code: 1, userInfo: [NSLocalizedDescriptionKey: "SideStore 未在运行，无法刷新应用。请先打开一次 SideStore 再运行此快捷指令。"]))
         }
 
-        // Cold-delivery forensics (2026-12-05): a cold shortcut
-        // run in the combo dies with Shortcuts' generic error
-        // and no refresh record, and every hop of the chain was
-        // blaming the next. These lines land in the SideStore
-        // log Ann can export, so the next cold failure names
-        // its own step.
-        debugLog("[RefreshAllAppsIntent] perform entered")
         do
         {
             // Request foreground execution at ~27 seconds to gracefully handle timeout.
@@ -205,7 +198,6 @@ struct RefreshAllAppsIntent: AppIntent, CustomIntentMigratedAppIntent, Predictab
                     // We took too long to finish and return the final result,
                     // so we'll now present a normal notification when finished.
                     let operation = await self.operationActor.operation
-                    debugLog("[RefreshAllAppsIntent] 27s deadline hit; operation was set: \(operation != nil)")
                     operation?.presentsFinishedNotification = true
 
                     try await self.requestToContinueInForeground()
@@ -213,12 +205,10 @@ struct RefreshAllAppsIntent: AppIntent, CustomIntentMigratedAppIntent, Predictab
             }
             
             let refreshedCount = await self.resultActor.refreshedCount
-            debugLog("[RefreshAllAppsIntent] perform returning refreshedCount: \(refreshedCount)")
             return .result(value: refreshedCount, dialog: "已刷新 \(refreshedCount) 个应用。")
         }
         catch
         {
-            debugLog("[RefreshAllAppsIntent] perform throwing: \(error)")
             let intentError = IntentError(error)
             throw intentError
         }
@@ -231,7 +221,6 @@ private extension RefreshAllAppsIntent
     func refreshAllApps() async throws -> Int
     {
         try await DatabaseManager.shared.start()
-        debugLog("[RefreshAllAppsIntent] database started")
 
         let installedApps: [InstalledApp]
         if Source.isCombinedBuild
@@ -255,14 +244,12 @@ private extension RefreshAllAppsIntent
                 {
                     if app.bundleIdentifier.isEmpty
                     {
-                        debugLog("[RefreshAllAppsIntent] Skipping defective installed app record with empty bundleIdentifier (objectID: \(app.objectID.uriRepresentation().absoluteString), name: '\(app.name)', isActive: \(app.isActive))")
                     }
                     else
                     {
                         usableApps.append(app)
                     }
                 }
-                debugLog("[RefreshAllAppsIntent] Combined-build app selection: fetched \(fetchedApps.count), usable \(usableApps.count) (\(usableApps.map { $0.bundleIdentifier }))")
                 return usableApps
             }
             
@@ -281,7 +268,6 @@ private extension RefreshAllAppsIntent
         
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int, Error>) in
             let operation = try? AppManager.shared.backgroundRefresh(installedApps, presentsNotifications: self.presentsNotifications, refreshAttemptSource: .shortcut) { (result) in
-                debugLog("[RefreshAllAppsIntent] backgroundRefresh completion fired")
                 do
                 {
                     let results = try result.get()
@@ -303,17 +289,14 @@ private extension RefreshAllAppsIntent
                         }
                     }
                     
-                    debugLog("[RefreshAllAppsIntent] backgroundRefresh finished, refreshedCount: \(refreshedCount)")
                     continuation.resume(returning: refreshedCount)
                 }
                 catch OperationError.noInstalledApps
                 {
-                    debugLog("[RefreshAllAppsIntent] backgroundRefresh reported no installed apps")
                     continuation.resume(returning: 0)
                 }
                 catch
                 {
-                    debugLog("[RefreshAllAppsIntent] backgroundRefresh failed: \(error)")
                     continuation.resume(throwing: error)
                 }
             }

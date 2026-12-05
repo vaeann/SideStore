@@ -144,14 +144,12 @@ private extension IntentHandler
                 {
                     if app.bundleIdentifier.isEmpty
                     {
-                        debugLog("[IntentHandler] Skipping defective installed app record with empty bundleIdentifier (objectID: \(app.objectID.uriRepresentation().absoluteString), name: '\(app.name)', isActive: \(app.isActive))")
                     }
                     else
                     {
                         usableApps.append(app)
                     }
                 }
-                debugLog("[IntentHandler] Combined-build app selection: fetched \(fetchedApps.count), usable \(usableApps.count) (\(usableApps.map { $0.bundleIdentifier }))")
             }
             installedApps = usableApps
         }

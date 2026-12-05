@@ -360,7 +360,6 @@ struct RefreshAllAppsWorkflowIntent: AppIntent
         do
         {
             let refreshedCount = try await Self.refreshAllApps()
-            debugLog("[RefreshAllWorkflow] Refreshed \(refreshedCount) app(s)")
             CellularWorkflowHandoff.writeResultNote(.init(nonce: pending?.nonce, kind: "refreshAll", continuation: "", cellularEnabled: false, finished: true, boolValue: true, refreshedCount: refreshedCount, errorMessage: nil))
             return .result(value: refreshedCount)
         }
@@ -368,7 +367,6 @@ struct RefreshAllAppsWorkflowIntent: AppIntent
         {
             // 结果纸条记下失败，错误本身照常抛出：LC 转发侧靠抛错
             // 把原文带回宿主（纸条的 errorMessage 只作留痕）。
-            debugLog("[RefreshAllWorkflow] Refresh failed: \(error)")
             CellularWorkflowHandoff.writeResultNote(.init(nonce: pending?.nonce, kind: "refreshAll", continuation: "", cellularEnabled: false, finished: true, boolValue: false, refreshedCount: nil, errorMessage: error.localizedDescription))
             throw error
         }
@@ -389,14 +387,12 @@ struct RefreshAllAppsWorkflowIntent: AppIntent
             {
                 if app.bundleIdentifier.isEmpty
                 {
-                    debugLog("[RefreshAllWorkflow] Skipping defective installed app record with empty bundleIdentifier (objectID: \(app.objectID.uriRepresentation().absoluteString), name: '\(app.name)', isActive: \(app.isActive))")
                 }
                 else
                 {
                     usableApps.append(app)
                 }
             }
-            debugLog("[RefreshAllWorkflow] App selection: fetched \(fetchedApps.count), usable \(usableApps.count) (\(usableApps.map { $0.bundleIdentifier }))")
             return usableApps
         }
 

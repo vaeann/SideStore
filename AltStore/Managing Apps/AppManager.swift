@@ -49,6 +49,14 @@ final class AppManager: ObservableObject, @unchecked Sendable
     @Published private(set) var installationProgress = [String: Progress]()
     @Published private(set) var refreshProgress = [String: Progress]()
 
+    /// Ann's fork (2026-12-06): placeholder bundle ID →
+    /// real bundle ID for URL installs whose identity
+    /// was resolved mid-flight (see rekey(_:from:to:)).
+    /// Lets the end-of-job cleanup, which still keys
+    /// off the placeholder, clear the re-keyed entries
+    /// too. Access under progressLock.
+    private var resolvedBundleIDByPlaceholder = [String: String]()
+
     /// The RefreshGroup behind each active install/update/
     /// refresh job, keyed by bundle identifier — the Apps
     /// page's rows read the group's current pipeline step
@@ -856,6 +864,50 @@ extension AppManager: PipelineProgress, PipelineExecutionContext, PipelineErrorL
             // long as it needs to show the outcome.)
             DispatchQueue.main.async {
                 self.activeGroups[bundleID] = nil
+            }
+
+            // Ann's fork (2026-12-06): if this job's
+            // placeholder bundle ID was resolved to the
+            // package's real ID mid-flight (URL installs —
+            // see rekey), its progress and group were
+            // re-keyed to the real ID; clear those entries
+            // too, or they would leak.
+            if let resolvedBundleID = self.progressLock.withLock({ self.resolvedBundleIDByPlaceholder.removeValue(forKey: bundleID) })
+            {
+                self.progressLock.withLock {
+                    self.installationProgress[resolvedBundleID] = nil
+                    self.refreshProgress[resolvedBundleID] = nil
+                }
+                DispatchQueue.main.async {
+                    self.activeGroups[resolvedBundleID] = nil
+                }
+            }
+        }
+    }
+
+    /// Ann's fork (2026-12-06): PipelineExecutor resolved
+    /// a URL install's placeholder bundle ID to the
+    /// package's real ID (see
+    /// correctBundleIdentifierIfNeeded). Move the job's
+    /// registrations from the placeholder key to the real
+    /// one so lookups by the real ID — the Apps row for
+    /// an overwrite install, isActivelyManagingApp —
+    /// find the running job.
+    func rekey(_ operation: AppOperation, from previousBundleID: String, to resolvedBundleID: String)
+    {
+        self.progressLock.withLock {
+            self.resolvedBundleIDByPlaceholder[previousBundleID] = resolvedBundleID
+            if let progress = self.installationProgress[previousBundleID]
+            {
+                self.installationProgress[resolvedBundleID] = progress
+                self.installationProgress[previousBundleID] = nil
+            }
+        }
+        DispatchQueue.main.async {
+            if let group = self.activeGroups[previousBundleID]
+            {
+                self.activeGroups[resolvedBundleID] = group
+                self.activeGroups[previousBundleID] = nil
             }
         }
     }

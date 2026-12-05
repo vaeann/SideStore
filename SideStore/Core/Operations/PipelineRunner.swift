@@ -14,6 +14,11 @@ import SideSign
 protocol PipelineProgress: Sendable{
     func progress(for operation: AppOperation) -> Progress?
     func set(_ progress: Progress?, for operation: AppOperation)
+    /// Ann's fork (2026-12-06): a URL install's
+    /// placeholder bundle ID was resolved to the
+    /// package's real ID mid-flight; move the job's
+    /// progress/group registrations to the real key.
+    func rekey(_ operation: AppOperation, from previousBundleID: String, to resolvedBundleID: String)
 }
 protocol PipelineExecutionContext: AnyObject, Sendable {
     var isActivelyManagingAnyApp: Bool { get }
@@ -373,7 +378,10 @@ final class PipelineRunner: Sendable
             group: group,
             downloadingApp: downloadingApp,
             permissionsMode: permissionsMode,
-            operationProgress: operationProgress
+            operationProgress: operationProgress,
+            onBundleIDResolved: { [weak self] previousBundleID, resolvedBundleID in
+                self?.progress.rekey(operation, from: previousBundleID, to: resolvedBundleID)
+            }
         )
     }
 }

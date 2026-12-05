@@ -484,7 +484,7 @@ class MyAppsViewController: UICollectionViewController
 
     private func updateRowProgress(for cell: InstalledAppCollectionViewCell, bundleID: String)
     {
-        let banner = cell.bannerView
+        guard let banner = cell.bannerView else { return }
         if let kind = self.rowProgressKinds[bundleID],
            let progress = AppManager.shared.installationProgress[bundleID] ?? AppManager.shared.refreshProgress[bundleID]
         {

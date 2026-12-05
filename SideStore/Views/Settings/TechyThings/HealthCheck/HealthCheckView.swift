@@ -171,7 +171,7 @@ struct HealthCheckView: View {
             // the top-right, for when the live streams have
             // not caught up with a network change yet.
             ToolbarItem(placement: .topBarTrailing) {
-                Button {
+                SwiftUI.Button {
                     Task { await viewModel.refresh() }
                 } label: {
                     Image(systemName: "arrow.clockwise")

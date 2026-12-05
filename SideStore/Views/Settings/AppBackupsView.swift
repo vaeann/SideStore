@@ -62,7 +62,7 @@ struct AppBackupsView: View {
                         .padding(.vertical, 2)
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             if !entry.isActivelyManaged {
-                                Button(role: .destructive) {
+                                SwiftUI.Button(role: .destructive) {
                                     pendingDelete = entry
                                 } label: {
                                     Text(NSLocalizedString("Delete", comment: ""))
@@ -73,7 +73,7 @@ struct AppBackupsView: View {
                 }
 
                 Section {
-                    Button(role: .destructive) {
+                    SwiftUI.Button(role: .destructive) {
                         showDeleteAllConfirmation = true
                     } label: {
                         Text(NSLocalizedString("Delete All Backups", comment: ""))
@@ -89,23 +89,31 @@ struct AppBackupsView: View {
             get: { pendingDelete != nil },
             set: { if !$0 { pendingDelete = nil } }
         )) {
-            Button(NSLocalizedString("Delete", comment: ""), role: .destructive) {
+            SwiftUI.Button(role: .destructive) {
                 if let entry = pendingDelete {
                     delete(entry)
                 }
                 pendingDelete = nil
+            } label: {
+                Text(NSLocalizedString("Delete", comment: ""))
             }
-            Button(NSLocalizedString("Cancel", comment: ""), role: .cancel) {
+            SwiftUI.Button(role: .cancel) {
                 pendingDelete = nil
+            } label: {
+                Text(NSLocalizedString("Cancel", comment: ""))
             }
         } message: {
             Text(String(format: NSLocalizedString("This will permanently delete the backup for %@.", comment: ""), pendingDelete?.title ?? ""))
         }
         .alert(NSLocalizedString("Delete All Backups", comment: ""), isPresented: $showDeleteAllConfirmation) {
-            Button(NSLocalizedString("Delete", comment: ""), role: .destructive) {
+            SwiftUI.Button(role: .destructive) {
                 deleteAll()
+            } label: {
+                Text(NSLocalizedString("Delete", comment: ""))
             }
-            Button(NSLocalizedString("Cancel", comment: ""), role: .cancel) {}
+            SwiftUI.Button(role: .cancel) {} label: {
+                Text(NSLocalizedString("Cancel", comment: ""))
+            }
         } message: {
             Text(NSLocalizedString("This will permanently delete all app backups.", comment: ""))
         }

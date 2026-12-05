@@ -69,6 +69,11 @@ class AppBannerView: NibView
     private var savedButtonLabelColor: UIColor?
     private(set) var isShowingRowProgress = false
 
+    // Pending install card's icon placeholder (Ann's
+    // fork, 2026-12-06); the API lives with the row
+    // progress extension below.
+    private var installIconPlaceholderView: InstallIconPlaceholderView?
+
     @IBOutlet var titleLabel: UILabel!
     @IBOutlet var subtitleLabel: UILabel!
     @IBOutlet var iconImageView: AppIconImageView!
@@ -466,8 +471,6 @@ extension AppBannerView
     // arrow — pinned exactly over the icon image view,
     // so the real icon later fades in without anything
     // moving.
-
-    private var installIconPlaceholderView: InstallIconPlaceholderView?
 
     func showInstallIconPlaceholder(progress: Double, tintColor: UIColor)
     {

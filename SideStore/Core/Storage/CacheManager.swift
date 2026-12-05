@@ -71,21 +71,25 @@ public final class CacheManager {
         return Int64(resourceValues.fileSize ?? 0)
     }
     
-    public func calculateCacheSize() -> Int64 {
+    public func calculateCacheSize(includeUninstalledBackups: Bool = true) -> Int64 {
         var totalSize: Int64 = 0
         let fileManager = FileManager.default
-        
+
         // 1. Nuke cache size
         if let cachesDirectory = fileManager.urls(for: .cachesDirectory, in: .userDomainMask).first {
             let nukeCacheURL = cachesDirectory.appendingPathComponent("io.sidestore.Nuke")
             totalSize += getDirectorySize(at: nukeCacheURL)
         }
-        
+
         // 2. Temporary directory size
         totalSize += getDirectorySize(at: fileManager.temporaryDirectory)
-        
-        // 3. Uninstalled app backup directories size
-        if let backupsDirectory = fileManager.appBackupsDirectory,
+
+        // 3. Uninstalled app backup directories size.
+        // Ann's fork (2026-12-05): the new settings page
+        // manages backups separately (AppBackupsView), so
+        // its cache size leaves them out; the legacy page
+        // keeps counting them.
+        if includeUninstalledBackups, let backupsDirectory = fileManager.appBackupsDirectory,
            let fileURLs = try? fileManager.contentsOfDirectory(at: backupsDirectory, includingPropertiesForKeys: [.isDirectoryKey, .nameKey], options: [.skipsSubdirectoryDescendants, .skipsHiddenFiles]) {
             
             // Get installed app bundle IDs
@@ -115,9 +119,9 @@ public final class CacheManager {
         return formatter.string(fromByteCount: size)
     }
     
-    public func formattedCacheSize(completion: @escaping (String) -> Void) {
+    public func formattedCacheSize(includeUninstalledBackups: Bool = true, completion: @escaping (String) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
-            let size = self.calculateCacheSize()
+            let size = self.calculateCacheSize(includeUninstalledBackups: includeUninstalledBackups)
             let result: String
             if size <= 0 {
                 result = "0 KB"
@@ -133,6 +137,41 @@ public final class CacheManager {
     
     public func delete(at url: URL) throws {
         try FileManager.default.removeItem(at: url)
+    }
+
+    /// Total size of EVERY app backup folder, installed
+    /// apps' and orphans alike. (Ann's fork, 2026-12-05:
+    /// the settings App Backups row and its management
+    /// page speak of the whole Backups directory, unlike
+    /// the cache size above, which only ever counted the
+    /// orphaned ones.)
+    public func calculateAllBackupsSize() -> Int64 {
+        let fileManager = FileManager.default
+        guard let backupsDirectory = fileManager.appBackupsDirectory,
+              let fileURLs = try? fileManager.contentsOfDirectory(at: backupsDirectory, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsSubdirectoryDescendants, .skipsHiddenFiles]) else { return 0 }
+        var totalSize: Int64 = 0
+        for fileURL in fileURLs {
+            if (try? fileURL.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+                totalSize += getDirectorySize(at: fileURL)
+            }
+        }
+        return totalSize
+    }
+
+    public func formattedAllBackupsSize(completion: @escaping (String) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let size = self.calculateAllBackupsSize()
+            let result: String
+            if size <= 0 {
+                result = "0 KB"
+            } else {
+                let formatter = ByteCountFormatter()
+                formatter.allowedUnits = [.useAll]
+                formatter.countStyle = .file
+                result = formatter.string(fromByteCount: size)
+            }
+            completion(result)
+        }
     }
     
     private func getDirectorySize(at url: URL) -> Int64 {

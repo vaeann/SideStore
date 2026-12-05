@@ -38,6 +38,13 @@ struct BatchError: ALTLocalizedError {
 }
 
 class ClearAppCacheOperation: BaseStandaloneOperation<StandaloneOperationContext, Bool>, @unchecked Sendable {
+    /// Ann's fork (2026-12-05): the new settings page
+    /// splits backups out of the cache clear — they get
+    /// their own management page (AppBackupsView) — so
+    /// its clear skips the backup step. The legacy
+    /// settings page keeps the combined clear.
+    var includeUninstalledBackups = true
+
     private let coordinator = NSFileCoordinator()
     private let coordinatorQueue = OperationQueue()
     
@@ -64,8 +71,10 @@ class ClearAppCacheOperation: BaseStandaloneOperation<StandaloneOperationContext
         catch { allErrors.append(error) }
         
         self.setProgress(60)
-        do { try await self.removeUninstalledAppBackupDirectories() }
-        catch { allErrors.append(error) }
+        if self.includeUninstalledBackups {
+            do { try await self.removeUninstalledAppBackupDirectories() }
+            catch { allErrors.append(error) }
+        }
         
         self.setProgress(90)
         if !allErrors.isEmpty {

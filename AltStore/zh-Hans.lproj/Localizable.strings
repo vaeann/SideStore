@@ -864,7 +864,13 @@
 "Free Developer Account" = "免费开发者账户";
 "Free Developer Profile" = "免费开发者描述文件";
 "Free developer accounts are limited to 1 active signing certificate. Since the private key for the active certificate was not found on this device, SideStore will create a new certificate. This will automatically revoke the active certificate, which may disable installations on other devices or made by Xcode." = "免费开发者账户最多只能持有 1 张有效签名证书。由于本设备找不到当前证书的私钥，SideStore 将创建新证书并自动撤销旧证书。这可能导致其他设备或 Xcode 安装的应用失效。";
-"Free up disk space by removing non-essential data, such as temporary files and backups for uninstalled apps." = "删除临时文件和已卸载应用的备份，释放存储空间。";
+"Free up disk space by removing non-essential data, such as temporary files and cached images." = "删除临时文件和缓存图片等非必要数据，释放存储空间。";
+"App Backups" = "应用备份";
+"No Backups" = "暂无备份";
+"Delete All Backups" = "删除全部备份";
+"Previous backup" = "上一份备份";
+"This will permanently delete the backup for %@." = "这将永久删除 %@ 的备份。";
+"This will permanently delete all app backups." = "这将永久删除全部应用备份。";
 "From Cache" = "从缓存";
 "From Source" = "从软件源";
 "Full Spectrum Color Wheel" = "全光谱色轮";
@@ -1861,7 +1867,7 @@
 "This will delete all stored pairing files (both **Lockdown** and **Remote Pairing**). You will need to re-pair or re-import a pairing file and restart SideStore." = "这将删除所有已保存的配对文件（包括 **Lockdown** 和**远程配对**）。之后需要重新配对或重新导入配对文件，并重启 SideStore。";
 "This will permanently delete all %@ provisioning profile(s) for team '%@' on Apple's developer portal. SideStore will automatically generate fresh profiles on next app install or refresh." = "这会永久删除 Apple 开发者门户上团队“%@”的全部 %@ 个描述文件。下次安装或刷新 App 时，SideStore 会自动生成新的描述文件。";
 "This will permanently delete all %d provisioning profile(s) for team '%@' on Apple's developer portal. SideStore will automatically generate fresh profiles on next app install or refresh." = "这将从 Apple 开发者平台永久删除全部 %d 份描述文件（所属团队：“%@”）。SideStore 将在下次安装或刷新应用时自动生成新描述文件。";
-"This will remove all temporary files as well as backups for uninstalled apps." = "这将删除所有临时文件及已卸载应用的备份。";
+"This will remove all temporary files as well as cached images." = "这将清除所有临时文件和缓存图片。";
 "This will remove “%@” from SideStore and erase any backup data for this app." = "这将从 SideStore 移除“%@”并删除该应用的所有备份数据。";
 "This will replace all data you currently have in %@." = "这将替换你当前保存在 %@ 中的全部数据。";
 "This will replace any previous backups. Please leave SideStore open until the backup is complete." = "这将覆盖以前的所有备份。备份完成前请保持 SideStore 开启。";

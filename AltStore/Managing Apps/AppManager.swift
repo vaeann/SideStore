@@ -179,13 +179,15 @@ final class AppManager: ObservableObject, @unchecked Sendable
         return activeApps.filter { $0.bundleIdentifier != StoreApp.altstoreAppID }
     }
     
-    func clearAppCache(completion: @escaping (Result<Void, Error>) -> Void)
+    func clearAppCache(includeUninstalledBackups: Bool = true, completion: @escaping (Result<Void, Error>) -> Void)
     {
         Task.detached {
             do {
                 let dbBackgroundContext = DatabaseManager.shared.persistentContainer.newBackgroundContext()
                 let context = StandaloneOperationContext(steps: .clearAppCache, dbBackgroundContext: dbBackgroundContext)
-                try await ClearAppCacheOperation(context: context).execute()
+                let operation = try ClearAppCacheOperation(context: context)
+                operation.includeUninstalledBackups = includeUninstalledBackups
+                try await operation.execute()
                 completion(.success(()))
             } catch {
                 completion(.failure(error))

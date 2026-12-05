@@ -301,11 +301,11 @@ final class SettingsRootCoordinator: NSObject, ObservableObject
             String(format: NSLocalizedString("Are you sure you want to clear SideStore's cache?\n\nCache Size: %@", comment: ""), sizeString)
         }
         let alertController = UIAlertController(title: makeCacheTitle(NSLocalizedString("Calculating…", comment: "")),
-                                                message: NSLocalizedString("This will remove all temporary files as well as backups for uninstalled apps.", comment: ""),
+                                                message: NSLocalizedString("This will remove all temporary files as well as cached images.", comment: ""),
                                                 preferredStyle: .actionSheet)
         alertController.addAction(UIAlertAction(title: UIAlertAction.cancel.title, style: UIAlertAction.cancel.style, handler: nil))
         alertController.addAction(UIAlertAction(title: NSLocalizedString("Clear Cache", comment: ""), style: .destructive) { _ in
-            AppManager.shared.clearAppCache { result in
+            AppManager.shared.clearAppCache(includeUninstalledBackups: false) { result in
                 DispatchQueue.main.async {
                     switch result
                     {
@@ -328,7 +328,7 @@ final class SettingsRootCoordinator: NSObject, ObservableObject
         host.present(alertController, animated: true)
 
         // Update title once the actual cache size is computed in background
-        CacheManager.shared.formattedCacheSize { [weak alertController] sizeString in
+        CacheManager.shared.formattedCacheSize(includeUninstalledBackups: false) { [weak alertController] sizeString in
             DispatchQueue.main.async {
                 alertController?.title = makeCacheTitle(sizeString)
             }
@@ -465,6 +465,7 @@ struct SettingsRootView: View
     @State private var currentVersionText: String = ""
     @State private var isCheckingForUpdates: Bool = false
     @State private var checkFeedback: String?
+    @State private var appBackupsSizeText: String?
 
     private var currentBetaTrack: String
     {
@@ -778,10 +779,36 @@ struct SettingsRootView: View
             } label: {
                 Text(NSLocalizedString("Clear Data Cache…", comment: ""))
             }
+
+            // Ann's fork (2026-12-05): backups left the
+            // combined cache clear and got their own page,
+            // where each one can be deleted individually.
+            NavigationLink
+            {
+                AppBackupsView()
+            } label: {
+                HStack
+                {
+                    Text(NSLocalizedString("App Backups", comment: ""))
+                    Spacer()
+                    if let appBackupsSizeText
+                    {
+                        Text(appBackupsSizeText)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+            .task {
+                CacheManager.shared.formattedAllBackupsSize { sizeString in
+                    DispatchQueue.main.async {
+                        self.appBackupsSizeText = sizeString
+                    }
+                }
+            }
         } header: {
             Text(NSLocalizedString("TECHY THINGS", comment: ""))
         } footer: {
-            Text(NSLocalizedString("Free up disk space by removing non-essential data, such as temporary files and backups for uninstalled apps.", comment: ""))
+            Text(NSLocalizedString("Free up disk space by removing non-essential data, such as temporary files and cached images.", comment: ""))
         }
     }
 

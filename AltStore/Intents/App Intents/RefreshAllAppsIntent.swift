@@ -234,7 +234,7 @@ private extension RefreshAllAppsIntent
             // 路径同病已治（见 CellularWorkflowCoordinator 的
             // startRefreshPipeline），此处照同一口径。
             // 另按工作流路径同款过滤：编号为空的残缺记录进管线必
-            // 死，跳过并逐条留痕，不连累整批。
+            // 死，跳过，不连累整批。
             let context = DatabaseManager.shared.viewContext
             installedApps = await context.perform {
                 let fetchedApps = InstalledApp.fetchAppsForRefreshingAll(in: context)

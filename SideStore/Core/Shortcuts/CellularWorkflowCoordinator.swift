@@ -667,6 +667,16 @@ final class CellularWorkflowCoordinator: @unchecked Sendable
     /// 收尾因为通知失败而报错。
     private func postCompletionNotification(continuation: String, notice: CellularWorkflowCompletionNotice)
     {
+        Self.postCompletionNotification(title: notice.title, body: notice.body,
+                                        identifier: "\(Self.completionNotificationIDPrefix).\(continuation)")
+    }
+
+    /// 投递一份成败通知（标题/正文/标识由调用方组装好）。
+    /// 开始Wi-Fi续签的收尾通知共用这条投递路（Ann 2026-12-05：
+    /// Wi-Fi 成功也要弹和蜂窝同款的汇总通知），组装口径在它
+    /// 那边与本类 pipelineDidFinish 对齐。
+    static func postCompletionNotification(title: String, body: String, identifier: String)
+    {
         #if !os(tvOS)
         let center = UNUserNotificationCenter.current()
         center.getNotificationSettings { settings in
@@ -674,26 +684,27 @@ final class CellularWorkflowCoordinator: @unchecked Sendable
             {
             case .authorized, .provisional, .ephemeral:
                 let content = UNMutableNotificationContent()
-                content.title = notice.title
-                content.body = notice.body
+                content.title = title
+                content.body = body
                 content.sound = .default
 
-                let request = UNNotificationRequest(identifier: "\(Self.completionNotificationIDPrefix).\(continuation)", content: content, trigger: nil)
+                let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
                 center.add(request) { error in
                     if let error
                     {
-                        debugLog("[CellularWorkflow] Failed to post completion notification for session \(continuation): \(error.localizedDescription)")
+                        debugLog("[CellularWorkflow] Failed to post completion notification (\(identifier)): \(error.localizedDescription)")
                     }
                 }
             default:
-                debugLog("[CellularWorkflow] Completion notification skipped for session \(continuation): notifications not authorized (status \(settings.authorizationStatus.rawValue))")
+                debugLog("[CellularWorkflow] Completion notification skipped (\(identifier)): notifications not authorized (status \(settings.authorizationStatus.rawValue))")
             }
         }
         #endif
     }
 
     /// 失败原因只取第一行并截到一句话的长度，通知正文不铺长文。
-    private static func truncatedReason(_ text: String) -> String
+    /// （internal：开始Wi-Fi续签的收尾通知共用同一口径组装正文。）
+    static func truncatedReason(_ text: String) -> String
     {
         let firstLine = text.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? text
         let limit = 60
@@ -701,7 +712,8 @@ final class CellularWorkflowCoordinator: @unchecked Sendable
         return String(firstLine.prefix(limit)) + "…"
     }
 
-    private static func expirationDateText(_ date: Date) -> String
+    /// （internal：开始Wi-Fi续签的收尾通知共用同一新到期日格式。）
+    static func expirationDateText(_ date: Date) -> String
     {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")

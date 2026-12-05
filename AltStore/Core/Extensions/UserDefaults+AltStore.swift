@@ -101,12 +101,6 @@ public extension UserDefaults
         get { self.bool(forKey: #function) }
         set { self.set(newValue, forKey: #function) }
     }
-    /// Pilot: when on, the Settings tab uses the SwiftUI root page
-    /// (SettingsRootView) instead of the legacy SettingsViewController.
-    @objc var useSwiftUISettings: Bool {
-        get { self.bool(forKey: #function) }
-        set { self.set(newValue, forKey: #function) }
-    }
     @objc var isBackgroundServiceEnabled: Bool {
         get { self.bool(forKey: #function) }
         set { self.set(newValue, forKey: #function) }

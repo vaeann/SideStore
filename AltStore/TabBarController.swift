@@ -22,10 +22,6 @@ final class TabBarController: UITabBarController
 {
     private var initialSegue: (identifier: String, sender: Any?)?
 
-    /// The legacy (storyboard) settings root, kept so the SwiftUI pilot
-    /// page can be swapped back out without reloading the storyboard.
-    private var legacySettingsRootViewController: UIViewController?
-    
     private var _viewDidAppear = false
     
     private var sourcesViewController: SourcesViewController!
@@ -59,8 +55,6 @@ final class TabBarController: UITabBarController
         let sourcesNavigationController = self.viewControllers![Tab.sources.rawValue] as! UINavigationController
         self.sourcesViewController = sourcesNavigationController.viewControllers.first as? SourcesViewController
 
-        self.applySettingsTabPreference()
-        
         self.applyThemeColor()
         
         #if !os(tvOS)
@@ -115,64 +109,6 @@ final class TabBarController: UITabBarController
 
 extension TabBarController
 {
-    /// Installs the settings tab's root page according to the
-    /// `useSwiftUISettings` preference: the SwiftUI pilot page when on,
-    /// the legacy storyboard page when off. The navigation controller
-    /// (and with it the tab bar item) is left untouched either way.
-    func applySettingsTabPreference()
-    {
-        guard let settingsNavigationController = self.viewControllers?[Tab.settings.rawValue] as? UINavigationController else { return }
-
-        if UserDefaults.standard.useSwiftUISettings
-        {
-            guard !(settingsNavigationController.viewControllers.first is SettingsHostingController) else { return }
-
-            if self.legacySettingsRootViewController == nil
-            {
-                self.legacySettingsRootViewController = settingsNavigationController.viewControllers.first
-            }
-
-            let hostingController = SettingsHostingController()
-            settingsNavigationController.setViewControllers([hostingController], animated: false)
-        }
-        else if settingsNavigationController.viewControllers.first is SettingsHostingController
-        {
-            let legacyRoot = self.legacySettingsRootViewController
-                ?? (UIStoryboard(name: "Settings", bundle: nil).instantiateInitialViewController() as? UINavigationController)?.viewControllers.first
-            if let legacyRoot
-            {
-                settingsNavigationController.setViewControllers([legacyRoot], animated: false)
-            }
-        }
-    }
-
-    /// Re-applies the settings tab preference on the live tab bar
-    /// controller, if one is on screen. Called when the preference is
-    /// toggled from either settings page; if no tab bar controller is
-    /// found, the preference simply takes effect on next launch.
-    static func refreshSettingsTabFromPreference()
-    {
-        for scene in UIApplication.shared.connectedScenes
-        {
-            guard let windowScene = scene as? UIWindowScene else { continue }
-
-            for window in windowScene.windows
-            {
-                if let tabBarController = window.rootViewController as? TabBarController
-                {
-                    tabBarController.applySettingsTabPreference()
-                    return
-                }
-
-                if let tabBarController = window.rootViewController?.children.first(where: { $0 is TabBarController }) as? TabBarController
-                {
-                    tabBarController.applySettingsTabPreference()
-                    return
-                }
-            }
-        }
-    }
-
     @objc func presentSources(_ sender: Any)
     {
         if let presentedViewController = self.presentedViewController

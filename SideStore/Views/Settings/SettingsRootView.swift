@@ -2,10 +2,12 @@
 //  SettingsRootView.swift
 //  SideStore
 //
-//  SwiftUI root page for the Settings tab (pilot). Replaces the root of
-//  the settings navigation stack only when the `useSwiftUISettings`
-//  preference is on; the legacy SettingsViewController stays untouched
-//  and is restored when the preference is off.
+//  SwiftUI root page for the Settings tab. It is the settings
+//  navigation stack's root view controller in the Settings
+//  storyboard (a SettingsHostingController scene); the legacy
+//  storyboard page it replaced was removed 2026-12-06, after
+//  Ann had run this page as her default for several days and
+//  the row-for-row comparison came back clean.
 //
 //  This page mirrors the legacy page section-for-section and row-for-row.
 //  Every switch reads and writes the same UserDefaults keys the legacy
@@ -441,7 +443,6 @@ struct SettingsRootView: View
     @AppStorage("isIdleTimeoutDisableEnabled") private var isIdleTimeoutDisableEnabled: Bool = false
     @AppStorage("isBetaUpdatesEnabled") private var isBetaUpdatesEnabled: Bool = false
     @AppStorage("betaUdpatesTrack") private var betaUpdatesTrack: String = ""
-    @AppStorage("useSwiftUISettings") private var useSwiftUISettings: Bool = false
     @AppStorage(RenewalNotificationMode.userDefaultsKey) private var renewalNotificationModeRaw: String = RenewalNotificationMode.on.rawValue
 
     /// The 续签通知 preference as its mode type; an
@@ -551,10 +552,6 @@ struct SettingsRootView: View
             }
         } message: {
             Text(self.checkFeedback ?? "")
-        }
-        .onChange(of: self.useSwiftUISettings)
-        { _ in
-            TabBarController.refreshSettingsTabFromPreference()
         }
     }
 
@@ -1037,8 +1034,6 @@ struct SettingsRootView: View
             } label: {
                 Text(NSLocalizedString("Experimental Features", comment: ""))
             }
-
-            Toggle(NSLocalizedString("Use New Settings Page", comment: ""), isOn: self.$useSwiftUISettings)
         } header: {
             Text(NSLocalizedString("DIAGNOSTICS", comment: ""))
         }

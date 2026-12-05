@@ -10,7 +10,6 @@ import SwiftUI
 
 struct ExperimentalFeaturesView: View {
     @State private var isMinimuxerBackendHotswapEnabled: Bool = UserDefaults.standard.isMinimuxerBackendHotswapEnabled
-    @State private var useSwiftUISettings: Bool = UserDefaults.standard.useSwiftUISettings
 
     var body: some View {
         List {
@@ -40,18 +39,6 @@ struct ExperimentalFeaturesView: View {
                 Text("MINIMUXER")
             }
 
-            Section {
-                Toggle("Use New Settings Page", isOn: Binding(
-                    get: { useSwiftUISettings },
-                    set: { newValue in
-                        useSwiftUISettings = newValue
-                        UserDefaults.standard.useSwiftUISettings = newValue
-                        TabBarController.refreshSettingsTabFromPreference()
-                    }
-                ))
-            } header: {
-                Text("INTERFACE")
-            }
         }
         .listStyle(.insetGrouped)
         .navigationTitle("Experimental Features")

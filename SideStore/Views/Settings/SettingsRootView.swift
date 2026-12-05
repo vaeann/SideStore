@@ -1255,8 +1255,8 @@ struct SettingsRootView: View
 
 /// Hosts SettingsRootView as the root of the settings navigation stack.
 /// Owns the pieces that belong to the view controller rather than the
-/// view: the three-finger debug gesture and the deep links that target
-/// pages inside Settings (Patreon, error log).
+/// view: the three-finger debug gesture and the deep link that targets
+/// a page inside Settings (error log).
 final class SettingsHostingController: UIHostingController<SettingsRootView>
 {
     private var coordinator: SettingsRootCoordinator!
@@ -1319,7 +1319,6 @@ final class SettingsHostingController: UIHostingController<SettingsRootView>
         #endif
         self.view.addGestureRecognizer(debugModeGestureRecognizer)
 
-        NotificationCenter.default.addObserver(self, selector: #selector(SettingsHostingController.openPatreonSettings(_:)), name: AppDelegate.openPatreonSettingsDeepLinkNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(SettingsHostingController.openErrorLog(_:)), name: ToastView.openErrorLogNotification, object: nil)
     }
 
@@ -1346,18 +1345,6 @@ final class SettingsHostingController: UIHostingController<SettingsRootView>
     @objc private func themeDidChange(_ notification: Notification)
     {
         self.view.tintColor = ThemeManager.shared.primaryColor
-    }
-
-    @objc private func openPatreonSettings(_ notification: Notification)
-    {
-        guard self.presentedViewController == nil else { return }
-
-        UIView.performWithoutAnimation {
-            self.navigationController?.popViewController(animated: false)
-            let viewController = UIStoryboard(name: "Settings", bundle: nil)
-                .instantiateViewController(withIdentifier: "patreonViewController")
-            self.navigationController?.pushViewController(viewController, animated: false)
-        }
     }
 
     @objc private func openErrorLog(_ notification: Notification)

@@ -456,6 +456,49 @@ extension AppBannerView
         }
     }
 
+    // MARK: - Pending install icon placeholder (Ann's fork, 2026-12-06)
+    //
+    // The temporary install card is a real banner, but a
+    // brand-new app's icon only exists once its bundle
+    // has been downloaded and unpacked. Until then the
+    // icon frame carries this placeholder — an
+    // App Store-style progress ring with a download
+    // arrow — pinned exactly over the icon image view,
+    // so the real icon later fades in without anything
+    // moving.
+
+    private var installIconPlaceholderView: InstallIconPlaceholderView?
+
+    func showInstallIconPlaceholder(progress: Double, tintColor: UIColor)
+    {
+        let placeholder: InstallIconPlaceholderView
+        if let existing = self.installIconPlaceholderView
+        {
+            placeholder = existing
+        }
+        else
+        {
+            placeholder = InstallIconPlaceholderView()
+            placeholder.translatesAutoresizingMaskIntoConstraints = false
+            self.addSubview(placeholder)
+            NSLayoutConstraint.activate([
+                placeholder.leadingAnchor.constraint(equalTo: self.iconImageView.leadingAnchor),
+                placeholder.trailingAnchor.constraint(equalTo: self.iconImageView.trailingAnchor),
+                placeholder.topAnchor.constraint(equalTo: self.iconImageView.topAnchor),
+                placeholder.bottomAnchor.constraint(equalTo: self.iconImageView.bottomAnchor)
+            ])
+            self.installIconPlaceholderView = placeholder
+        }
+        placeholder.tintColor = tintColor
+        placeholder.progress = progress
+        placeholder.isHidden = false
+    }
+
+    func hideInstallIconPlaceholder()
+    {
+        self.installIconPlaceholderView?.isHidden = true
+    }
+
     private func rowProgressFillView() -> UIView
     {
         if let progressFillView = self.progressFillView
@@ -536,6 +579,85 @@ private extension AppBannerView
             let textVibrancyEffect = UIVibrancyEffect(blurEffect: UIBlurEffect(style: .dark))
             self.vibrancyView.effect = textVibrancyEffect
             #endif
+        }
+    }
+}
+
+
+/// Ann's fork (2026-12-06): the placeholder shown in a
+/// pending install card's icon frame until the real
+/// icon exists — a circular progress ring around a
+/// download arrow, in the shape of an app icon.
+final class InstallIconPlaceholderView: UIView
+{
+    var progress: Double = 0
+    {
+        didSet { self.progressLayer.strokeEnd = CGFloat(max(0, min(1, self.progress))) }
+    }
+
+    override var tintColor: UIColor!
+    {
+        didSet { self.progressLayer.strokeColor = self.tintColor.cgColor }
+    }
+
+    private let trackLayer = CAShapeLayer()
+    private let progressLayer = CAShapeLayer()
+    private let arrowImageView = UIImageView()
+
+    override init(frame: CGRect)
+    {
+        super.init(frame: frame)
+
+        self.backgroundColor = .tertiarySystemFill
+        self.clipsToBounds = true
+
+        for layer in [self.trackLayer, self.progressLayer]
+        {
+            layer.fillColor = nil
+            layer.lineWidth = 3
+            layer.lineCap = .round
+            self.layer.addSublayer(layer)
+        }
+        self.trackLayer.strokeColor = UIColor.systemGray4.cgColor
+        self.progressLayer.strokeColor = self.tintColor.cgColor
+        self.progressLayer.strokeEnd = 0
+        // Start the arc at the top.
+        self.progressLayer.transform = CATransform3DMakeRotation(-.pi / 2, 0, 0, 1)
+
+        let configuration = UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold)
+        self.arrowImageView.image = UIImage(systemName: "arrow.down", withConfiguration: configuration)
+        self.arrowImageView.tintColor = .secondaryLabel
+        self.arrowImageView.contentMode = .center
+        self.arrowImageView.translatesAutoresizingMaskIntoConstraints = false
+        self.addSubview(self.arrowImageView)
+        NSLayoutConstraint.activate([
+            self.arrowImageView.centerXAnchor.constraint(equalTo: self.centerXAnchor),
+            self.arrowImageView.centerYAnchor.constraint(equalTo: self.centerYAnchor)
+        ])
+    }
+
+    required init?(coder: NSCoder)
+    {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layoutSubviews()
+    {
+        super.layoutSubviews()
+
+        self.layer.cornerRadius = self.bounds.width * 0.225
+        let inset = self.bounds.width * 0.17
+        let rect = self.bounds.insetBy(dx: inset, dy: inset)
+        let path = UIBezierPath(ovalIn: rect)
+        self.trackLayer.path = path.cgPath
+        self.progressLayer.path = path.cgPath
+        // Keep both layers centered on the view (via
+        // bounds + position, not frame — the progress
+        // layer carries a rotation transform).
+        for layer in [self.trackLayer, self.progressLayer]
+        {
+            layer.bounds = CGRect(origin: .zero, size: self.bounds.size)
+            layer.position = CGPoint(x: self.bounds.midX, y: self.bounds.midY)
         }
     }
 }

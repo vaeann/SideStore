@@ -498,6 +498,18 @@ final class AppManager: ObservableObject, @unchecked Sendable
             }
         )
         self.registerActiveGroup(group, bundleIdentifier: app.bundleIdentifier)
+
+        // Ann's fork (2026-12-06): seed the temporary
+        // install card's identity (see
+        // SharedPipelineContext). The real name and
+        // icon replace these when the bundle lands.
+        group.sharedContext.pendingAppName = app.name
+        if let storeApp = app.storeApp
+        {
+            group.sharedContext.pendingAppDeveloperName = storeApp.developerName
+            group.sharedContext.pendingAppTintColor = storeApp.tintColor
+            group.sharedContext.pendingAppIconURL = storeApp.iconURL
+        }
         return group
     }
 

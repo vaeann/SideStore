@@ -11,6 +11,7 @@ import Foundation
 import CoreData
 import Network
 import SideSign
+import UIKit
 
 
 enum AlternateIconMode {
@@ -251,6 +252,45 @@ final class SharedPipelineContext: @unchecked Sendable
     var downloadSourceIsLocalFile: Bool {
         get { lock.withLock { rawDownloadSourceIsLocalFile } }
         set { lock.withLock { rawDownloadSourceIsLocalFile = newValue } }
+    }
+
+    private var rawPendingAppName: String?
+    private var rawPendingAppDeveloperName: String?
+    private var rawPendingAppTintColor: UIColor?
+    private var rawPendingAppIconURL: URL?
+    private var rawPendingAppIcon: UIImage?
+
+    /// Ann's fork (2026-12-06): identity for the Apps
+    /// page's temporary install card, which stands in
+    /// for a brand-new app that has no row yet.
+    /// AppManager fills name/developer/tint/icon URL
+    /// when the install starts (from the store app
+    /// when there is one); PipelineExecutor fills the
+    /// real name and the icon once the downloaded
+    /// bundle is in hand.
+    var pendingAppName: String? {
+        get { lock.withLock { rawPendingAppName } }
+        set { lock.withLock { rawPendingAppName = newValue } }
+    }
+
+    var pendingAppDeveloperName: String? {
+        get { lock.withLock { rawPendingAppDeveloperName } }
+        set { lock.withLock { rawPendingAppDeveloperName = newValue } }
+    }
+
+    var pendingAppTintColor: UIColor? {
+        get { lock.withLock { rawPendingAppTintColor } }
+        set { lock.withLock { rawPendingAppTintColor = newValue } }
+    }
+
+    var pendingAppIconURL: URL? {
+        get { lock.withLock { rawPendingAppIconURL } }
+        set { lock.withLock { rawPendingAppIconURL = newValue } }
+    }
+
+    var pendingAppIcon: UIImage? {
+        get { lock.withLock { rawPendingAppIcon } }
+        set { lock.withLock { rawPendingAppIcon = newValue } }
     }
 
     var appIDs: [ALTAppID]? {

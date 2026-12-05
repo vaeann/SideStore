@@ -138,6 +138,12 @@ final class PipelineExecutor: @unchecked Sendable {
                                                     context: context)
                 let downloadedAppBundle = try await step.execute(parentProgress: progress)
                 context.targetAppBundle = downloadedAppBundle
+                // Ann's fork (2026-12-06): the bundle is
+                // in hand — the temporary install card
+                // can now show the app's real name and
+                // icon (see SharedPipelineContext).
+                context.sharedContext.pendingAppName = downloadedAppBundle.name
+                context.sharedContext.pendingAppIcon = downloadedAppBundle.icon
                 self.correctBundleIdentifierIfNeeded(context: context,
                                                      operation: appOperation,
                                                      downloadingApp: downloadingApp,

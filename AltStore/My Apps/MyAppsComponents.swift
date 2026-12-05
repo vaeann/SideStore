@@ -140,3 +140,84 @@ final class NoUpdatesCollectionViewCell: UICollectionViewCell
         self.button.setImage(image, for: .normal)
     }
 }
+
+
+/// Ann's fork (2026-12-06): footer of the Active Apps
+/// section hosting the temporary install cards —
+/// real InstalledAppCollectionViewCells standing in
+/// for brand-new apps that have no row yet, stacked
+/// directly below the last real row. When the Active
+/// section is also the last section, the App IDs
+/// footer rides below the cards so it keeps its
+/// usual place at the very bottom.
+final class PendingInstallsFooterView: UICollectionReusableView
+{
+    static let cardHeight: CGFloat = 88
+    static let appIDsFooterHeight: CGFloat = 60.5
+
+    private(set) var cardCells = [String: InstalledAppCollectionViewCell]()
+    private(set) var cardOrder = [String]()
+
+    var appIDsFooterView: InstalledAppsCollectionFooterView?
+    {
+        didSet
+        {
+            if oldValue !== self.appIDsFooterView
+            {
+                oldValue?.removeFromSuperview()
+                if let appIDsFooterView = self.appIDsFooterView
+                {
+                    self.addSubview(appIDsFooterView)
+                }
+                self.setNeedsLayout()
+            }
+        }
+    }
+
+    func setCardIDs(_ bundleIDs: [String], makeCell: (String) -> InstalledAppCollectionViewCell)
+    {
+        for (bundleID, cell) in self.cardCells where !bundleIDs.contains(bundleID)
+        {
+            cell.removeFromSuperview()
+            self.cardCells[bundleID] = nil
+        }
+        for bundleID in bundleIDs where self.cardCells[bundleID] == nil
+        {
+            let cell = makeCell(bundleID)
+            self.cardCells[bundleID] = cell
+            self.addSubview(cell)
+        }
+        self.cardOrder = bundleIDs
+        self.setNeedsLayout()
+    }
+
+    override func layoutSubviews()
+    {
+        super.layoutSubviews()
+
+        var y: CGFloat = 0
+        for bundleID in self.cardOrder
+        {
+            guard let cell = self.cardCells[bundleID] else { continue }
+            cell.frame = CGRect(x: 0, y: y, width: self.bounds.width, height: Self.cardHeight)
+            y += Self.cardHeight
+        }
+        if let appIDsFooterView = self.appIDsFooterView
+        {
+            appIDsFooterView.frame = CGRect(x: 0, y: y, width: self.bounds.width, height: Self.appIDsFooterHeight)
+        }
+    }
+
+    override func prepareForReuse()
+    {
+        super.prepareForReuse()
+
+        for cell in self.cardCells.values
+        {
+            cell.removeFromSuperview()
+        }
+        self.cardCells = [:]
+        self.cardOrder = []
+        self.appIDsFooterView = nil
+    }
+}

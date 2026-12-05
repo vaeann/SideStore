@@ -51,13 +51,40 @@ class MyAppsViewController: UICollectionViewController
     private var isCheckingForUpdates = false
     private var didChangeActiveApps = false
     private var previousInactiveAppsCount = 0
-    private var statusDotView: UIView?
+
+    // Health indicator (Ann 2026-12-05): the nav bar's
+    // right-hand verdict over the health check's six core
+    // statuses. It replaces the old title-side ready dot,
+    // which only knew the muxer's own readiness and could
+    // disagree with the full check.
+    private enum HealthIndicatorState
+    {
+        case unknown
+        case checking
+        case healthy
+        case unhealthy
+    }
+
+    private var healthIndicatorState: HealthIndicatorState = .unknown
+    {
+        didSet { self.renderHealthIndicator() }
+    }
+
+    private lazy var healthIndicatorItem: UIBarButtonItem = {
+        UIBarButtonItem(image: nil, style: .plain, target: self, action: #selector(MyAppsViewController.showHealthCheck(_:)))
+    }()
+
+    private lazy var healthSpinnerItem: UIBarButtonItem = {
+        let spinner = UIActivityIndicatorView(style: .medium)
+        spinner.startAnimating()
+        return UIBarButtonItem(customView: spinner)
+    }()
+
+    private var healthCheckTask: Task<Void, Never>?
     
     private var _imagePickerInstalledApp: InstalledApp?
     private var _viewDidAppear = false
     private var pendingImportURL: URL?
-    
-    private var minimuxerStatusCheckTask: Task<Void, Never>?
     
     private var activeTeam: ALTTeam?
     
@@ -68,12 +95,11 @@ class MyAppsViewController: UICollectionViewController
         NotificationCenter.default.addObserver(self, selector: #selector(MyAppsViewController.didFetchSource(_:)), name: AppManager.didFetchSourceNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(MyAppsViewController.importApp(_:)), name: AppDelegate.importAppDeepLinkNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(MyAppsViewController.appIDsViewControllerDidDismiss(_:)), name: AppIDsViewController.didDismissNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(MyAppsViewController.healthCheckDidBecomeActive(_:)), name: UIApplication.didBecomeActiveNotification, object: nil)
     }
-    
+
     deinit {
-        if !(minimuxerStatusCheckTask?.isCancelled == true) {
-            minimuxerStatusCheckTask?.cancel()
-        }
+        self.healthCheckTask?.cancel()
     }
     
     override func viewDidLoad()
@@ -142,19 +168,11 @@ class MyAppsViewController: UICollectionViewController
         #endif
         
         NotificationCenter.default.addObserver(self, selector: #selector(MyAppsViewController.didChangeAppIcon(_:)), name: UIApplication.didChangeAppIconNotification, object: nil)
-        
-        if minimuxerStatusCheckTask == nil {
-            minimuxerStatusCheckTask = Task {
-                let status = await isMinimuxerReady()
-                updateStatusDot(isReady: status.isSuccess)
-                // Listen to subsequent updates reactively
-                for await result in minimuxerStatusPublisher.values {
-                    guard !Task.isCancelled else { break }
-                    updateStatusDot(isReady: result.isSuccess)
-                }
-            }
-        }
-        
+
+        // Health indicator: starts undetermined (the orange
+        // exclamation); the first check runs on appear.
+        self.renderHealthIndicator()
+
         Task { @MainActor [weak self] in
             self?.activeTeam = try? await AuthManager.shared.getAuthenticatedTeam()
         }
@@ -175,9 +193,11 @@ class MyAppsViewController: UICollectionViewController
         }
         
         self.collectionView.reloadData()
-        
+
         self.update()
-        
+
+        self.refreshHealthIndicator()
+
         self.fetchAppIDs()
         
         self.previousInactiveAppsCount = self.inactiveAppsDataSource.itemCount
@@ -229,89 +249,94 @@ class MyAppsViewController: UICollectionViewController
         super.viewWillDisappear(animated)
     }
     
-    private func findView(in view: UIView, where predicate: (UIView) -> Bool) -> UIView? {
-        if predicate(view) {
-            return view
+    // MARK: - Health indicator
+
+    private func renderHealthIndicator()
+    {
+        #if !os(tvOS)
+        switch self.healthIndicatorState
+        {
+        case .checking:
+            self.navigationItem.rightBarButtonItem = self.healthSpinnerItem
+
+        case .unknown:
+            self.showHealthSymbol("exclamationmark.circle.fill", tint: .systemOrange)
+
+        case .healthy:
+            self.showHealthSymbol("checkmark.circle.fill", tint: .systemGreen)
+
+        case .unhealthy:
+            self.showHealthSymbol("xmark.circle.fill", tint: .systemRed)
         }
-        for subview in view.subviews {
-            if let found = findView(in: subview, where: predicate) {
-                return found
-            }
-        }
-        return nil
+        #endif
     }
 
-    private func updateStatusDot(isReady: Bool)
+    private func showHealthSymbol(_ name: String, tint: UIColor)
     {
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            
-            guard let navigationBar = self.navigationController?.navigationBar else { return }
-            
-            guard let largeTitleView = self.findView(in: navigationBar, where: { NSStringFromClass(type(of: $0)).contains("LargeTitle") }) else {
-                return
-            }
-            
-            let targetColor: UIColor = isReady ? .systemGreen : .systemRed
-            
-            let updateColorClosure: () -> Void = { [weak self] in
-                guard let self = self, let existingDot = self.statusDotView else { return }
-                
-                if existingDot.backgroundColor != targetColor {
-                    UIView.animate(withDuration: 0.25, delay: 0.0, options: [.beginFromCurrentState, .curveEaseInOut]) {
-                        existingDot.backgroundColor = targetColor
-                        existingDot.transform = CGAffineTransform(scaleX: 1.25, y: 1.25)
-                    } completion: { _ in
-                        UIView.animate(withDuration: 0.15, delay: 0.0, options: .curveEaseInOut) {
-                            existingDot.transform = .identity
-                        }
-                    }
-                }
-            }
-            
-            // If the dot is already created and attached to largeTitleView, just update color O(1)
-            if let existingDot = self.statusDotView, existingDot.superview == largeTitleView {
-                updateColorClosure()
-                return
-            }
-            
-            self.statusDotView?.removeFromSuperview()
-            
-            // Measure the title actually on screen (「应用」 in
-            // Ann's fork) so the status dot hugs the text.
-            let titleText = self.navigationItem.title ?? ""
-            let font = UIFont.systemFont(ofSize: 34, weight: .bold)
-            let textWidth = titleText.size(withAttributes: [.font: font]).width
-            let leftMargin: CGFloat = 20
-            
-            let dot = UIView()
-            dot.translatesAutoresizingMaskIntoConstraints = false
-            dot.layer.cornerRadius = 3.5
-            dot.transform = CGAffineTransform(scaleX: 0.01, y: 0.01)
-            dot.alpha = 0.0
-            largeTitleView.addSubview(dot)
-            self.statusDotView = dot
-            
-            NSLayoutConstraint.activate([
-                dot.leadingAnchor.constraint(equalTo: largeTitleView.leadingAnchor, constant: leftMargin + textWidth - 2),
-                dot.bottomAnchor.constraint(equalTo: largeTitleView.bottomAnchor, constant: -32),
-                dot.widthAnchor.constraint(equalToConstant: 7),
-                dot.heightAnchor.constraint(equalToConstant: 7)
-            ])
-            
-            let animateEntranceClosure: () -> Void = {
-                dot.backgroundColor = targetColor
-                UIView.animate(withDuration: 0.35, delay: 0.1, usingSpringWithDamping: 0.6, initialSpringVelocity: 0.8, options: [], animations: {
-                    dot.transform = .identity
-                    dot.alpha = 1.0
-                }, completion: nil)
-            }
-            
-            animateEntranceClosure()
-            return
-        }
+        // Sized like the bar's own system items (the Add
+        // button opposite it), so the two ends of the bar
+        // read as one family.
+        let configuration = UIImage.SymbolConfiguration(pointSize: 22, weight: .regular)
+        self.healthIndicatorItem.image = UIImage(systemName: name, withConfiguration: configuration)
+        self.healthIndicatorItem.tintColor = tint
+        self.navigationItem.rightBarButtonItem = self.healthIndicatorItem
     }
-    
+
+    /// Runs one health evaluation (the same single pass
+    /// the health check page opens with) and lands the
+    /// indicator on its verdict. A check already in
+    /// flight is left to finish.
+    private func refreshHealthIndicator()
+    {
+        #if !os(tvOS)
+        guard self.healthCheckTask == nil else { return }
+
+        self.healthIndicatorState = .checking
+        self.healthCheckTask = Task { @MainActor [weak self] in
+            let verdict = await HealthCheckViewModel().evaluateOverallHealth()
+            guard let self else { return }
+
+            self.healthCheckTask = nil
+            switch verdict
+            {
+            case .some(true):
+                self.healthIndicatorState = .healthy
+
+            case .some(false):
+                self.healthIndicatorState = .unhealthy
+
+            case .none:
+                self.healthIndicatorState = .unknown
+            }
+        }
+        #endif
+    }
+
+    @objc private func healthCheckDidBecomeActive(_ notification: Notification)
+    {
+        // Returning to the foreground does not re-appear
+        // this page, so re-check here — but only while it
+        // is actually on screen.
+        guard self.viewIfLoaded?.window != nil else { return }
+        self.refreshHealthIndicator()
+    }
+
+    @IBAction func showHealthCheck(_ sender: UIBarButtonItem)
+    {
+        #if !os(tvOS)
+        // Same presentation the Settings page uses: the
+        // health check view pushed on the current stack.
+        let vc = UIHostingController(rootView: HealthCheckView())
+
+        let appearance = UINavigationBarAppearance()
+        appearance.configureWithDefaultBackground()
+        vc.navigationItem.scrollEdgeAppearance = appearance
+        vc.navigationItem.standardAppearance = appearance
+
+        self.navigationController?.pushViewController(vc, animated: true)
+        #endif
+    }
+
     override func prepare(for segue: UIStoryboardSegue, sender: Any?)
     {
         guard let identifier = segue.identifier else { return }

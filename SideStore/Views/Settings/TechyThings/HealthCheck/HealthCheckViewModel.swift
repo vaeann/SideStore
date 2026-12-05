@@ -165,6 +165,24 @@ final class HealthCheckViewModel: ObservableObject {
         }
     }
 
+    /// One-shot overall verdict for the My Apps health
+    /// indicator (Ann 2026-12-05): runs the same single
+    /// diagnostic pass this page opens with, then reduces
+    /// the six core statuses the way the page's rows read.
+    /// Any failure is unhealthy; a ready muxer with no
+    /// failures is healthy; anything else (muxer not
+    /// started, pairing not loaded — the all-unknown
+    /// table) stays undetermined.
+    func evaluateOverallHealth() async -> Bool? {
+        let metrics = await self.fetchMetrics()
+        let status = self.computeStatuses(metrics)
+        let statuses: [Bool?] = [status.netSat, status.vpnSat, status.ipsecSat,
+                                 status.pingSat, status.pairingSat, status.ddiSat]
+        if statuses.contains(where: { $0 == false }) { return false }
+        if case .success = metrics.readyResult { return true }
+        return nil
+    }
+
     @MainActor
     private func updateNetworkState() {
         let network = minimuxer.network

@@ -444,6 +444,10 @@ struct SettingsRootView: View
     @AppStorage("isBetaUpdatesEnabled") private var isBetaUpdatesEnabled: Bool = false
     @AppStorage("betaUdpatesTrack") private var betaUpdatesTrack: String = ""
     @AppStorage(RenewalNotificationMode.userDefaultsKey) private var renewalNotificationModeRaw: String = RenewalNotificationMode.on.rawValue
+    /// Ann's fork (2026-12-06): the page the app opens
+    /// on at launch, as a TabBarController tab index;
+    /// -1 means no preference.
+    @AppStorage("vaeann.launchTab") private var launchTab: Int = -1
 
     /// The 续签通知 preference as its mode type; an
     /// unreadable stored value falls back to on, matching
@@ -698,6 +702,20 @@ struct SettingsRootView: View
         Section
         {
             self.storyboardRow(title: NSLocalizedString("Change App Icon", comment: ""), storyboardName: "Settings", identifier: "altAppIconsViewController")
+
+            // Ann's fork (2026-12-06): the page the app
+            // opens on at launch. Values are the tab bar
+            // controller's tab indices; -1 = no
+            // preference (the app's built-in default).
+            Picker(selection: self.$launchTab)
+            {
+                Text("不设置").tag(-1)
+                Text("浏览").tag(0)
+                Text("应用").tag(1)
+                Text("设置").tag(2)
+            } label: {
+                Text("启动默认页")
+            }
         } header: {
             Text(NSLocalizedString("DISPLAY", comment: ""))
         } footer: {

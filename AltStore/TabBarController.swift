@@ -55,6 +55,18 @@ final class TabBarController: UITabBarController
         let sourcesNavigationController = self.viewControllers![Tab.sources.rawValue] as! UINavigationController
         self.sourcesViewController = sourcesNavigationController.viewControllers.first as? SourcesViewController
 
+        // Ann's fork (2026-12-06): open on the default
+        // page chosen in Settings (Display section) —
+        // the raw value matches this controller's Tab
+        // order; -1/absent means no preference. Deep
+        // links and imports route afterwards through
+        // their notifications and still win.
+        if let launchTab = UserDefaults.standard.object(forKey: "vaeann.launchTab") as? Int,
+           self.viewControllers?.indices.contains(launchTab) == true
+        {
+            self.selectedIndex = launchTab
+        }
+
         self.applyThemeColor()
         
         #if !os(tvOS)

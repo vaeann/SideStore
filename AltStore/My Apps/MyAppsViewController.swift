@@ -309,6 +309,22 @@ class MyAppsViewController: UICollectionViewController
     private func refreshHealthIndicator()
     {
         #if !os(tvOS)
+        // Ann's fork (2026-12-06): appearing on (or
+        // returning to) this page is also the moment
+        // to unstick the connection manager's
+        // reachable record if it went stale while the
+        // app was in the background — a fire-and-forget
+        // re-bind, the same heal Connection Config's
+        // Confirm performs, so the record is usually
+        // live again before any renewal is tapped.
+        // Remote-server mode only: in local-VPN mode
+        // the flag carries no meaning and is held
+        // false by design.
+        if !ConnectionConfig.shared.useLocalVPN, !ConnectionConfig.shared.remoteReachable
+        {
+            Task { await bindConnectionConfig() }
+        }
+
         guard self.healthCheckTask == nil else { return }
 
         self.healthIndicatorState = .checking

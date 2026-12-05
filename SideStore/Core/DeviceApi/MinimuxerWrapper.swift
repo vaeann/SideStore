@@ -257,6 +257,24 @@ public func ensureMinimuxerReady() async throws {
                 throw error.asOperationError
             }
         }
+    } else {
+        // Ann's fork (2026-12-06): cellular mode keeps
+        // this gate from ever blocking — the workflow
+        // owns readiness there, and with data on, the
+        // pairing door is shut, so a verdict would be
+        // a false failure anyway. But skipping the
+        // check wholesale also skipped its heal, so a
+        // connection-manager reachability record that
+        // went stale while the app sat in the
+        // background was never repaired on this path,
+        // and in-app renewals on plain Wi-Fi marched
+        // in and failed step by step. Run the same
+        // check-and-heal best-effort instead: on Wi-Fi
+        // it unsticks the record before work starts;
+        // on cellular it costs a probe and changes
+        // nothing. The result is deliberately ignored
+        // — this branch must never throw.
+        _ = await isMinimuxerReady()
     }
 }
 

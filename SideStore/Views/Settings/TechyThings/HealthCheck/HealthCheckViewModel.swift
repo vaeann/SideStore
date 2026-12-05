@@ -89,6 +89,19 @@ final class HealthCheckViewModel: ObservableObject {
 
     nonisolated private func fetchMetrics() async -> HealthCheckMetrics {
         let mode = await minimuxer.core.getConnectionMode()
+        // Ann's fork (2026-12-06): the connection
+        // manager's reachable record is only rebuilt
+        // on a re-bind (what Connection Config's
+        // Confirm button does) or a network change,
+        // so it can sit stale at "not reachable" long
+        // after the loopback is fine again — and the
+        // readiness verdict below then overrules this
+        // pass's own live probe. Heal a dead record
+        // before anything is read, so every verdict
+        // in this pass is computed from live state.
+        if mode == .remoteServer, !ConnectionConfig.shared.remoteReachable {
+            await bindConnectionConfig()
+        }
         let wifi = minimuxer.network.isWifiSatisfied
         let wired = minimuxer.network.isWiredSatisfied
         let usb = minimuxer.network.isUsbSatisfied

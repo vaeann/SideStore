@@ -663,15 +663,6 @@ private extension MyAppsViewController
         }
     }
 
-    /// Entry point for the Settings page's self-update alert:
-    /// after an update starts there and this page's tab is
-    /// selected, rebind the visible rows so the self row shows
-    /// the update's progress bar.
-    func reconfigureVisibleCellsForUpdateProgress()
-    {
-        self.reconfigureVisibleCells()
-    }
-    
     func updateUnsupportedUpdates()
     {
         // TIL includesPendingChanges does not apply to relationships, so we NEED to fetch InstalledApp to check isActive.
@@ -763,6 +754,21 @@ private extension MyAppsViewController
         {
             self.reconfigureVisibleCells()
         }
+    }
+}
+
+extension MyAppsViewController
+{
+    /// Entry point for the Settings page's self-update alert:
+    /// after an update starts there and this page's tab is
+    /// selected, rebind the visible rows so the self row shows
+    /// the update's progress bar. Lives outside the private
+    /// extension above — SettingsRootView.swift calls it from
+    /// another file, and the first build (0.7.0.40 attempt)
+    /// failed on exactly that access level.
+    func reconfigureVisibleCellsForUpdateProgress()
+    {
+        self.reconfigureVisibleCells()
     }
 }
 

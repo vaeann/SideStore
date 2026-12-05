@@ -16,17 +16,19 @@ public enum AppImportSourceMode: String, CaseIterable, Identifiable, Sendable {
     public var id: String { rawValue }
 
     public var displayName: String {
+        // Ann's fork: Chinese-only Settings UI (see
+        // AppExtensionCustomization.displayName).
         switch self {
         case .prompt:
-            return "Prompt User"
+            return "每次询问"
         case .files:
             #if !os(tvOS)
-            return "Files App"
+            return "文件 App"
             #else
             return "Web Upload"
             #endif
         case .url:
-            return "URL"
+            return "网址"
         }
     }
 }

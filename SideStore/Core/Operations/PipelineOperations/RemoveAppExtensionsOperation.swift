@@ -19,15 +19,17 @@ public enum AppExtensionCustomization: String, CaseIterable, Identifiable, Senda
     public var id: String { rawValue }
 
     public var displayName: String {
+        // Ann's fork: her Settings UI is Chinese-only; these
+        // names show only in the 用户自定义 pickers.
         switch self {
         case .promptUser:
-            return "Prompt User"
+            return "每次询问"
         case .removeAll:
-            return "Remove All"
+            return "全部删除"
         case .keepAll:
-            return "Keep All"
+            return "全部保留"
         case .useMainProfile:
-            return "Use Main Profile"
+            return "使用主描述文件"
         }
     }
 

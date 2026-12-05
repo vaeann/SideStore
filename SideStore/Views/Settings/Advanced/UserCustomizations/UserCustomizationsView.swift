@@ -598,7 +598,7 @@ struct UserCustomizationsView: View {
             .disabled(customizeInfoPlist)
             .opacity(customizeInfoPlist ? 0.4 : 1.0)
 
-            Picker("Customize Extensions", selection: customizeAppExtensionsBinding) {
+            Picker("自定义应用扩展", selection: customizeAppExtensionsBinding) {
                 ForEach(AppExtensionCustomization.allCases) { (option: AppExtensionCustomization) in
                     Text(option.displayName).tag(option)
                 }
@@ -606,7 +606,7 @@ struct UserCustomizationsView: View {
             .pickerStyle(.menu)
             .tint(Color(uiColor: themeManager.primaryColor))
 
-            Picker("Default Import Mode", selection: appImportSourceModeBinding) {
+            Picker("默认导入模式", selection: appImportSourceModeBinding) {
                 ForEach(AppImportSourceMode.allCases) { (option: AppImportSourceMode) in
                     Text(option.displayName).tag(option)
                 }

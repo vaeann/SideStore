@@ -70,13 +70,7 @@ public extension InstalledAppProtocol {
     }
     
     var fileURL: URL {
-        if let signature = self.appBundleFingerprint {
-            let payloadURL = InstalledApp.payloadURL(forSignature: signature)
-            if FileManager.default.fileExists(atPath: payloadURL.path) {
-                return payloadURL
-            }
-        }
-        return self.directoryURL.appendingPathComponent("App.app")
+        return InstalledApp.resolvedFileURL(fingerprint: self.appBundleFingerprint, resignedBundleIdentifier: self.resignedBundleIdentifier)
     }
     
     var refreshedIPAURL: URL {
@@ -350,14 +344,24 @@ public extension InstalledApp
         let hasAlternateIcon = self.hasAlternateIcon
         let alternateIconURL = self.alternateIconURL
         let fileURL = self.fileURL
+        let fingerprint = self.appBundleFingerprint
         let resignedBundleIdentifier = self.resignedBundleIdentifier
 
         // TEMPORARY (2026-12-06): icon-delivery diagnosis -
         // one [IconTrace] line per step; removed once the
         // white-icon cause is located.
-        print("[IconTrace] loadIcon start \(resignedBundleIdentifier) fileURL=\(fileURL.path)")
+        print("[IconTrace] loadIcon start \(resignedBundleIdentifier) fileURL=\(fileURL.path) copyExpected=\(fingerprint != nil)")
 
         return try await Task.detached(priority: .userInitiated) {
+            // Ann's fork (2026-12-07): the chain below runs
+            // in passes. Normally one pass is all it takes;
+            // the extra passes exist only for the
+            // wait-for-the-copy window checked after the
+            // sweep (see there). The address is re-resolved
+            // every pass - the first pass's address is the
+            // fallback whenever the copy is still missing.
+            var currentFileURL = fileURL
+            for pass in 0 ... 4 {
             if hasAlternateIcon,
                case let data = try Data(contentsOf: alternateIconURL),
                let icon = UIImage(data: data)
@@ -366,7 +370,7 @@ public extension InstalledApp
                 return icon
             }
 
-            if let app = ALTApplication(fileURL: fileURL)
+            if let app = ALTApplication(fileURL: currentFileURL)
             {
                 if let icon = app.icon
                 {
@@ -385,12 +389,36 @@ public extension InstalledApp
             // apps whose icon is declared differently - or lives
             // only in the asset catalog - come back empty. Sweep
             // the bundle ourselves before giving up.
-            if let icon = InstalledApp.sweepIconFromBundle(at: fileURL)
+            if let icon = InstalledApp.sweepIconFromBundle(at: currentFileURL)
             {
                 print("[IconTrace] \(resignedBundleIdentifier): hit sweep")
                 return icon
             }
             print("[IconTrace] \(resignedBundleIdentifier): sweep missed")
+
+            // Ann's fork (2026-12-07): the copy this record
+            // points at has not landed yet. The file steps
+            // above were reading the fallback directory,
+            // which holds no readable bundle - this is the
+            // first-launch-after-update window: the new
+            // copy is still being written (caching starts
+            // at launch) and the old one is already
+            // deleted, so every file step misses and the
+            // row used to stay white until the next launch
+            // (device-traced 2026-12-07: the failing pass
+            // read Apps/<id>/App.app, the post-restart
+            // pass read Apps/Payloads/<signature>/App.app
+            // and hit at once). Wait for the copy and read
+            // again instead of settling for no icon.
+            if pass < 4,
+               let fingerprint,
+               !FileManager.default.fileExists(atPath: InstalledApp.payloadURL(forSignature: fingerprint).path)
+            {
+                print("[IconTrace] \(resignedBundleIdentifier): copy not on disk yet, waiting (after pass \(pass + 1))")
+                Thread.sleep(forTimeInterval: 0.75)
+                currentFileURL = InstalledApp.resolvedFileURL(fingerprint: fingerprint, resignedBundleIdentifier: resignedBundleIdentifier)
+                continue
+            }
 
             // Ann's fork (2026-12-06): last resort, for the apps
             // that are really installed on the system - the
@@ -431,6 +459,8 @@ public extension InstalledApp
                 }
             }
             print("[IconTrace] \(resignedBundleIdentifier): returning nil after retries")
+            return nil
+            }
             return nil
         }.value
     }
@@ -759,6 +789,23 @@ public extension InstalledApp
 
     class func payloadURL(forSignature signature: String) -> URL {
         return self.payloadDirectoryURL(forSignature: signature).appendingPathComponent("App.app")
+    }
+
+    /// Ann's fork (2026-12-07): the fileURL resolution,
+    /// shared by the protocol property and by loadIcon's
+    /// wait-for-the-copy passes: the cached payload copy
+    /// when the record has a fingerprint and the copy is
+    /// on disk, the app directory's App.app otherwise
+    /// (a fallback that holds no readable bundle for
+    /// the host app).
+    class func resolvedFileURL(fingerprint: String?, resignedBundleIdentifier: String) -> URL {
+        if let fingerprint {
+            let payloadURL = InstalledApp.payloadURL(forSignature: fingerprint)
+            if FileManager.default.fileExists(atPath: payloadURL.path) {
+                return payloadURL
+            }
+        }
+        return InstalledApp.appsDirectoryURL.appendingPathComponent(resignedBundleIdentifier).appendingPathComponent("App.app")
     }
 
     class func installedAppUTI(forBundleIdentifier bundleIdentifier: String) -> String

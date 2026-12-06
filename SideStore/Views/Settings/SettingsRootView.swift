@@ -517,6 +517,7 @@ struct SettingsRootView: View
         List
         {
             self.accountSection
+            self.launchSection
             // Ann's fork: the DISPLAY section's only row is
             // Change App Icon, which cannot work inside the
             // LiveContainer combined app (it errors), so the
@@ -702,11 +703,26 @@ struct SettingsRootView: View
         Section
         {
             self.storyboardRow(title: NSLocalizedString("Change App Icon", comment: ""), storyboardName: "Settings", identifier: "altAppIconsViewController")
+        } header: {
+            Text(NSLocalizedString("DISPLAY", comment: ""))
+        } footer: {
+            Text(NSLocalizedString("Personalize your SideStore experience by choosing an alternate app icon.", comment: ""))
+        }
+    }
 
-            // Ann's fork (2026-12-06): the page the app
-            // opens on at launch. Values are the tab bar
-            // controller's tab indices; -1 = no
-            // preference (the app's built-in default).
+    // MARK: Launch
+
+    /// Ann's fork (2026-12-06): the page the app opens
+    /// on at launch. This gets its own section because
+    /// the DISPLAY section hides itself in the combined
+    /// build — the picker started life in there and was
+    /// invisible exactly where Ann runs the app. Values
+    /// are the tab bar controller's tab indices; -1 =
+    /// no preference (the app's built-in default).
+    private var launchSection: some View
+    {
+        Section
+        {
             Picker(selection: self.$launchTab)
             {
                 Text("不设置").tag(-1)
@@ -717,9 +733,7 @@ struct SettingsRootView: View
                 Text("启动默认页")
             }
         } header: {
-            Text(NSLocalizedString("DISPLAY", comment: ""))
-        } footer: {
-            Text(NSLocalizedString("Personalize your SideStore experience by choosing an alternate app icon.", comment: ""))
+            Text("显示")
         }
     }
 

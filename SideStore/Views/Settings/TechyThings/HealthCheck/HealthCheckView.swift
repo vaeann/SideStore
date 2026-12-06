@@ -40,7 +40,7 @@ struct HealthCheckView: View {
                             Text("Action Required")
                                 .font(.title2)
                                 .fontWeight(.bold)
-                            Text(err.localizedDescription)
+                            Text(self.chineseErrorText(err))
                                 .font(.subheadline)
                                 .foregroundColor(.secondary)
                                 .multilineTextAlignment(.center)
@@ -187,6 +187,86 @@ struct HealthCheckView: View {
         .task {
             await viewModel.observeMetrics()
         }
+    }
+
+    /// Ann's fork (2026-12-06): the banner used to show
+    /// the minimuxer error verbatim ("NoDevice: Remote
+    /// endpoint IP is not configured or reachable...").
+    /// Render it in Chinese instead: the error code gets
+    /// a Chinese label, known reason strings are
+    /// translated, and an unknown reason is kept as-is
+    /// after the label so no diagnostic detail is lost.
+    private func chineseErrorText(_ error: MinimuxerError) -> String
+    {
+        let raw = error.description
+        var code = raw
+        var reason = ""
+        if let range = raw.range(of: ": ")
+        {
+            code = String(raw[..<range.lowerBound])
+            reason = String(raw[range.upperBound...])
+        }
+        if let paren = code.firstIndex(of: "(")
+        {
+            code = String(code[..<paren])
+        }
+
+        let labels: [String: String] = [
+            "NoDevice": "无设备",
+            "NoConnection": "无连接",
+            "NotReachable": "设备不可达",
+            "NoVPN": "无 VPN 隧道",
+            "NotStarted": "核心未启动",
+            "PairingNotLoaded": "配对文件未加载",
+            "ConnectionModeNotConfigured": "连接模式未配置",
+            "RestartAlreadyInProgressError": "正在重启中",
+            "InvalidVPN": "VPN 配置无效",
+            "InvalidPairing": "配对无效",
+            "MuxerNotListening": "核心未在监听",
+            "CreateDebug": "无法创建调试服务",
+            "CreateInstproxy": "无法创建应用服务",
+            "CreateLockdown": "无法创建 Lockdown 服务",
+            "CreateCoreDevice": "无法创建 CoreDevice 服务",
+            "CreateSoftwareTunnel": "无法创建软件隧道",
+            "CreateRemoteServer": "无法创建远程服务",
+            "CreateProcessControl": "无法创建进程控制服务",
+            "GetLockdownValue": "读取设备信息失败",
+            "FetchUDID": "获取 UDID 失败",
+            "Connect": "连接失败",
+            "Close": "关闭连接失败",
+            "XpcHandshake": "XPC 握手失败",
+            "NoService": "服务不可用",
+            "InvalidProductVersion": "系统版本无效",
+            "LookupApps": "查询应用失败",
+            "FindApp": "找不到应用",
+            "BundlePath": "应用路径无效",
+            "MaxPacket": "数据包过大",
+            "WorkingDirectory": "工作目录无效",
+            "Argv": "启动参数无效",
+            "LaunchSuccess": "启动失败",
+            "Detach": "分离调试失败",
+            "Attach": "附加调试失败",
+            "CreateAfc": "无法创建文件服务",
+            "RwAfc": "文件读写失败",
+            "InstallApp": "安装失败",
+            "UninstallApp": "卸载失败",
+            "CreateMisagent": "无法创建描述文件服务",
+            "ProfileInstall": "描述文件安装失败",
+            "ProfileRemove": "描述文件移除失败",
+            "CreateFolder": "创建文件夹失败",
+            "DownloadImage": "镜像下载失败",
+            "ImageLookup": "镜像查询失败",
+            "ImageRead": "镜像读取失败",
+            "Mount": "镜像挂载失败",
+        ]
+        guard let label = labels[code] else { return raw }
+
+        let reasons: [String: String] = [
+            "No wifi interface satisfied": "当前没有可用的 Wi-Fi 接口",
+            "Remote endpoint IP is not configured or reachable. Cause: DeviceEndpointNotInitialized": "远程端点未配置或不可达（设备端点尚未初始化）",
+        ]
+        if reason.isEmpty { return label }
+        return "\(label)：\(reasons[reason] ?? reason)"
     }
 }
 

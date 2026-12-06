@@ -726,11 +726,20 @@ struct SettingsRootView: View
             Picker(selection: self.$launchTab)
             {
                 Text("不设置").tag(-1)
-                Text("浏览").tag(0)
                 Text("应用").tag(1)
                 Text("设置").tag(2)
             } label: {
                 Text("启动默认页")
+            }
+            .onAppear
+            {
+                // 浏览（源页）就是应用的默认落点，不再单列一个
+                // 选项；以前选过它的人存的是 0，归一回不设置
+                // （Ann 2026-12-06 定）。
+                if self.launchTab == 0
+                {
+                    self.launchTab = -1
+                }
             }
         } header: {
             Text("显示")

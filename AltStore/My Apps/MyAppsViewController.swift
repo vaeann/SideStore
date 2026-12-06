@@ -675,6 +675,21 @@ class MyAppsViewController: UICollectionViewController
         guard let footerView = self.pendingFooterView else { return }
         let manager = AppManager.shared
 
+        // Ann's fork (2026-12-06): keep the footer's
+        // card set in step with pendingCardIDs on the
+        // refresh tick itself. Building cards only when
+        // the footer happened to be (re)dequeued left a
+        // card-height gap under the rows for the whole
+        // download — syncPendingCards invalidates the
+        // layout, so the space was reserved, but no card
+        // existed in it until some later dequeue.
+        if footerView.cardOrder != self.pendingCardIDs
+        {
+            footerView.setCardIDs(self.pendingCardIDs) { bundleID in
+                self.makePendingCardView(bundleID: bundleID)
+            }
+        }
+
         for bundleID in self.pendingCardIDs
         {
             guard let card = footerView.cardViews[bundleID] else { continue }

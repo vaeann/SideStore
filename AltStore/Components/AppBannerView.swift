@@ -405,7 +405,23 @@ extension AppBannerView
         let fill = self.rowProgressFillView()
         fill.backgroundColor = deepened.withAlphaComponent(0.30)
         fill.isHidden = false
-        self.progressFillWidthConstraint?.constant = self.bounds.width * CGFloat(fraction)
+        // Ann's fork (2026-12-06): the pipeline reports
+        // its fraction in coarse steps, so snapping the
+        // fill to each report made the bar hop. Glide
+        // to the new width instead; each tick retargets
+        // the glide from wherever the fill currently is.
+        let targetWidth = self.bounds.width * CGFloat(fraction)
+        if abs(targetWidth - (self.progressFillWidthConstraint?.constant ?? 0)) < 0.5
+        {
+            self.progressFillWidthConstraint?.constant = targetWidth
+        }
+        else
+        {
+            UIView.animate(withDuration: 0.3, delay: 0, options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {
+                self.progressFillWidthConstraint?.constant = targetWidth
+                self.layoutIfNeeded()
+            }
+        }
 
         if self.savedButtonLabelColor == nil
         {
@@ -431,6 +447,7 @@ extension AppBannerView
         let fill = self.rowProgressFillView()
         fill.backgroundColor = UIColor.systemRed.withAlphaComponent(0.16)
         fill.isHidden = false
+        fill.layer.removeAllAnimations()
         self.progressFillWidthConstraint?.constant = self.bounds.width
 
         if self.savedButtonLabelColor == nil
@@ -454,6 +471,7 @@ extension AppBannerView
     {
         self.isShowingRowProgress = false
         self.progressFraction = 0
+        self.progressFillView?.layer.removeAllAnimations()
         self.progressFillView?.isHidden = true
         if let savedButtonLabelColor = self.savedButtonLabelColor
         {
@@ -595,7 +613,23 @@ final class InstallIconPlaceholderView: UIView
 {
     var progress: Double = 0
     {
-        didSet { self.progressLayer.strokeEnd = CGFloat(max(0, min(1, self.progress))) }
+        didSet {
+            // Ann's fork (2026-12-06): glide the ring to
+            // each new value from wherever it currently
+            // renders, instead of snapping step to step.
+            let target = CGFloat(max(0, min(1, self.progress)))
+            let current = (self.progressLayer.presentation() as? CAShapeLayer)?.strokeEnd ?? self.progressLayer.strokeEnd
+            self.progressLayer.strokeEnd = target
+            if abs(target - current) > 0.001
+            {
+                let animation = CABasicAnimation(keyPath: "strokeEnd")
+                animation.fromValue = current
+                animation.toValue = target
+                animation.duration = 0.3
+                animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                self.progressLayer.add(animation, forKey: "strokeEnd")
+            }
+        }
     }
 
     override var tintColor: UIColor!

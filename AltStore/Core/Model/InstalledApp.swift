@@ -350,6 +350,7 @@ public extension InstalledApp
         let hasAlternateIcon = self.hasAlternateIcon
         let alternateIconURL = self.alternateIconURL
         let fileURL = self.fileURL
+        let resignedBundleIdentifier = self.resignedBundleIdentifier
         
         return try await Task.detached(priority: .userInitiated) {
             if hasAlternateIcon,
@@ -369,8 +370,43 @@ public extension InstalledApp
             // apps whose icon is declared differently - or lives
             // only in the asset catalog - come back empty. Sweep
             // the bundle ourselves before giving up.
-            return InstalledApp.sweepIconFromBundle(at: fileURL)
+            if let icon = InstalledApp.sweepIconFromBundle(at: fileURL)
+            {
+                return icon
+            }
+
+            // Ann's fork (2026-12-06): last resort, for the apps
+            // that are really installed on the system - the
+            // LiveContainer host in the combined build, SideStore
+            // itself standalone. The bundle copy we hold of those
+            // can arrive stripped of loose icon PNGs (the host's
+            // copy passes through LiveContainer, which renders
+            // icons itself and keeps no loose files), but the
+            // system can always render its own icon for them.
+            return InstalledApp.systemIcon(forBundleIdentifier: resignedBundleIdentifier)
         }.value
+    }
+
+    /// Ann's fork (2026-12-06): the icon the system itself has
+    /// for an installed app, via UIImage's private entry point
+    /// (looked up at runtime; nothing links against it).
+    /// LaunchServices is asked first: for apps the system does
+    /// not have installed - every guest - this returns nil and
+    /// the file-based readers above stay the only source.
+    private static func systemIcon(forBundleIdentifier bundleIdentifier: String) -> UIImage?
+    {
+        guard let proxyClass = NSClassFromString("LSApplicationProxy") as? NSObject.Type,
+              let proxy = proxyClass.perform(NSSelectorFromString("applicationProxyForIdentifier:"), with: bundleIdentifier)?.takeUnretainedValue() as? NSObject,
+              proxy.value(forKey: "bundleURL") as? URL != nil
+        else { return nil }
+
+        let selector = NSSelectorFromString("_applicationIconImageForBundleIdentifier:format:scale:")
+        guard let method = class_getClassMethod(UIImage.self, selector)
+        else { return nil }
+
+        typealias IconFunction = @convention(c) (AnyClass, Selector, NSString, Int32, CGFloat) -> UIImage?
+        let function = unsafeBitCast(method_getImplementation(method), to: IconFunction.self)
+        return function(UIImage.self, selector, bundleIdentifier as NSString, 2, UIScreen.main.scale)
     }
     
     /// Ann's fork (2026-12-06): fallback icon hunt for when the

@@ -189,7 +189,31 @@ open class FetchedResultsDataSource<ContentType: NSManagedObject, CellType: UIVi
     private var forkBeganUpdates = false
     private var forkDroppedChanges = false
 
+    // Ann's fork (2026-12-06, plan B): when
+    // forkReloadsOnContentChange is set, this data source
+    // never touches the batch-update bookkeeping at all —
+    // a content change simply reloads the view. The My
+    // Apps active/inactive lists use this: the incremental
+    // ledger kept producing invalid batch updates on
+    // device (a lone insert against unchanged counts when
+    // an install completed), and the plan-A flags above
+    // did not catch that shape — it recurred twice on the
+    // build that shipped them, symbolicated to the same
+    // four frames (2026-12-06 21:32 and 22:20 crashes).
+    // A reload has no ledger to disagree with, so that
+    // failure class is gone structurally; the cost is
+    // losing the move animation when an app crosses
+    // between the two lists. Other data sources keep the
+    // upstream incremental path (with plan A above).
+    open var forkReloadsOnContentChange = false
+    private var forkHasPendingReload = false
+
     public func controllerWillChangeContent(_ controller: NSFetchedResultsController<NSFetchRequestResult>) {
+        if forkReloadsOnContentChange {
+            forkHasPendingReload = true
+            return
+        }
+
         if (contentView?.window) != nil {
             forkBeganUpdates = true
             (contentView as? CellContentTransactionUpdateable)?.beginUpdates()
@@ -198,6 +222,16 @@ open class FetchedResultsDataSource<ContentType: NSManagedObject, CellType: UIVi
 
     public func controllerDidChangeContent(_ controller: NSFetchedResultsController<NSFetchRequestResult>) {
         refreshItemCount()
+        if forkReloadsOnContentChange {
+            // Plan B (see forkReloadsOnContentChange):
+            // resync wholesale; no transaction to close.
+            if forkHasPendingReload {
+                forkHasPendingReload = false
+                reload()
+            }
+            return
+        }
+
         if forkBeganUpdates {
             // Always close the transaction this data source opened,
             // whatever the window state is now: the batch bookkeeping
@@ -221,6 +255,11 @@ open class FetchedResultsDataSource<ContentType: NSManagedObject, CellType: UIVi
     }
 
     public func controller(_ controller: NSFetchedResultsController<NSFetchRequestResult>, didChange anObject: Any, at indexPath: IndexPath?, for type: NSFetchedResultsChangeType, newIndexPath: IndexPath?) {
+        if forkReloadsOnContentChange {
+            forkHasPendingReload = true
+            return
+        }
+
         guard contentView?.window != nil else {
             forkDroppedChanges = true
             return
@@ -354,6 +393,11 @@ open class FetchedResultsDataSource<ContentType: NSManagedObject, CellType: UIVi
     }
 
     public func controller(_ controller: NSFetchedResultsController<NSFetchRequestResult>, didChange sectionInfo: NSFetchedResultsSectionInfo, atSectionIndex sectionIndex: Int, for type: NSFetchedResultsChangeType) {
+        if forkReloadsOnContentChange {
+            forkHasPendingReload = true
+            return
+        }
+
         guard contentView?.window != nil else {
             forkDroppedChanges = true
             return

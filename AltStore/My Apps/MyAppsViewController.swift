@@ -938,6 +938,10 @@ private extension MyAppsViewController
         fetchRequest.returnsObjectsAsFaults = false
         
         let dataSource = FetchedResultsCollectionViewPrefetchingDataSource<InstalledApp, UIImage>(fetchRequest: fetchRequest, managedObjectContext: DatabaseManager.shared.viewContext)
+        // Ann's fork (2026-12-06): plan B — this list
+        // reloads instead of batch-updating (see
+        // FetchedResultsDataSource).
+        dataSource.forkReloadsOnContentChange = true
         dataSource.cellIdentifierHandler = { _ in "AppCell" }
         dataSource.cellConfigurationHandler = { (cell, installedApp, indexPath) in
             let tintColor = installedApp.storeApp?.tintColor ?? .altPrimary
@@ -1049,6 +1053,10 @@ private extension MyAppsViewController
         fetchRequest.returnsObjectsAsFaults = false
         
         let dataSource = FetchedResultsCollectionViewPrefetchingDataSource<InstalledApp, UIImage>(fetchRequest: fetchRequest, managedObjectContext: DatabaseManager.shared.viewContext)
+        // Ann's fork (2026-12-06): plan B — this list
+        // reloads instead of batch-updating (see
+        // FetchedResultsDataSource).
+        dataSource.forkReloadsOnContentChange = true
         dataSource.cellIdentifierHandler = { _ in "AppCell" }
         dataSource.cellConfigurationHandler = { (cell, installedApp, indexPath) in
             let tintColor = installedApp.storeApp?.tintColor ?? .altPrimary

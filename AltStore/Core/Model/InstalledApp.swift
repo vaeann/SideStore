@@ -345,6 +345,7 @@ public extension InstalledApp
         let alternateIconURL = self.alternateIconURL
         let fileURL = self.fileURL
         let fingerprint = self.appBundleFingerprint
+        let bundleIdentifier = self.bundleIdentifier
         let resignedBundleIdentifier = self.resignedBundleIdentifier
 
         // TEMPORARY (2026-12-06): icon-delivery diagnosis -
@@ -395,6 +396,40 @@ public extension InstalledApp
                 return icon
             }
             print("[IconTrace] \(resignedBundleIdentifier): sweep missed")
+
+            // Ann's fork (2026-12-07): if this record is
+            // the app itself, read the icon from the app's
+            // own live bundle instead of waiting for the
+            // copy below. The copy of the self bundle is
+            // the heaviest one there is - at launch the
+            // bundle is copied to a temporary location,
+            // its IDs rewritten, hashed, and only then
+            // copied into place - while the live bundle
+            // sits on disk from the first second, icons
+            // and all. Device-traced 2026-12-07: the wait
+            // ran two full rounds (about 6s) and the copy
+            // still had not landed, while the widget
+            // snapshot in the very same launch already
+            // had this icon by reading the live bundle
+            // (WidgetDataManager reads the self icon the
+            // same way). Guests never match the self
+            // check, so this step is theirs to skip.
+            if bundleIdentifier == StoreApp.altstoreAppID,
+               let liveApp = ALTApplication(fileURL: Bundle.Info.activeBundleURL)
+            {
+                if let icon = liveApp.icon
+                {
+                    print("[IconTrace] \(resignedBundleIdentifier): hit live bundle (self)")
+                    return icon
+                }
+                print("[IconTrace] \(resignedBundleIdentifier): live bundle opened, icon nil")
+                if let icon = InstalledApp.sweepIconFromBundle(at: Bundle.Info.activeBundleURL)
+                {
+                    print("[IconTrace] \(resignedBundleIdentifier): hit live bundle sweep (self)")
+                    return icon
+                }
+                print("[IconTrace] \(resignedBundleIdentifier): live bundle sweep missed")
+            }
 
             // Ann's fork (2026-12-07): the copy this record
             // points at has not landed yet. The file steps

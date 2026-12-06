@@ -26,8 +26,7 @@ final class PipelineExecutor: @unchecked Sendable {
         group: RefreshGroup,
         downloadingApp: AppProtocol,
         permissionsMode: PermissionReviewMode,
-        operationProgress: Progress?,
-        onBundleIDResolved: ((String, String) -> Void)? = nil
+        operationProgress: Progress?
     ) async throws -> InstalledApp {
         var finalApp: InstalledApp?
         
@@ -40,8 +39,7 @@ final class PipelineExecutor: @unchecked Sendable {
                 group: group,
                 downloadingApp: downloadingApp,
                 permissionsMode: permissionsMode,
-                progress: operationProgress,
-                onBundleIDResolved: onBundleIDResolved
+                progress: operationProgress
             ) {
                 finalApp = result
             }
@@ -53,48 +51,6 @@ final class PipelineExecutor: @unchecked Sendable {
         return resultApp
     }
 
-    /// Ann's fork (2026-12-06): a bare-URL install starts
-    /// with a bundle ID guessed from the URL's filename
-    /// (AppManager.resolveApp cannot read a remote
-    /// package before downloading it), and that guess
-    /// used to poison everything downstream — bundle ID
-    /// verification failed it, and resigning built the
-    /// app and its extensions on the wrong identity.
-    /// The guess is only a placeholder: once the
-    /// download step has the real bundle in hand, adopt
-    /// its true bundle ID on the context — every later
-    /// step (verify, provisioning profiles, extension
-    /// IDs, resigning) reads the context — and report
-    /// the swap so progress/group bookkeeping can be
-    /// re-keyed to match.
-    ///
-    /// Source installs are never corrected: no store
-    /// app, no source version, and no explicit custom
-    /// ID may be present. Their declared ID is
-    /// authoritative, and a mismatch there is a real
-    /// error the verification step exists to catch.
-    /// Local-file installs read the true ID up front,
-    /// so for them this is a no-op.
-    private func correctBundleIdentifierIfNeeded(context: InstallAppOperationContext,
-                                                 operation: AppOperation,
-                                                 downloadingApp: AppProtocol,
-                                                 downloadedBundle: ALTApplication,
-                                                 onResolved: ((String, String) -> Void)?)
-    {
-        guard case .install = operation,
-              context.customBundleIdentifier == nil,
-              context.appVersion == nil,
-              downloadingApp.storeApp == nil
-        else { return }
-
-        let realBundleID = downloadedBundle.bundleIdentifier
-        guard !realBundleID.isEmpty, realBundleID != context.bundleIdentifier else { return }
-
-        let placeholderBundleID = context.bundleIdentifier
-        context.bundleIdentifier = realBundleID
-        debugLog("[PipelineExecutor] Resolved placeholder bundle ID '\(placeholderBundleID)' to the package's real bundle ID '\(realBundleID)'")
-        onResolved?(placeholderBundleID, realBundleID)
-    }
     
     private func executeStep(
         _ step: PipelineStep,
@@ -103,8 +59,7 @@ final class PipelineExecutor: @unchecked Sendable {
         group: RefreshGroup,
         downloadingApp: AppProtocol,
         permissionsMode: PermissionReviewMode,
-        progress: Progress?,
-        onBundleIDResolved: ((String, String) -> Void)? = nil
+        progress: Progress?
     ) async throws -> InstalledApp? {
         var result: Any? = "()"
         var loggerType: any OperationLogging.Type
@@ -144,11 +99,6 @@ final class PipelineExecutor: @unchecked Sendable {
                 // icon (see SharedPipelineContext).
                 context.sharedContext.pendingAppName = downloadedAppBundle.name
                 context.sharedContext.pendingAppIcon = downloadedAppBundle.icon
-                self.correctBundleIdentifierIfNeeded(context: context,
-                                                     operation: appOperation,
-                                                     downloadingApp: downloadingApp,
-                                                     downloadedBundle: downloadedAppBundle,
-                                                     onResolved: onBundleIDResolved)
                 result = downloadedAppBundle
                 return nil
                 

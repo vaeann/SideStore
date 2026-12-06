@@ -480,24 +480,6 @@ class MyAppsViewController: UICollectionViewController
 
         var changed = false
 
-        // A URL install's placeholder ID is re-keyed to
-        // the real ID mid-flight (see AppManager.rekey);
-        // the card follows its job to the new key
-        // instead of dying and being reborn.
-        for bundleID in runningInstalls where !installedIDs.contains(bundleID) && !self.pendingCardIDs.contains(bundleID)
-        {
-            if let placeholder = self.pendingCardIDs.first(where: { $0 != bundleID && self.rowProgressGroups[$0] != nil && self.rowProgressGroups[$0] === self.rowProgressGroups[bundleID] })
-            {
-                self.pendingCardIDs = self.pendingCardIDs.map { $0 == placeholder ? bundleID : $0 }
-                self.pendingCardStages[bundleID] = self.pendingCardStages[placeholder]
-                self.pendingCardStages[placeholder] = nil
-                if self.pendingCardFailures.remove(placeholder) != nil
-                {
-                    self.pendingCardFailures.insert(bundleID)
-                }
-                changed = true
-            }
-        }
 
         for bundleID in runningInstalls where !installedIDs.contains(bundleID) && !self.pendingCardIDs.contains(bundleID)
         {
@@ -1311,20 +1293,18 @@ private extension MyAppsViewController
     
     @IBAction func sideloadApp(_ sender: UIBarButtonItem)
     {
-        InstallAppDialog.presentSourceSelection(
-            from: self,
-            barButtonItem: sender,
-            onChooseFiles: { [weak self] in
-                #if !os(tvOS)
-                self?.presentDocumentPicker()
-                #else
-                self?.presentTVWebTransfer()
-                #endif
-            },
-            onConfirm: { [weak self] url in
-                self?.sideloadApp(at: url) { _ in }
-            }
-        )
+        // Ann's fork (2026-12-06): the install-from-URL
+        // entry was removed — a remote URL's package
+        // cannot be read before downloading, so the
+        // install had to start from a bundle ID guessed
+        // from the filename, which poisoned App ID
+        // registrations and install records. The +
+        // button now always goes straight to Files.
+        #if !os(tvOS)
+        self.presentDocumentPicker()
+        #else
+        self.presentTVWebTransfer()
+        #endif
     }
     
     #if !os(tvOS)

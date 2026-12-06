@@ -242,17 +242,6 @@ public extension UserDefaults
         get { self.string(forKey: "customizeAppExtensions") }
         set { self.set(newValue, forKey: "customizeAppExtensions") }
     }
-    var appImportSourceMode: AppImportSourceMode {
-        get { _appImportSourceMode.flatMap { AppImportSourceMode(rawValue: $0) } ?? .prompt
-        }
-        set {
-            _appImportSourceMode = newValue.rawValue
-        }
-    }
-    @objc(appImportSourceMode) private var _appImportSourceMode: String? {
-        get { self.string(forKey: "appImportSourceMode") }
-        set { self.set(newValue, forKey: "appImportSourceMode") }
-    }
     var autoFixAppGroupIDs: Bool {
         get {
             if self.object(forKey: "autoFixAppGroupIDs") != nil {
@@ -568,7 +557,6 @@ public extension UserDefaults
             #keyPath(UserDefaults.customizeAppIcon): false,
             #keyPath(UserDefaults.customizeProvisioningProfile): false,
             #keyPath(UserDefaults._customizeAppExtensions): AppExtensionCustomization.promptUser.rawValue,
-            #keyPath(UserDefaults._appImportSourceMode): AppImportSourceMode.prompt.rawValue,
             #keyPath(UserDefaults.isInstallConfirmationEnabled): true,
             #keyPath(UserDefaults.isClearCustomizationsOnUninstallEnabled): true,
             #keyPath(UserDefaults.isAutoLaunchAppAfterInstallEnabled): false,

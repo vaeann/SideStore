@@ -318,14 +318,7 @@ final class SharedPipelineContext: @unchecked Sendable
 
 class InstallAppOperationContext: PipelineOperationContext
 {
-    // Ann's fork (2026-12-06): var, not let — a bare-URL
-    // install starts with a bundle ID guessed from the
-    // URL's filename, and PipelineExecutor corrects it
-    // to the package's real ID the moment the download
-    // step has the bundle in hand (see
-    // correctBundleIdentifierIfNeeded). Source installs
-    // are never corrected.
-    var bundleIdentifier: String
+    let bundleIdentifier: String
     var customBundleIdentifier: String?
     var customInfoPlistByBundleID: [String: [String: any Sendable]] = [:]
     var customEntitlementsByBundleID: [String: [String: any Sendable]] = [:]

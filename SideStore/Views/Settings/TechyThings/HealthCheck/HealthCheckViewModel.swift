@@ -262,7 +262,13 @@ final class HealthCheckViewModel: ObservableObject {
 
             switch error {
             case .noConnection:
-                return (false, nil, nil, nil, nil, nil)
+                // Ann's fork (2026-12-06): no more
+                // blanket-unknown. This error only says
+                // the Wi-Fi gate failed (e.g. cellular);
+                // the tunnel / ping / pairing / DDI
+                // metrics were still measured, so fall
+                // through and show them as they are.
+                break
             case .notStarted, .pairingNotLoaded:
                 return (nil, nil, nil, nil, nil, nil)
             case .noVPN, .invalidVPN:

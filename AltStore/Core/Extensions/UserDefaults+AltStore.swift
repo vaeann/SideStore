@@ -526,7 +526,11 @@ public extension UserDefaults
             #keyPath(UserDefaults.keepAnisetteHeadersAfterLogout): true,
             #keyPath(UserDefaults.keepSideSignHeadersAfterLogout): true,
             #keyPath(UserDefaults.isBackgroundRefreshEnabled): true,
-            #keyPath(UserDefaults.isBackgroundServiceEnabled): true,
+            // Fork (Ann 2026-12-06): background keepalive defaults
+            // OFF — a fresh install opts in from User Customizations.
+            // Registered defaults only reach installs with no stored
+            // value, so existing users keep their current setting.
+            #keyPath(UserDefaults.isBackgroundServiceEnabled): false,
             #keyPath(UserDefaults.isBetaUpdatesEnabled): false,
             #keyPath(UserDefaults.permissionCheckingDisabled): true,
             #keyPath(UserDefaults.isBundleIDVerificationEnabled): true,

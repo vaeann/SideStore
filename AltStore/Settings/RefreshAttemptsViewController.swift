@@ -203,10 +203,12 @@ private extension RefreshAttemptsViewController
     // if the purge fails.
     @IBAction func clearRefreshAttempts(_ sender: UIBarButtonItem)
     {
-        let alertController = UIAlertController(title: NSLocalizedString("Are you sure you want to clear the refresh history?", comment: ""), message: nil, preferredStyle: .actionSheet)
+        // 中文字面量：这几句是本 fork 新写的措辞，翻译词典里
+        // 没有，真机上只会显英文（Ann 2026-12-06 报）。
+        let alertController = UIAlertController(title: "确定清空刷新记录吗？", message: nil, preferredStyle: .actionSheet)
         alertController.popoverPresentationController?.barButtonItem = sender
         alertController.addAction(.cancel)
-        alertController.addAction(UIAlertAction(title: NSLocalizedString("Clear Refresh History", comment: ""), style: .destructive) { _ in
+        alertController.addAction(UIAlertAction(title: "清空刷新记录", style: .destructive) { _ in
             Task {
                 await self.clearRefreshAttempts()
             }
@@ -223,7 +225,7 @@ private extension RefreshAttemptsViewController
         catch
         {
             let alertController = UIAlertController(
-                title: NSLocalizedString("Failed to Clear Refresh History", comment: ""),
+                title: "清空刷新记录失败",
                 message: error.localizedDescription,
                 preferredStyle: .alert
             )

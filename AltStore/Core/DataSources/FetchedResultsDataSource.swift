@@ -167,15 +167,52 @@ open class FetchedResultsDataSource<ContentType: NSManagedObject, CellType: UIVi
         refreshItemCount()
     }
 
+    // Ann's fork (2026-12-06): the two flags below track whether
+    // THIS data source opened an update transaction on the view
+    // and whether it dropped any change because the view was not
+    // in a window. Upstream decides purely from the window state
+    // at each callback, which loses changes when the window state
+    // flips mid-stream: a stream that starts off-window drops its
+    // changes, and if the view is back in a window by the end of
+    // the stream, upstream's endUpdates() no-ops against a counter
+    // that was never begun — nothing is applied and nothing is
+    // reloaded, so the view's cached counts stay stale until some
+    // unrelated reload. The next insert/delete then applies
+    // against the stale count and UIKit aborts with an invalid
+    // batch updates exception (seen on device twice: completing
+    // an install, and deactivating an app — both times a record
+    // crossing between the active and inactive lists). The mirror
+    // image leaks the other way: a stream that begins on-window
+    // but ends off-window took upstream's reloadData branch, so
+    // its endUpdates() never ran and the shared transaction
+    // counter (and its recorded operations) stayed poisoned.
+    private var forkBeganUpdates = false
+    private var forkDroppedChanges = false
+
     public func controllerWillChangeContent(_ controller: NSFetchedResultsController<NSFetchRequestResult>) {
         if (contentView?.window) != nil {
+            forkBeganUpdates = true
             (contentView as? CellContentTransactionUpdateable)?.beginUpdates()
         }
     }
 
     public func controllerDidChangeContent(_ controller: NSFetchedResultsController<NSFetchRequestResult>) {
         refreshItemCount()
-        if (contentView?.window) != nil {
+        if forkBeganUpdates {
+            // Always close the transaction this data source opened,
+            // whatever the window state is now: the batch bookkeeping
+            // stays balanced and the view's counts stay consistent.
+            forkBeganUpdates = false
+            forkDroppedChanges = false
+            (contentView as? CellContentTransactionUpdateable)?.endUpdates()
+        } else if forkDroppedChanges {
+            // The stream's changes were dropped while the view was
+            // off-window and no transaction was opened. Resync from
+            // the fetched results instead of leaving stale counts.
+            forkDroppedChanges = false
+            (contentView as? UITableView)?.reloadData()
+            (contentView as? UICollectionView)?.reloadData()
+        } else if (contentView?.window) != nil {
             (contentView as? CellContentTransactionUpdateable)?.endUpdates()
         } else {
             (contentView as? UITableView)?.reloadData()
@@ -184,7 +221,10 @@ open class FetchedResultsDataSource<ContentType: NSManagedObject, CellType: UIVi
     }
 
     public func controller(_ controller: NSFetchedResultsController<NSFetchRequestResult>, didChange anObject: Any, at indexPath: IndexPath?, for type: NSFetchedResultsChangeType, newIndexPath: IndexPath?) {
-        guard contentView?.window != nil else { return }
+        guard contentView?.window != nil else {
+            forkDroppedChanges = true
+            return
+        }
         
         let changeType: CellContentChange.ChangeType
         switch type {
@@ -314,7 +354,10 @@ open class FetchedResultsDataSource<ContentType: NSManagedObject, CellType: UIVi
     }
 
     public func controller(_ controller: NSFetchedResultsController<NSFetchRequestResult>, didChange sectionInfo: NSFetchedResultsSectionInfo, atSectionIndex sectionIndex: Int, for type: NSFetchedResultsChangeType) {
-        guard contentView?.window != nil else { return }
+        guard contentView?.window != nil else {
+            forkDroppedChanges = true
+            return
+        }
         
         let changeType: CellContentChange.ChangeType
         switch type {

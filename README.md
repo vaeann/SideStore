@@ -10,6 +10,34 @@
 
 ![Alt](https://repobeats.axiom.co/api/embed/3a329ce95955690b9a9366f8d5598626a847d96c.svg "Repobeats analytics image")
 
+# 关于这个分支
+
+这是 **vaeann** 基于 [SideStore](https://github.com/SideStore/SideStore) 的个人分支（fork），重点在续签——尤其是蜂窝网络下的续签——和中文使用体验。上游的通用说明仍然适用（见下方英文原文）。
+
+**与上游的主要区别**
+
+- **蜂窝续签**：蜂窝网络下也能续签（已在 iOS 27.0.1 实测可用；做法是续签时由快捷指令临时关开数据，绕开系统的配对限制）。配套一整套快捷指令动作：「检查续签网络」「开始蜂窝续签」「开始 Wi-Fi 续签」等，以及原有的「刷新所有应用」。在 LiveContainer 二合一里由宿主接应投递，冷启动可用。
+- **续签通知**：工作流续签结束发本地通知（成功个数与新到期日、失败原因），并有三档开关：关闭通知 / 开启通知 / 仅通知失败。
+- **刷新记录**：新增刷新记录页，按「结果 · 方式（Wi-Fi 续签（后台）/ 蜂窝续签（后台））· 数量 · 续到日」记录软件外刷新，可单条删除或清空。
+- **健康检查与连通性自愈**：健康检查页各行照实显示量到的状态；应用页右上角有四态健康指示，只看 VPN 隧道（utun）在不在，一眼判断能不能续签；回环的可达记录卡死时，会在打开健康页、应用页和续签前自动重绑恢复。
+- **应用页进度**：安装 / 续签进度直接画在应用行上（阶段文字 + 百分比 + 主题色填充，失败整行标红）；新装应用在列表底部有临时卡片占位，装完原地变成正式行；本地 IPA 的第一步显示「正在解包」。
+- **更新体验**：自身更新改为弹窗提醒（不限页面）；其他应用的更新在应用名旁以红点 +「可更新到 X」标记，可逐个忽略。
+- **设置页重做**：设置页换成新的 SwiftUI 页面（删掉「支持我们」与 Patreon 入口、致谢置底），带检查更新入口、续签通知开关、启动默认页设置；子页面适配了浅色模式。
+- **中文界面**：内置翻译模块，本分支新增的界面与快捷指令动作直接用中文。
+- **自有发版频道**：独立版内置自己的源；版本号为四段，带测试版频道开关（开跟 nightly、关跟正式版）。
+
+**安装（本分支）**
+
+- 独立版源：https://github.com/vaeann/SideStore/releases/download/nightly/apps_sidestore.json
+- 独立版 IPA：https://github.com/vaeann/SideStore/releases/download/nightly/SideStore.ipa
+- 二合一版（内置于 LiveContainer）：见 [vaeann/LiveContainer](https://github.com/vaeann/LiveContainer)
+
+**说明**
+
+- 个人自用分支，不提供支持；本分支的问题与上游无关，请勿向上游反馈。
+- 构建由 GitHub Actions 自动完成，产物只发 nightly。
+- 许可证与致谢见文末（与上游一致）。
+
 SideStore is an iOS application that allows you to sideload apps onto your iOS device with just your Apple ID. SideStore resigns apps with your personal development certificate, and then uses a [specially designed VPN](https://github.com/jkcoxson/em_proxy) in order to trick iOS into installing them. SideStore will periodically "refresh" your apps in the background, to keep their normal 7-day development period from expiring.
 
 SideStore's goal is to provide an untethered sideloading experience. It's a community driven fork of [AltStore](https://github.com/rileytestut/AltStore), and has already implemented some of the community's most-requested features.

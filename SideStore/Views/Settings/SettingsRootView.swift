@@ -778,7 +778,7 @@ struct SettingsRootView: View
 
             // 上面那支快捷指令里没有打开回环软件的步骤，靠回环
             // 软件联网的人要自己往指令里加（Ann 2026-12-06 定）。
-            Text("这个后台续签快捷指令内未包含LocalDevVPN的开关步骤，请手动添加。")
+            Text("快捷指令内未包含LocalDevVPN的开关步骤，请手动添加。")
                 .font(.footnote)
                 .foregroundColor(.secondary)
             #endif

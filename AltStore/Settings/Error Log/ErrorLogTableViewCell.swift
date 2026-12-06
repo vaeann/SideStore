@@ -21,8 +21,6 @@ private final class ErrorLogMenuButton: UIButton {
 @objc(ErrorLogTableViewCell)
 final class ErrorLogTableViewCell: UITableViewCell
 {
-    @IBOutlet var appIconImageView: AppIconImageView!
-    
     @IBOutlet var dateLabel: UILabel!
     @IBOutlet var errorFailureLabel: UILabel!
     @IBOutlet var errorCodeLabel: UILabel!

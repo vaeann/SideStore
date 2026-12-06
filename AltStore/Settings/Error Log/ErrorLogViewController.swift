@@ -52,7 +52,6 @@ final class ErrorLogViewController: UITableViewController
 
         self.tableView.dataSource = self.dataSource
         self.dataSource.contentView = self.tableView
-        self.tableView.prefetchDataSource = self.dataSource
 
         self.exportLogButton?.activityIndicatorView.color = .label
         
@@ -134,7 +133,7 @@ final class ErrorLogViewController: UITableViewController
 
 private extension ErrorLogViewController
 {
-    func makeDataSource() -> FetchedResultsTableViewPrefetchingDataSource<LoggedError, UIImage>
+    func makeDataSource() -> FetchedResultsTableViewDataSource<LoggedError>
     {
         let fetchRequest = LoggedError.fetchRequest() as NSFetchRequest<LoggedError>
         fetchRequest.sortDescriptors = [NSSortDescriptor(keyPath: \LoggedError.date, ascending: false)]
@@ -142,7 +141,7 @@ private extension ErrorLogViewController
         
         let fetchedResultsController = NSFetchedResultsController(fetchRequest: fetchRequest, managedObjectContext: DatabaseManager.shared.viewContext, sectionNameKeyPath: #keyPath(LoggedError.localizedDateString), cacheName: nil)
         
-        let dataSource = FetchedResultsTableViewPrefetchingDataSource<LoggedError, UIImage>(fetchedResultsController: fetchedResultsController)
+        let dataSource = FetchedResultsTableViewDataSource<LoggedError>(fetchedResultsController: fetchedResultsController)
         dataSource.proxy = self
         dataSource.rowAnimation = .fade
         dataSource.cellConfigurationHandler = { [weak self] (cell, loggedError, indexPath) in
@@ -160,12 +159,9 @@ private extension ErrorLogViewController
             cell.errorDescriptionTextView.isCollapsed = !self.expandedErrorIDs.contains(loggedError.objectID)
             cell.errorDescriptionTextView.moreButton.addTarget(self, action: #selector(ErrorLogViewController.toggleCollapsingCell(_:)), for: .primaryActionTriggered)
             
-            cell.appIconImageView.image = nil
-            cell.appIconImageView.isIndicatingActivity = true
-            cell.appIconImageView.layer.borderColor = UIColor.gray.cgColor
-            
-            let displayScale = (self.traitCollection.displayScale == 0.0) ? 1.0 : self.traitCollection.displayScale // 0.0 == "unspecified"
-            cell.appIconImageView.layer.borderWidth = 1.0 / displayScale
+            // Ann's fork (2026-12-06): no app icon on this page
+            // anymore - a red X in the title row (storyboard)
+            // marks every entry instead.
                         
             cell.menuButton.isHidden = true
             if #available(tvOS 17.0, *) {
@@ -179,25 +175,6 @@ private extension ErrorLogViewController
             // Group all paragraphs together into single accessibility element (otherwise, each paragraph is independently selectable).
             cell.errorDescriptionTextView.accessibilityLabel = cell.errorDescriptionTextView.text
         }
-        dataSource.prefetchHandler = { (loggedError, indexPath) in
-            let (installedApp, iconURL) = await loggedError.managedObjectContext?.perform {
-                (loggedError.installedApp, loggedError.storeApp?.iconURL)
-            } ?? (nil, nil)
-            
-            if let installedApp {
-                return try await installedApp.loadIcon()
-            } else if let iconURL {
-                return try await ImagePipeline.shared.image(for: iconURL)
-            } else {
-                return nil
-            }
-        }
-        dataSource.prefetchCompletionHandler = { (cell, image, indexPath, error) in
-            let cell = cell as! ErrorLogTableViewCell
-            cell.appIconImageView.image = image
-            cell.appIconImageView.isIndicatingActivity = false
-        }
-        
         let placeholderView = PlaceholderView()
         placeholderView.textLabel.text = NSLocalizedString("No Errors", comment: "")
         placeholderView.detailTextLabel.text = NSLocalizedString("Errors that occur when sideloading or refreshing apps will appear here.", comment: "")

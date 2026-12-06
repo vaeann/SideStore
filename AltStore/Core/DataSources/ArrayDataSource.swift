@@ -77,10 +77,16 @@ open class ArrayCollectionViewPrefetchingDataSource<ContentType, PrefetchContent
         prefetchTasks[indexPath] = Task { @MainActor [weak self, weak cell] in
             defer { self?.prefetchTasks.removeValue(forKey: indexPath) }
             do {
-                guard let content = try await prefetchHandler(item, indexPath) else { return }
+                // Ann's fork (2026-12-06): a nil result (e.g. an app
+                // icon that can't be read from disk) must still be
+                // delivered to the completion handler below - exiting
+                // early here left the cell's spinner running forever.
+                let content = try await prefetchHandler(item, indexPath)
                 guard !Task.isCancelled else { return }
                 
-                self?.prefetchItemCache.setObject(content as AnyObject, forKey: item as AnyObject)
+                if let content {
+                    self?.prefetchItemCache.setObject(content as AnyObject, forKey: item as AnyObject)
+                }
                 
                 guard let self, let cell else { return }
                 if let collectionView = self.contentView,
@@ -152,10 +158,16 @@ open class ArrayTableViewPrefetchingDataSource<ContentType, PrefetchContentType>
         prefetchTasks[indexPath] = Task { @MainActor [weak self, weak cell] in
             defer { self?.prefetchTasks.removeValue(forKey: indexPath) }
             do {
-                guard let content = try await prefetchHandler(item, indexPath) else { return }
+                // Ann's fork (2026-12-06): a nil result (e.g. an app
+                // icon that can't be read from disk) must still be
+                // delivered to the completion handler below - exiting
+                // early here left the cell's spinner running forever.
+                let content = try await prefetchHandler(item, indexPath)
                 guard !Task.isCancelled else { return }
                 
-                self?.prefetchItemCache.setObject(content as AnyObject, forKey: item as AnyObject)
+                if let content {
+                    self?.prefetchItemCache.setObject(content as AnyObject, forKey: item as AnyObject)
+                }
                 
                 guard let self, let cell else { return }
                 if let tableView = self.contentView,

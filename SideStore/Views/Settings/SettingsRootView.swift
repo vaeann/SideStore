@@ -754,20 +754,17 @@ struct SettingsRootView: View
                 Text(NSLocalizedString("Allow Siri To Refresh Apps…", comment: ""))
             }
 
-            // 二合一专属：后台续签快捷指令的安装入口（iCloud 链接，
-            // 指向 LC 宿主代理口那支）。独立版不显示——它有自己的
-            // 一支（等其链接就位后在同一位置补独立版行）。
-            if Source.isCombinedBuild
+            // 后台续签快捷指令的安装入口（iCloud 链接）。两个形态
+            // 的动作同名，快捷指令按装了哪个应用就绑哪个，所以一支
+            // 通用、两个形态都显示这一行（Ann 2026-12-06 定）。
+            SwiftUI.Button
             {
-                SwiftUI.Button
+                if let url = URL(string: "https://www.icloud.com/shortcuts/56494e2917ed4217a434ad605f6d4070")
                 {
-                    if let url = URL(string: "https://www.icloud.com/shortcuts/56494e2917ed4217a434ad605f6d4070")
-                    {
-                        UIApplication.shared.open(url)
-                    }
-                } label: {
-                    Text("后台续签快捷指令（二合一）")
+                    UIApplication.shared.open(url)
                 }
+            } label: {
+                Text("后台续签快捷指令")
             }
             #endif
 

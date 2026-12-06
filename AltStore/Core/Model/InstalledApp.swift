@@ -383,8 +383,44 @@ public extension InstalledApp
             // copy passes through LiveContainer, which renders
             // icons itself and keeps no loose files), but the
             // system can always render its own icon for them.
-            return InstalledApp.systemIcon(forBundleIdentifier: resignedBundleIdentifier)
+            if let icon = InstalledApp.systemIcon(forBundleIdentifier: resignedBundleIdentifier)
+            {
+                return icon
+            }
+
+            // Ann's fork (2026-12-06): ask again a few times
+            // before giving up. On the first launch after an
+            // update, LaunchServices is still re-registering
+            // the updated app and the first ask comes back
+            // empty; the row then stayed white for the whole
+            // session because nothing ever asked again (an
+            // app restart "fixed" it by asking later). Guests
+            // are unknown to LaunchServices, so only retry
+            // when the system actually has the app.
+            guard InstalledApp.isSystemInstalled(bundleIdentifier: resignedBundleIdentifier) else { return nil }
+
+            for _ in 0 ..< 3
+            {
+                Thread.sleep(forTimeInterval: 0.5)
+                if let icon = InstalledApp.systemIcon(forBundleIdentifier: resignedBundleIdentifier)
+                {
+                    return icon
+                }
+            }
+            return nil
         }.value
+    }
+
+    /// Ann's fork (2026-12-06): whether LaunchServices has
+    /// an app with this bundle identifier installed on the
+    /// system (guests never are).
+    private static func isSystemInstalled(bundleIdentifier: String) -> Bool
+    {
+        guard let proxyClass = NSClassFromString("LSApplicationProxy") as? NSObject.Type,
+              let proxy = proxyClass.perform(NSSelectorFromString("applicationProxyForIdentifier:"), with: bundleIdentifier)?.takeUnretainedValue() as? NSObject
+        else { return false }
+
+        return proxy.value(forKey: "bundleURL") as? URL != nil
     }
 
     /// Ann's fork (2026-12-06): the icon the system itself has
@@ -395,9 +431,7 @@ public extension InstalledApp
     /// the file-based readers above stay the only source.
     private static func systemIcon(forBundleIdentifier bundleIdentifier: String) -> UIImage?
     {
-        guard let proxyClass = NSClassFromString("LSApplicationProxy") as? NSObject.Type,
-              let proxy = proxyClass.perform(NSSelectorFromString("applicationProxyForIdentifier:"), with: bundleIdentifier)?.takeUnretainedValue() as? NSObject,
-              proxy.value(forKey: "bundleURL") as? URL != nil
+        guard isSystemInstalled(bundleIdentifier: bundleIdentifier)
         else { return nil }
 
         let selector = NSSelectorFromString("_applicationIconImageForBundleIdentifier:format:scale:")

@@ -443,6 +443,26 @@ class MyAppsViewController: UICollectionViewController
             activeKinds[bundleID] = .refresh
         }
 
+        // Ann's fork (2026-12-07): a live group books the
+        // job too. The dictionaries are written
+        // synchronously on pipeline threads while their
+        // deliveries hop through the main queue, and
+        // back-to-back jobs can cross the two channels -
+        // device-traced 2026-12-07: an overwrite install
+        // whose start delivery found both dictionaries
+        // momentarily empty was never booked at all (no
+        // kind, no timer, no paint for the whole job),
+        // while its group registration, applied on the
+        // main queue when the job started and removed the
+        // same way when it ended, bracketed the job
+        // exactly. The kind follows the group's own
+        // context: an install seeds a pending-app name at
+        // group creation, a refresh never does.
+        for (bundleID, group) in manager.activeGroups where activeKinds[bundleID] == nil
+        {
+            activeKinds[bundleID] = group.sharedContext.pendingAppName != nil ? .install : .refresh
+        }
+
         // TEMPORARY (2026-12-06): progress-delivery diagnosis.
         print("[ProgressTrace] syncRowProgress active=\(activeKinds.keys.sorted()) known=\(self.rowProgressKinds.keys.sorted()) timer=\(self.rowProgressTimer == nil ? "off" : "on")")
 
@@ -493,7 +513,17 @@ class MyAppsViewController: UICollectionViewController
     private func syncPendingCards()
     {
         let manager = AppManager.shared
-        let runningInstalls = Set(manager.installationProgress.keys)
+        var runningInstalls = Set(manager.installationProgress.keys)
+
+        // Ann's fork (2026-12-07): group-anchored
+        // installs count as running too (see
+        // syncRowProgress) - a live group whose context
+        // carries a pending-app name is an install,
+        // whether or not its dictionary entry arrived.
+        for (bundleID, group) in manager.activeGroups where group.sharedContext.pendingAppName != nil
+        {
+            runningInstalls.insert(bundleID)
+        }
 
         let fetchRequest = InstalledApp.fetchRequest()
         let installedIDs = Set(((try? DatabaseManager.shared.viewContext.fetch(fetchRequest)) ?? []).map(\.bundleIdentifier))
@@ -770,7 +800,12 @@ class MyAppsViewController: UICollectionViewController
                 continue
             }
 
-            guard let progress = manager.installationProgress[bundleID] else { continue }
+            // Ann's fork (2026-12-07): same group
+            // fallback as the rows - a card booked
+            // through its group paints from the group's
+            // own progress while its dictionary entry
+            // is missing.
+            guard let progress = manager.installationProgress[bundleID] ?? manager.activeGroups[bundleID]?.progress else { continue }
             let group = self.rowProgressGroups[bundleID]
             let stage = max(self.pendingCardStages[bundleID] ?? 0,
                             Self.rowStageIndex(for: group?.currentStep, kind: .install))
@@ -816,8 +851,15 @@ class MyAppsViewController: UICollectionViewController
     private func updateRowProgress(for cell: InstalledAppCollectionViewCell, bundleID: String)
     {
         guard let banner = cell.bannerView else { return }
+        // Ann's fork (2026-12-07): the fraction falls
+        // back to the live group's own progress when the
+        // dictionary entry is missing - the group carries
+        // the very same Progress object the dictionaries
+        // copy, so a job booked through its group (see
+        // syncRowProgress) paints even while its
+        // dictionary delivery is crossed.
         if let kind = self.rowProgressKinds[bundleID],
-           let progress = AppManager.shared.installationProgress[bundleID] ?? AppManager.shared.refreshProgress[bundleID]
+           let progress = AppManager.shared.installationProgress[bundleID] ?? AppManager.shared.refreshProgress[bundleID] ?? AppManager.shared.activeGroups[bundleID]?.progress
         {
             let group = AppManager.shared.activeGroups[bundleID] ?? self.rowProgressGroups[bundleID]
             let stage = max(self.rowProgressStages[bundleID] ?? 0,

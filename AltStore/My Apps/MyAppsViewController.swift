@@ -535,6 +535,20 @@ class MyAppsViewController: UICollectionViewController
 
         if changed
         {
+            // Ann's fork (2026-12-06): if the Active
+            // section's footer is on screen, put the
+            // new card set into it right away — a
+            // layout invalidation alone only resizes
+            // the footer's frame, it does not rebuild
+            // its contents, so the card would wait for
+            // a re-vend that may never come.
+            if let footerView = self.pendingFooterView
+            {
+                footerView.setCardIDs(self.pendingCardIDs) { bundleID in
+                    self.makePendingCardView(bundleID: bundleID)
+                }
+                self.refreshPendingCards()
+            }
             self.collectionView.collectionViewLayout.invalidateLayout()
         }
     }
@@ -808,9 +822,15 @@ class MyAppsViewController: UICollectionViewController
         case .downloadApp:
             return kind == .install ? 1 : 0
 
+        // Ann's fork (2026-12-06): fetchProvisioningProfiles
+        // joins the signing bucket — it is the signing
+        // phase's front half (45% of a refresh, ~1.6s of a
+        // local install) and previously fell through to
+        // the default, leaving the stage word on
+        // "准备中" for most of a refresh.
         case .removeAppExtensions, .patchInfoPlist, .verifyApp, .resignApp,
-             .embedSigningCert, .updateAppCertificate, .createIPA,
-             .cacheResignedMetadata, .exportResignedIPA:
+             .embedSigningCert, .updateAppCertificate, .fetchProvisioningProfiles,
+             .createIPA, .cacheResignedMetadata, .exportResignedIPA:
             return kind == .install ? 2 : 1
 
         case .sendApp:
@@ -2380,11 +2400,21 @@ extension MyAppsViewController
             
             return headerView
             
-        case .activeApps where kind == UICollectionView.elementKindSectionFooter && !self.pendingCardIDs.isEmpty:
+        case .activeApps where kind == UICollectionView.elementKindSectionFooter:
             // Ann's fork (2026-12-06): the temporary
             // install cards, with the App IDs footer
             // stacked below them when this section is
-            // the last one.
+            // the last one. This footer now serves the
+            // Active section ALWAYS, cards or no cards:
+            // a supplementary view already on screen is
+            // never re-vended when only its size
+            // changes, so with two footer classes an
+            // install starting while the plain App IDs
+            // footer was displayed just stretched that
+            // footer's frame by a card's height and the
+            // card footer never swapped in — the space
+            // was reserved and the card never appeared
+            // (Ann's screenshot, 2026-12-06 21:49).
             let footerView = collectionView.dequeueReusableSupplementaryView(ofKind: kind, withReuseIdentifier: "PendingInstallsFooter", for: indexPath) as! PendingInstallsFooterView
             footerView.layoutMargins.left = self.view.layoutMargins.left
             footerView.layoutMargins.right = self.view.layoutMargins.right

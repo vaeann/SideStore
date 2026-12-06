@@ -98,11 +98,6 @@ class MyAppsViewController: UICollectionViewController
     private var rowProgressTints = [String: UIColor]()
     private var rowProgressGroups = [String: RefreshGroup]()
     private var rowProgressFailures = [String: String]()
-    // TEMPORARY (2026-12-06): progress-delivery diagnosis -
-    // throttles for the [ProgressTrace] lines; removed with
-    // the rest of the tracing.
-    private var progressTraceVisibleSignature: String?
-    private var progressTraceDecisions = [String: String]()
 
     // Temporary install cards (Ann's fork, 2026-12-06):
     // a brand-new app has no row while it installs, so
@@ -406,8 +401,6 @@ class MyAppsViewController: UICollectionViewController
             publisher
                 .receive(on: DispatchQueue.main)
                 .sink { [weak self] dict in
-                    // TEMPORARY (2026-12-06): progress-delivery diagnosis.
-                    print("[ProgressTrace] progress dict changed, keys=\(dict.keys.sorted())")
                     self?.syncRowProgress()
                 }
                 .store(in: &self.rowProgressCancellables)
@@ -415,8 +408,6 @@ class MyAppsViewController: UICollectionViewController
         manager.$activeGroups
             .receive(on: DispatchQueue.main)
             .sink { [weak self] groups in
-                // TEMPORARY (2026-12-06): progress-delivery diagnosis.
-                print("[ProgressTrace] activeGroups changed, keys=\(groups.keys.sorted())")
                 guard let self else { return }
                 // Keep the last group seen per app: when a job
                 // ends, its entries vanish from AppManager, and
@@ -463,8 +454,6 @@ class MyAppsViewController: UICollectionViewController
             activeKinds[bundleID] = group.sharedContext.pendingAppName != nil ? .install : .refresh
         }
 
-        // TEMPORARY (2026-12-06): progress-delivery diagnosis.
-        print("[ProgressTrace] syncRowProgress active=\(activeKinds.keys.sorted()) known=\(self.rowProgressKinds.keys.sorted()) timer=\(self.rowProgressTimer == nil ? "off" : "on")")
 
         // Jobs that vanished have finished; settle their rows.
         for bundleID in Set(self.rowProgressKinds.keys).subtracting(activeKinds.keys)
@@ -473,7 +462,6 @@ class MyAppsViewController: UICollectionViewController
         }
         for (bundleID, kind) in activeKinds where self.rowProgressKinds[bundleID] == nil
         {
-            print("[ProgressTrace] kind recorded for \(bundleID): \(kind)")
             self.rowProgressKinds[bundleID] = kind
             self.rowProgressStages[bundleID] = 0
             self.rowProgressFailures[bundleID] = nil
@@ -486,14 +474,12 @@ class MyAppsViewController: UICollectionViewController
         {
             if self.rowProgressTimer != nil
             {
-                print("[ProgressTrace] timer stopped")
             }
             self.rowProgressTimer?.invalidate()
             self.rowProgressTimer = nil
         }
         else if self.rowProgressTimer == nil
         {
-            print("[ProgressTrace] timer started")
             // Fractions and pipeline steps change without
             // touching the dictionaries, so visible rows are
             // refreshed on a tick while anything runs.
@@ -530,15 +516,12 @@ class MyAppsViewController: UICollectionViewController
 
         var changed = false
 
-        // TEMPORARY (2026-12-06): progress-delivery diagnosis.
         for bundleID in runningInstalls where installedIDs.contains(bundleID)
         {
-            print("[ProgressTrace] cards: \(bundleID) running but already installed - row path, no card")
         }
 
         for bundleID in runningInstalls where !installedIDs.contains(bundleID) && !self.pendingCardIDs.contains(bundleID)
         {
-            print("[ProgressTrace] cards: \(bundleID) card added")
             self.pendingCardIDs.append(bundleID)
             self.pendingCardStages[bundleID] = 0
             self.pendingCardFailures.remove(bundleID)
@@ -549,7 +532,6 @@ class MyAppsViewController: UICollectionViewController
         {
             if installedIDs.contains(bundleID)
             {
-                print("[ProgressTrace] cards: \(bundleID) card handed over to row")
                 // The app landed; its real row takes over.
                 self.pendingCardIDs.removeAll { $0 == bundleID }
                 self.pendingCardStages[bundleID] = nil
@@ -613,8 +595,6 @@ class MyAppsViewController: UICollectionViewController
     private func finishRowProgress(for bundleID: String)
     {
         let kind = self.rowProgressKinds[bundleID]
-        // TEMPORARY (2026-12-06): progress-delivery diagnosis.
-        print("[ProgressTrace] finishRowProgress \(bundleID) kind=\(String(describing: kind)) groupKnown=\(self.rowProgressGroups[bundleID] != nil)")
         self.rowProgressKinds[bundleID] = nil
         self.rowProgressStages[bundleID] = nil
 
@@ -647,24 +627,13 @@ class MyAppsViewController: UICollectionViewController
 
     private func refreshVisibleRowProgress()
     {
-        // TEMPORARY (2026-12-06): progress-delivery diagnosis -
-        // one line whenever the visible cells' paint/skip
-        // picture changes, not on every tick.
-        var signatureParts: [String] = []
         for cell in self.collectionView.visibleCells
         {
             guard let cell = cell as? InstalledAppCollectionViewCell,
                   let bundleID = cell.bundleIdentifier else { continue }
             let paints = self.rowProgressKinds[bundleID] != nil || self.rowProgressFailures[bundleID] != nil
-            signatureParts.append("\(bundleID)=\(paints ? "paint" : "skip")")
             guard paints else { continue }
             self.updateRowProgress(for: cell, bundleID: bundleID)
-        }
-        let signature = signatureParts.sorted().joined(separator: ",")
-        if signature != self.progressTraceVisibleSignature
-        {
-            self.progressTraceVisibleSignature = signature
-            print("[ProgressTrace] visible rows: \(signature)")
         }
         self.refreshPendingCards()
     }
@@ -865,13 +834,6 @@ class MyAppsViewController: UICollectionViewController
             let stage = max(self.rowProgressStages[bundleID] ?? 0,
                             Self.rowStageIndex(for: group?.currentStep, kind: kind))
             self.rowProgressStages[bundleID] = stage
-            // TEMPORARY (2026-12-06): progress-delivery diagnosis.
-            let decision = "show f=\(Int(progress.fractionCompleted * 20)) stage=\(stage) group=\(group != nil)"
-            if self.progressTraceDecisions[bundleID] != decision
-            {
-                self.progressTraceDecisions[bundleID] = decision
-                print("[ProgressTrace] row \(bundleID) \(decision)")
-            }
             banner.showRowProgress(fraction: progress.fractionCompleted,
                                    stageText: Self.rowStageNames(kind: kind,
                                                                  localFile: group?.sharedContext.downloadSourceIsLocalFile ?? false)[stage],
@@ -879,22 +841,10 @@ class MyAppsViewController: UICollectionViewController
         }
         else if let failureText = self.rowProgressFailures[bundleID]
         {
-            // TEMPORARY (2026-12-06): progress-delivery diagnosis.
-            if self.progressTraceDecisions[bundleID] != "failure"
-            {
-                self.progressTraceDecisions[bundleID] = "failure"
-                print("[ProgressTrace] row \(bundleID) failure")
-            }
             banner.showRowProgressFailure(text: failureText)
         }
         else
         {
-            // TEMPORARY (2026-12-06): progress-delivery diagnosis.
-            if self.progressTraceDecisions[bundleID] != "reset"
-            {
-                self.progressTraceDecisions[bundleID] = "reset"
-                print("[ProgressTrace] row \(bundleID) reset (kind=\(self.rowProgressKinds[bundleID] != nil) progress=\(AppManager.shared.installationProgress[bundleID] != nil || AppManager.shared.refreshProgress[bundleID] != nil))")
-            }
             banner.resetRowProgress()
         }
     }
@@ -1074,8 +1024,6 @@ private extension MyAppsViewController
             cell.bannerView.button.isIndicatingActivity = false
             cell.bannerView.configure(for: installedApp, action: .custom(cell.bannerView.button.title(for: .normal) ?? ""))
 
-            // TEMPORARY (2026-12-06): icon-delivery diagnosis.
-            print("[IconTrace] configure active \(installedApp.bundleIdentifier) cellID=\(cell.bundleIdentifier ?? "-") image=\(cell.bannerView.iconImageView.image == nil ? "nil" : "set")")
 
             if cell.bundleIdentifier != installedApp.bundleIdentifier
             {
@@ -1136,16 +1084,11 @@ private extension MyAppsViewController
             self.applyRowProgress(to: cell, installedApp: installedApp)
         }
         dataSource.prefetchHandler = { (item, indexPath) in
-            // TEMPORARY (2026-12-06): icon-delivery diagnosis.
-            print("[IconTrace] handler active \(item.resignedBundleIdentifier) at \(indexPath)")
             let icon = try await item.loadIcon()
-            print("[IconTrace] handler active \(item.resignedBundleIdentifier) -> \(icon == nil ? "nil" : "image")")
             return icon
         }
         dataSource.prefetchCompletionHandler = { (cell, image, indexPath, error) in
             let cell = cell as! InstalledAppCollectionViewCell
-            // TEMPORARY (2026-12-06): icon-delivery diagnosis.
-            print("[IconTrace] completion active at \(indexPath) image=\(image == nil ? "nil" : "set") cellID=\(cell.bundleIdentifier ?? "-") error=\(error?.localizedDescription ?? "-")")
             cell.bannerView.iconImageView.image = image
             cell.bannerView.iconImageView.isIndicatingActivity = false
         }
@@ -1221,16 +1164,11 @@ private extension MyAppsViewController
             self.applyRowProgress(to: cell, installedApp: installedApp)
         }
         dataSource.prefetchHandler = { (item, indexPath) in
-            // TEMPORARY (2026-12-06): icon-delivery diagnosis.
-            print("[IconTrace] handler inactive \(item.resignedBundleIdentifier) at \(indexPath)")
             let icon = try await item.loadIcon()
-            print("[IconTrace] handler inactive \(item.resignedBundleIdentifier) -> \(icon == nil ? "nil" : "image")")
             return icon
         }
         dataSource.prefetchCompletionHandler = { (cell, image, indexPath, error) in
             let cell = cell as! InstalledAppCollectionViewCell
-            // TEMPORARY (2026-12-06): icon-delivery diagnosis.
-            print("[IconTrace] completion inactive at \(indexPath) image=\(image == nil ? "nil" : "set") cellID=\(cell.bundleIdentifier ?? "-") error=\(error?.localizedDescription ?? "-")")
             cell.bannerView.iconImageView.image = image
             cell.bannerView.iconImageView.isIndicatingActivity = false
         }

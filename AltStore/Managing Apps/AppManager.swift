@@ -61,10 +61,7 @@ final class AppManager: ObservableObject, @unchecked Sendable
 
     private func registerActiveGroup(_ group: RefreshGroup, bundleIdentifier: String)
     {
-        // TEMPORARY (2026-12-06): progress-delivery diagnosis.
-        print("[ProgressTrace] registerActiveGroup queued for \(bundleIdentifier)")
         DispatchQueue.main.async {
-            print("[ProgressTrace] registerActiveGroup applied for \(bundleIdentifier)")
             self.activeGroups[bundleIdentifier] = group
         }
     }
@@ -865,8 +862,6 @@ extension AppManager: PipelineProgress, PipelineExecutionContext, PipelineErrorL
             debugLog("[AppManager] setProgress: \(progress.map { "\($0)" } ?? "nil") for operation: .\(operationName), totalUnitCount: \(progress?.totalUnitCount ?? 0)")
         }
 
-        // TEMPORARY (2026-12-06): progress-delivery diagnosis.
-        print("[ProgressTrace] set progress \(progress == nil ? "nil" : "value") for \(bundleID) op=\(operationName)")
 
         if progress == nil
         {
@@ -874,7 +869,6 @@ extension AppManager: PipelineProgress, PipelineExecutionContext, PipelineErrorL
             // (The progress card keeps its own reference for as
             // long as it needs to show the outcome.)
             DispatchQueue.main.async {
-                print("[ProgressTrace] activeGroups removal applied for \(bundleID)")
                 self.activeGroups[bundleID] = nil
             }
 

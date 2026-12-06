@@ -348,11 +348,6 @@ public extension InstalledApp
         let bundleIdentifier = self.bundleIdentifier
         let resignedBundleIdentifier = self.resignedBundleIdentifier
 
-        // TEMPORARY (2026-12-06): icon-delivery diagnosis -
-        // one [IconTrace] line per step; removed once the
-        // white-icon cause is located.
-        print("[IconTrace] loadIcon start \(resignedBundleIdentifier) fileURL=\(fileURL.path) copyExpected=\(fingerprint != nil)")
-
         return try await Task.detached(priority: .userInitiated) {
             // Ann's fork (2026-12-07): the chain below runs
             // in passes. Normally one pass is all it takes;
@@ -367,7 +362,6 @@ public extension InstalledApp
                case let data = try Data(contentsOf: alternateIconURL),
                let icon = UIImage(data: data)
             {
-                print("[IconTrace] \(resignedBundleIdentifier): hit alternate icon")
                 return icon
             }
 
@@ -375,14 +369,11 @@ public extension InstalledApp
             {
                 if let icon = app.icon
                 {
-                    print("[IconTrace] \(resignedBundleIdentifier): hit standard reader")
                     return icon
                 }
-                print("[IconTrace] \(resignedBundleIdentifier): ALTApplication opened, icon nil")
             }
             else
             {
-                print("[IconTrace] \(resignedBundleIdentifier): ALTApplication nil")
             }
             
             // Ann's fork (2026-12-06): the standard reader only
@@ -392,10 +383,8 @@ public extension InstalledApp
             // the bundle ourselves before giving up.
             if let icon = InstalledApp.sweepIconFromBundle(at: currentFileURL)
             {
-                print("[IconTrace] \(resignedBundleIdentifier): hit sweep")
                 return icon
             }
-            print("[IconTrace] \(resignedBundleIdentifier): sweep missed")
 
             // Ann's fork (2026-12-07): if this record is
             // the app itself, read the icon from the app's
@@ -419,16 +408,12 @@ public extension InstalledApp
             {
                 if let icon = liveApp.icon
                 {
-                    print("[IconTrace] \(resignedBundleIdentifier): hit live bundle (self)")
                     return icon
                 }
-                print("[IconTrace] \(resignedBundleIdentifier): live bundle opened, icon nil")
                 if let icon = InstalledApp.sweepIconFromBundle(at: Bundle.Info.activeBundleURL)
                 {
-                    print("[IconTrace] \(resignedBundleIdentifier): hit live bundle sweep (self)")
                     return icon
                 }
-                print("[IconTrace] \(resignedBundleIdentifier): live bundle sweep missed")
             }
 
             // Ann's fork (2026-12-07): the copy this record
@@ -449,7 +434,6 @@ public extension InstalledApp
                let fingerprint,
                !FileManager.default.fileExists(atPath: InstalledApp.payloadURL(forSignature: fingerprint).path)
             {
-                print("[IconTrace] \(resignedBundleIdentifier): copy not on disk yet, waiting (after pass \(pass + 1))")
                 Thread.sleep(forTimeInterval: 0.75)
                 currentFileURL = InstalledApp.resolvedFileURL(fingerprint: fingerprint, resignedBundleIdentifier: resignedBundleIdentifier)
                 continue
@@ -465,10 +449,8 @@ public extension InstalledApp
             // system can always render its own icon for them.
             if let icon = InstalledApp.systemIcon(forBundleIdentifier: resignedBundleIdentifier)
             {
-                print("[IconTrace] \(resignedBundleIdentifier): hit system (first ask)")
                 return icon
             }
-            print("[IconTrace] \(resignedBundleIdentifier): system first ask nil")
 
             // Ann's fork (2026-12-06): ask again a few times
             // before giving up. On the first launch after an
@@ -480,7 +462,6 @@ public extension InstalledApp
             // are unknown to LaunchServices, so only retry
             // when the system actually has the app.
             guard InstalledApp.isSystemInstalled(bundleIdentifier: resignedBundleIdentifier) else {
-                print("[IconTrace] \(resignedBundleIdentifier): not system-installed, returning nil")
                 return nil
             }
 
@@ -489,11 +470,9 @@ public extension InstalledApp
                 Thread.sleep(forTimeInterval: 0.5)
                 if let icon = InstalledApp.systemIcon(forBundleIdentifier: resignedBundleIdentifier)
                 {
-                    print("[IconTrace] \(resignedBundleIdentifier): hit system (retry \(attempt + 1))")
                     return icon
                 }
             }
-            print("[IconTrace] \(resignedBundleIdentifier): returning nil after retries")
             return nil
             }
             return nil

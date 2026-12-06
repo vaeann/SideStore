@@ -602,35 +602,63 @@ class MyAppsViewController: UICollectionViewController
         self.refreshPendingCards()
     }
 
-    /// Builds one temporary install card: a real app
-    /// cell, configured with whatever identity the job
-    /// has so far. The progress paint (refreshPendingCards)
-    /// takes over its label and pill right away.
-    private func makePendingCardCell(bundleID: String, indexPath: IndexPath) -> InstalledAppCollectionViewCell
+    /// Builds one temporary install card, configured
+    /// with whatever identity the job has so far. The
+    /// progress paint (refreshPendingCards) takes over
+    /// its label and pill right away.
+    private func makePendingCardView(bundleID: String) -> PendingInstallCardView
     {
-        let cell = self.collectionView.dequeueReusableCell(withReuseIdentifier: "AppCell", for: indexPath) as! InstalledAppCollectionViewCell
-        cell.bundleIdentifier = bundleID
-        cell.layoutMargins.left = self.view.layoutMargins.left
-        cell.layoutMargins.right = self.view.layoutMargins.right
+        let card = PendingInstallCardView()
+        card.bundleIdentifier = bundleID
+        card.layoutMargins.left = self.view.layoutMargins.left
+        card.layoutMargins.right = self.view.layoutMargins.right
 
         let shared = self.rowProgressGroups[bundleID]?.sharedContext
         let tintColor = shared?.pendingAppTintColor ?? .altPrimary
-        cell.tintColor = tintColor
-        cell.deactivateBadge?.isHidden = true
+        card.tintColor = tintColor
 
         let app = AnyApp(name: shared?.pendingAppName ?? "", bundleIdentifier: bundleID, url: nil, storeApp: nil)
-        cell.bannerView.configure(for: app, action: .custom(""))
+        card.bannerView.configure(for: app, action: .custom(""))
         if let developerName = shared?.pendingAppDeveloperName
         {
-            cell.bannerView.subtitleLabel.text = developerName
+            card.bannerView.subtitleLabel.text = developerName
         }
-        cell.bannerView.showInstallIconPlaceholder(progress: 0, tintColor: tintColor)
-        return cell
+        card.bannerView.showInstallIconPlaceholder(progress: 0, tintColor: tintColor)
+        return card
     }
 
-    /// The App IDs footer's configuration, shared by
-    /// its own slot and by its ride under the
-    /// temporary install cards.
+    /// The App IDs count line's content, shared by the
+    /// real footer's own slot and by the strip that
+    /// rides under the temporary install cards. A nil
+    /// result means "leave the label as it is".
+    private func appIDsFooterContent() -> (text: String?, isHidden: Bool)?
+    {
+        guard let team = self.activeTeam else { return nil }
+        switch team.type
+        {
+        case .free:
+            guard let managedTeam = Team.first(satisfying: NSPredicate(format: "%K == %@", #keyPath(Team.identifier), team.identifier), in: DatabaseManager.shared.viewContext) else { return nil }
+            let registeredAppIDs = managedTeam.appIDs.count
+
+            let maximumAppIDCount = 10
+            let remainingAppIDs = maximumAppIDCount - registeredAppIDs
+
+            let text: String
+            if remainingAppIDs == 1
+            {
+                text = String(format: NSLocalizedString("1 App ID Remaining", comment: ""))
+            }
+            else
+            {
+                text = String(format: NSLocalizedString("%@ App IDs Remaining", comment: ""), NSNumber(value: remainingAppIDs))
+            }
+            return (text, remainingAppIDs < 0)
+
+        case .individual, .organization, .unknown: return (nil, true)
+        @unknown default: return nil
+        }
+    }
+
     private func configureAppIDsFooter(_ footerView: InstalledAppsCollectionFooterView)
     {
         // Ann wants the "View App IDs" button below the count
@@ -638,29 +666,21 @@ class MyAppsViewController: UICollectionViewController
         // theme color.
         footerView.button.tintColor = .altPrimary
 
-        guard let team = self.activeTeam else { return }
-        switch team.type
+        if let content = self.appIDsFooterContent()
         {
-        case .free:
-            guard let managedTeam = Team.first(satisfying: NSPredicate(format: "%K == %@", #keyPath(Team.identifier), team.identifier), in: DatabaseManager.shared.viewContext) else { return }
-            let registeredAppIDs = managedTeam.appIDs.count
+            footerView.textLabel.text = content.text
+            footerView.textLabel.isHidden = content.isHidden
+        }
+    }
 
-            let maximumAppIDCount = 10
-            let remainingAppIDs = maximumAppIDCount - registeredAppIDs
+    private func configureAppIDsStrip(_ footerView: PendingInstallsFooterView)
+    {
+        footerView.appIDsButton.tintColor = .altPrimary
 
-            if remainingAppIDs == 1
-            {
-                footerView.textLabel.text = String(format: NSLocalizedString("1 App ID Remaining", comment: ""))
-            }
-            else
-            {
-                footerView.textLabel.text = String(format: NSLocalizedString("%@ App IDs Remaining", comment: ""), NSNumber(value: remainingAppIDs))
-            }
-
-            footerView.textLabel.isHidden = remainingAppIDs < 0
-
-        case .individual, .organization, .unknown: footerView.textLabel.isHidden = true
-        @unknown default: break
+        if let content = self.appIDsFooterContent()
+        {
+            footerView.appIDsLabel.text = content.text
+            footerView.appIDsLabel.isHidden = content.isHidden
         }
     }
 
@@ -675,25 +695,25 @@ class MyAppsViewController: UICollectionViewController
 
         for bundleID in self.pendingCardIDs
         {
-            guard let cell = footerView.cardCells[bundleID] else { continue }
+            guard let card = footerView.cardViews[bundleID] else { continue }
             let shared = self.rowProgressGroups[bundleID]?.sharedContext
             let tintColor = shared?.pendingAppTintColor ?? .altPrimary
 
             // Keep the name current: a bundle landing
             // (or an ID correction) can replace the
             // filename guess with the real name.
-            if let name = shared?.pendingAppName, !name.isEmpty, cell.bannerView.titleLabel.text != name
+            if let name = shared?.pendingAppName, !name.isEmpty, card.bannerView.titleLabel.text != name
             {
-                cell.bannerView.titleLabel.text = name
+                card.bannerView.titleLabel.text = name
             }
 
             if self.pendingCardFailures.contains(bundleID)
             {
-                cell.bannerView.showRowProgressFailure(text: NSLocalizedString("Install Failed", comment: ""))
+                card.bannerView.showRowProgressFailure(text: NSLocalizedString("Install Failed", comment: ""))
                 if let icon = shared?.pendingAppIcon
                 {
-                    cell.bannerView.iconImageView.image = icon
-                    cell.bannerView.hideInstallIconPlaceholder()
+                    card.bannerView.iconImageView.image = icon
+                    card.bannerView.hideInstallIconPlaceholder()
                 }
                 continue
             }
@@ -704,16 +724,16 @@ class MyAppsViewController: UICollectionViewController
                             Self.rowStageIndex(for: group?.currentStep, kind: .install))
             self.pendingCardStages[bundleID] = stage
             let stageText = Self.rowStageNames(kind: .install, localFile: shared?.downloadSourceIsLocalFile ?? false)[stage]
-            cell.bannerView.showRowProgress(fraction: progress.fractionCompleted, stageText: stageText, tintColor: tintColor)
+            card.bannerView.showRowProgress(fraction: progress.fractionCompleted, stageText: stageText, tintColor: tintColor)
 
             if let icon = shared?.pendingAppIcon
             {
-                cell.bannerView.iconImageView.image = icon
-                cell.bannerView.hideInstallIconPlaceholder()
+                card.bannerView.iconImageView.image = icon
+                card.bannerView.hideInstallIconPlaceholder()
             }
             else
             {
-                cell.bannerView.showInstallIconPlaceholder(progress: progress.fractionCompleted, tintColor: tintColor)
+                card.bannerView.showInstallIconPlaceholder(progress: progress.fractionCompleted, tintColor: tintColor)
                 if let iconURL = shared?.pendingAppIconURL, !self.pendingCardIconLoads.contains(bundleID)
                 {
                     self.pendingCardIconLoads.insert(bundleID)
@@ -2374,17 +2394,26 @@ extension MyAppsViewController
             footerView.layoutMargins.left = self.view.layoutMargins.left
             footerView.layoutMargins.right = self.view.layoutMargins.right
             footerView.setCardIDs(self.pendingCardIDs) { bundleID in
-                self.makePendingCardCell(bundleID: bundleID, indexPath: indexPath)
+                self.makePendingCardView(bundleID: bundleID)
             }
-            if self.inactiveAppsDataSource.itemCount == 0 && self.activeTeam != nil
+            // The App IDs strip under the cards is the
+            // footer's own replicated strip, NOT the
+            // real footer view — a dequeued view must
+            // be returned to the collection view, and
+            // embedding one here crashed the app
+            // (2026-12-06).
+            let showsStrip = self.inactiveAppsDataSource.itemCount == 0 && self.activeTeam != nil
+            footerView.showsAppIDsStrip = showsStrip
+            if showsStrip
             {
-                let appIDsFooterView = collectionView.dequeueReusableSupplementaryView(ofKind: kind, withReuseIdentifier: "InstalledAppsFooter", for: indexPath) as! InstalledAppsCollectionFooterView
-                self.configureAppIDsFooter(appIDsFooterView)
-                footerView.appIDsFooterView = appIDsFooterView
+                self.configureAppIDsStrip(footerView)
+                footerView.onAppIDsButtonTapped = { [weak self] in
+                    self?.performSegue(withIdentifier: "showAppIDs", sender: nil)
+                }
             }
             else
             {
-                footerView.appIDsFooterView = nil
+                footerView.onAppIDsButtonTapped = nil
             }
             self.pendingFooterView = footerView
             self.refreshPendingCards()

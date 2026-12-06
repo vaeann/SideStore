@@ -142,50 +142,109 @@ final class NoUpdatesCollectionViewCell: UICollectionViewCell
 }
 
 
+/// Ann's fork (2026-12-06): one temporary install
+/// card — a plain container holding a real
+/// AppBannerView, laid out exactly as the banner sits
+/// inside a real app cell (pinned to the container's
+/// horizontal margins, full height). The first build
+/// dequeued real cells and the real App IDs footer
+/// and embedded them here; a dequeued view must be
+/// returned to the collection view, and embedding
+/// them crashed the app on its first fresh install —
+/// so the card now builds its banner directly (the
+/// banner is a NibView and loads its own interface,
+/// the very same one the cells carry).
+final class PendingInstallCardView: UIView
+{
+    var bundleIdentifier: String?
+    let bannerView = AppBannerView()
+
+    override init(frame: CGRect)
+    {
+        super.init(frame: frame)
+
+        self.preservesSuperviewLayoutMargins = true
+
+        self.bannerView.translatesAutoresizingMaskIntoConstraints = false
+        self.addSubview(self.bannerView)
+        NSLayoutConstraint.activate([
+            self.bannerView.leadingAnchor.constraint(equalTo: self.layoutMarginsGuide.leadingAnchor),
+            self.bannerView.trailingAnchor.constraint(equalTo: self.layoutMarginsGuide.trailingAnchor),
+            self.bannerView.topAnchor.constraint(equalTo: self.topAnchor),
+            self.bannerView.bottomAnchor.constraint(equalTo: self.bottomAnchor)
+        ])
+    }
+
+    required init?(coder: NSCoder)
+    {
+        fatalError("init(coder:) has not been implemented")
+    }
+}
+
 /// Ann's fork (2026-12-06): footer of the Active Apps
-/// section hosting the temporary install cards —
-/// real InstalledAppCollectionViewCells standing in
-/// for brand-new apps that have no row yet, stacked
-/// directly below the last real row. When the Active
-/// section is also the last section, the App IDs
-/// footer rides below the cards so it keeps its
-/// usual place at the very bottom.
+/// section hosting the temporary install cards,
+/// stacked directly below the last real row. When
+/// the Active section is also the last section, an
+/// App IDs strip rides below the cards so it keeps
+/// its usual place at the very bottom — replicated
+/// with plain views (same count text from the view
+/// controller, button firing the same segue), for
+/// the dequeue reason given above.
 final class PendingInstallsFooterView: UICollectionReusableView
 {
     static let cardHeight: CGFloat = 88
     static let appIDsFooterHeight: CGFloat = 60.5
 
-    private(set) var cardCells = [String: InstalledAppCollectionViewCell]()
+    private(set) var cardViews = [String: PendingInstallCardView]()
     private(set) var cardOrder = [String]()
 
-    var appIDsFooterView: InstalledAppsCollectionFooterView?
+    let appIDsStripView = UIView()
+    let appIDsLabel = UILabel()
+    let appIDsButton = UIButton(type: .system)
+    var showsAppIDsStrip = false
     {
-        didSet
-        {
-            if oldValue !== self.appIDsFooterView
-            {
-                oldValue?.removeFromSuperview()
-                if let appIDsFooterView = self.appIDsFooterView
-                {
-                    self.addSubview(appIDsFooterView)
-                }
-                self.setNeedsLayout()
-            }
-        }
+        didSet { self.setNeedsLayout() }
+    }
+    var onAppIDsButtonTapped: (() -> Void)?
+
+    override init(frame: CGRect)
+    {
+        super.init(frame: frame)
+
+        self.appIDsLabel.font = .systemFont(ofSize: 17)
+        self.appIDsLabel.textAlignment = .center
+        self.appIDsStripView.addSubview(self.appIDsLabel)
+
+        self.appIDsButton.titleLabel?.font = .systemFont(ofSize: 16)
+        self.appIDsButton.setTitle(NSLocalizedString("View App IDs", comment: ""), for: .normal)
+        self.appIDsButton.addTarget(self, action: #selector(PendingInstallsFooterView.appIDsButtonTapped), for: .touchUpInside)
+        self.appIDsStripView.addSubview(self.appIDsButton)
+
+        self.addSubview(self.appIDsStripView)
     }
 
-    func setCardIDs(_ bundleIDs: [String], makeCell: (String) -> InstalledAppCollectionViewCell)
+    required init?(coder: NSCoder)
     {
-        for (bundleID, cell) in self.cardCells where !bundleIDs.contains(bundleID)
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    @objc private func appIDsButtonTapped()
+    {
+        self.onAppIDsButtonTapped?()
+    }
+
+    func setCardIDs(_ bundleIDs: [String], makeCard: (String) -> PendingInstallCardView)
+    {
+        for (bundleID, card) in self.cardViews where !bundleIDs.contains(bundleID)
         {
-            cell.removeFromSuperview()
-            self.cardCells[bundleID] = nil
+            card.removeFromSuperview()
+            self.cardViews[bundleID] = nil
         }
-        for bundleID in bundleIDs where self.cardCells[bundleID] == nil
+        for bundleID in bundleIDs where self.cardViews[bundleID] == nil
         {
-            let cell = makeCell(bundleID)
-            self.cardCells[bundleID] = cell
-            self.addSubview(cell)
+            let card = makeCard(bundleID)
+            self.cardViews[bundleID] = card
+            self.addSubview(card)
         }
         self.cardOrder = bundleIDs
         self.setNeedsLayout()
@@ -198,13 +257,17 @@ final class PendingInstallsFooterView: UICollectionReusableView
         var y: CGFloat = 0
         for bundleID in self.cardOrder
         {
-            guard let cell = self.cardCells[bundleID] else { continue }
-            cell.frame = CGRect(x: 0, y: y, width: self.bounds.width, height: Self.cardHeight)
+            guard let card = self.cardViews[bundleID] else { continue }
+            card.frame = CGRect(x: 0, y: y, width: self.bounds.width, height: Self.cardHeight)
             y += Self.cardHeight
         }
-        if let appIDsFooterView = self.appIDsFooterView
+
+        self.appIDsStripView.isHidden = !self.showsAppIDsStrip
+        if self.showsAppIDsStrip
         {
-            appIDsFooterView.frame = CGRect(x: 0, y: y, width: self.bounds.width, height: Self.appIDsFooterHeight)
+            self.appIDsStripView.frame = CGRect(x: 0, y: y, width: self.bounds.width, height: Self.appIDsFooterHeight)
+            self.appIDsLabel.frame = CGRect(x: 0, y: 4, width: self.bounds.width, height: 20.5)
+            self.appIDsButton.frame = CGRect(x: 0, y: 24.5, width: self.bounds.width, height: 32)
         }
     }
 
@@ -212,12 +275,13 @@ final class PendingInstallsFooterView: UICollectionReusableView
     {
         super.prepareForReuse()
 
-        for cell in self.cardCells.values
+        for card in self.cardViews.values
         {
-            cell.removeFromSuperview()
+            card.removeFromSuperview()
         }
-        self.cardCells = [:]
+        self.cardViews = [:]
         self.cardOrder = []
-        self.appIDsFooterView = nil
+        self.showsAppIDsStrip = false
+        self.onAppIDsButtonTapped = nil
     }
 }

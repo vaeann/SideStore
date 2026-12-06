@@ -351,18 +351,33 @@ public extension InstalledApp
         let alternateIconURL = self.alternateIconURL
         let fileURL = self.fileURL
         let resignedBundleIdentifier = self.resignedBundleIdentifier
-        
+
+        // TEMPORARY (2026-12-06): icon-delivery diagnosis -
+        // one [IconTrace] line per step; removed once the
+        // white-icon cause is located.
+        print("[IconTrace] loadIcon start \(resignedBundleIdentifier) fileURL=\(fileURL.path)")
+
         return try await Task.detached(priority: .userInitiated) {
             if hasAlternateIcon,
                case let data = try Data(contentsOf: alternateIconURL),
                let icon = UIImage(data: data)
             {
+                print("[IconTrace] \(resignedBundleIdentifier): hit alternate icon")
                 return icon
             }
-            
-            if let icon = ALTApplication(fileURL: fileURL)?.icon
+
+            if let app = ALTApplication(fileURL: fileURL)
             {
-                return icon
+                if let icon = app.icon
+                {
+                    print("[IconTrace] \(resignedBundleIdentifier): hit standard reader")
+                    return icon
+                }
+                print("[IconTrace] \(resignedBundleIdentifier): ALTApplication opened, icon nil")
+            }
+            else
+            {
+                print("[IconTrace] \(resignedBundleIdentifier): ALTApplication nil")
             }
             
             // Ann's fork (2026-12-06): the standard reader only
@@ -372,8 +387,10 @@ public extension InstalledApp
             // the bundle ourselves before giving up.
             if let icon = InstalledApp.sweepIconFromBundle(at: fileURL)
             {
+                print("[IconTrace] \(resignedBundleIdentifier): hit sweep")
                 return icon
             }
+            print("[IconTrace] \(resignedBundleIdentifier): sweep missed")
 
             // Ann's fork (2026-12-06): last resort, for the apps
             // that are really installed on the system - the
@@ -385,8 +402,10 @@ public extension InstalledApp
             // system can always render its own icon for them.
             if let icon = InstalledApp.systemIcon(forBundleIdentifier: resignedBundleIdentifier)
             {
+                print("[IconTrace] \(resignedBundleIdentifier): hit system (first ask)")
                 return icon
             }
+            print("[IconTrace] \(resignedBundleIdentifier): system first ask nil")
 
             // Ann's fork (2026-12-06): ask again a few times
             // before giving up. On the first launch after an
@@ -397,16 +416,21 @@ public extension InstalledApp
             // app restart "fixed" it by asking later). Guests
             // are unknown to LaunchServices, so only retry
             // when the system actually has the app.
-            guard InstalledApp.isSystemInstalled(bundleIdentifier: resignedBundleIdentifier) else { return nil }
+            guard InstalledApp.isSystemInstalled(bundleIdentifier: resignedBundleIdentifier) else {
+                print("[IconTrace] \(resignedBundleIdentifier): not system-installed, returning nil")
+                return nil
+            }
 
-            for _ in 0 ..< 3
+            for attempt in 0 ..< 3
             {
                 Thread.sleep(forTimeInterval: 0.5)
                 if let icon = InstalledApp.systemIcon(forBundleIdentifier: resignedBundleIdentifier)
                 {
+                    print("[IconTrace] \(resignedBundleIdentifier): hit system (retry \(attempt + 1))")
                     return icon
                 }
             }
+            print("[IconTrace] \(resignedBundleIdentifier): returning nil after retries")
             return nil
         }.value
     }

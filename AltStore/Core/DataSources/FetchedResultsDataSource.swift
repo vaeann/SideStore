@@ -428,11 +428,17 @@ open class FetchedResultsCollectionViewPrefetchingDataSource<ContentType: NSMana
 
     public override func configureCell(_ cell: UICollectionViewCell, at indexPath: IndexPath) {
         super.configureCell(cell, at: indexPath)
-        
+
+        // TEMPORARY (2026-12-06): icon-delivery diagnosis -
+        // [IconTrace] lines; removed once the cause is located.
+        if prefetchTasks[indexPath] != nil {
+            print("[IconTrace] configureCell \(indexPath) cancels in-flight task")
+        }
         prefetchTasks[indexPath]?.cancel()
-        
+
         let item = self.item(at: indexPath)
         if let cached = prefetchItemCache.object(forKey: item as AnyObject) as? PrefetchContentType {
+            print("[IconTrace] configureCell \(indexPath) cache hit, delivering")
             self.prefetchCompletionHandler?(cell, cached, indexPath, nil)
             return
         }
@@ -447,26 +453,37 @@ open class FetchedResultsCollectionViewPrefetchingDataSource<ContentType: NSMana
                 // delivered to the completion handler below - exiting
                 // early here left the cell's spinner running forever.
                 let content = try await prefetchHandler(item, indexPath)
+                print("[IconTrace] task \(indexPath) loaded \(content == nil ? "nil" : "image"), cancelled=\(Task.isCancelled)")
                 guard !Task.isCancelled else { return }
-                
+
                 if let content {
                     self?.prefetchItemCache.setObject(content as AnyObject, forKey: item as AnyObject)
                 }
-                
-                guard let self, let cell else { return }
+
+                guard let self, let cell else {
+                    print("[IconTrace] task \(indexPath) dropped: self/cell gone")
+                    return
+                }
                 if let collectionView = self.contentView,
                    let cellIndexPath = collectionView.indexPath(for: cell) {
                     let localIndexPath = self.localIndexPath(for: cellIndexPath) ?? cellIndexPath
                     if self.isValidIndexPath(localIndexPath) {
                         let currentItem = self.item(at: localIndexPath)
                         if (currentItem as AnyObject) === (item as AnyObject) || localIndexPath == indexPath {
+                            print("[IconTrace] task \(indexPath) delivering to cell")
                             self.prefetchCompletionHandler?(cell, content, localIndexPath, nil)
+                        } else {
+                            print("[IconTrace] task \(indexPath) SKIPPED delivery: item mismatch at \(localIndexPath)")
                         }
+                    } else {
+                        print("[IconTrace] task \(indexPath) SKIPPED delivery: invalid index path \(localIndexPath)")
                     }
                 } else {
+                    print("[IconTrace] task \(indexPath) delivering via fallback (cell not in collection)")
                     self.prefetchCompletionHandler?(cell, content, indexPath, nil)
                 }
             } catch {
+                print("[IconTrace] task \(indexPath) threw \(error.localizedDescription), cancelled=\(Task.isCancelled)")
                 guard !Task.isCancelled else { return }
                 guard let self, let cell else { return }
                 self.prefetchCompletionHandler?(cell, nil, indexPath, error)
@@ -486,7 +503,9 @@ open class FetchedResultsCollectionViewPrefetchingDataSource<ContentType: NSMana
             
             prefetchTasks[indexPath] = Task { [weak self] in
                 defer { self?.prefetchTasks.removeValue(forKey: indexPath) }
-                guard let content = try? await prefetchHandler(item, indexPath) else { return }
+                let content = try? await prefetchHandler(item, indexPath)
+                print("[IconTrace] prefetch \(indexPath) result \(content == nil ? "nil" : "image"), cancelled=\(Task.isCancelled)")
+                guard let content else { return }
                 guard !Task.isCancelled else { return }
                 self?.prefetchItemCache.setObject(content as AnyObject, forKey: item as AnyObject)
             }
@@ -494,6 +513,9 @@ open class FetchedResultsCollectionViewPrefetchingDataSource<ContentType: NSMana
     }
     public func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
         for indexPath in indexPaths {
+            if prefetchTasks[indexPath] != nil {
+                print("[IconTrace] cancelPrefetching cancels task at \(indexPath)")
+            }
             prefetchTasks[indexPath]?.cancel()
             prefetchTasks.removeValue(forKey: indexPath)
         }

@@ -971,7 +971,10 @@ private extension MyAppsViewController
             cell.bannerView.button.configure(for: installedApp)
             cell.bannerView.button.isIndicatingActivity = false
             cell.bannerView.configure(for: installedApp, action: .custom(cell.bannerView.button.title(for: .normal) ?? ""))
-            
+
+            // TEMPORARY (2026-12-06): icon-delivery diagnosis.
+            print("[IconTrace] configure active \(installedApp.bundleIdentifier) cellID=\(cell.bundleIdentifier ?? "-") image=\(cell.bannerView.iconImageView.image == nil ? "nil" : "set")")
+
             if cell.bundleIdentifier != installedApp.bundleIdentifier
             {
                 cell.bundleIdentifier = installedApp.bundleIdentifier
@@ -1031,10 +1034,16 @@ private extension MyAppsViewController
             self.applyRowProgress(to: cell, installedApp: installedApp)
         }
         dataSource.prefetchHandler = { (item, indexPath) in
-            return try await item.loadIcon()
+            // TEMPORARY (2026-12-06): icon-delivery diagnosis.
+            print("[IconTrace] handler active \(item.resignedBundleIdentifier) at \(indexPath)")
+            let icon = try await item.loadIcon()
+            print("[IconTrace] handler active \(item.resignedBundleIdentifier) -> \(icon == nil ? "nil" : "image")")
+            return icon
         }
         dataSource.prefetchCompletionHandler = { (cell, image, indexPath, error) in
             let cell = cell as! InstalledAppCollectionViewCell
+            // TEMPORARY (2026-12-06): icon-delivery diagnosis.
+            print("[IconTrace] completion active at \(indexPath) image=\(image == nil ? "nil" : "set") cellID=\(cell.bundleIdentifier ?? "-") error=\(error?.localizedDescription ?? "-")")
             cell.bannerView.iconImageView.image = image
             cell.bannerView.iconImageView.isIndicatingActivity = false
         }
@@ -1110,10 +1119,16 @@ private extension MyAppsViewController
             self.applyRowProgress(to: cell, installedApp: installedApp)
         }
         dataSource.prefetchHandler = { (item, indexPath) in
-            return try await item.loadIcon()
+            // TEMPORARY (2026-12-06): icon-delivery diagnosis.
+            print("[IconTrace] handler inactive \(item.resignedBundleIdentifier) at \(indexPath)")
+            let icon = try await item.loadIcon()
+            print("[IconTrace] handler inactive \(item.resignedBundleIdentifier) -> \(icon == nil ? "nil" : "image")")
+            return icon
         }
         dataSource.prefetchCompletionHandler = { (cell, image, indexPath, error) in
             let cell = cell as! InstalledAppCollectionViewCell
+            // TEMPORARY (2026-12-06): icon-delivery diagnosis.
+            print("[IconTrace] completion inactive at \(indexPath) image=\(image == nil ? "nil" : "set") cellID=\(cell.bundleIdentifier ?? "-") error=\(error?.localizedDescription ?? "-")")
             cell.bannerView.iconImageView.image = image
             cell.bannerView.iconImageView.isIndicatingActivity = false
         }

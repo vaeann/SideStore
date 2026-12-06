@@ -359,9 +359,102 @@ public extension InstalledApp
                 return icon
             }
             
-            let appBundle = ALTApplication(fileURL: fileURL)
-            return appBundle?.icon
+            if let icon = ALTApplication(fileURL: fileURL)?.icon
+            {
+                return icon
+            }
+            
+            // Ann's fork (2026-12-06): the standard reader only
+            // probes a few loose PNG names at the bundle root, so
+            // apps whose icon is declared differently - or lives
+            // only in the asset catalog - come back empty. Sweep
+            // the bundle ourselves before giving up.
+            return InstalledApp.sweepIconFromBundle(at: fileURL)
         }.value
+    }
+    
+    /// Ann's fork (2026-12-06): fallback icon hunt for when the
+    /// standard reader comes back empty. Collects every icon
+    /// name the bundle declares (including CFBundleIconName,
+    /// which the standard reader never looks at), probes the
+    /// bundle root with the full suffix matrix, then asks UIKit
+    /// to pull the name out of the bundle's asset catalog -
+    /// where modern app icons actually live.
+    private static func sweepIconFromBundle(at bundleURL: URL) -> UIImage?
+    {
+        let infoPlistURL = bundleURL.appendingPathComponent("Info.plist")
+        guard let infoData = try? Data(contentsOf: infoPlistURL),
+              let info = (try? PropertyListSerialization.propertyList(from: infoData, options: [], format: nil)) as? [String: Any]
+        else { return nil }
+        
+        var names: [String] = []
+        func addName(_ name: String?)
+        {
+            guard let name, !name.isEmpty else { return }
+            let base = (name as NSString).deletingPathExtension
+            if !base.isEmpty, !names.contains(base)
+            {
+                names.append(base)
+            }
+        }
+        func addFiles(_ files: Any?)
+        {
+            (files as? [String])?.forEach { addName($0) }
+        }
+        func addPrimaryIcon(_ icons: Any?)
+        {
+            guard let icons = icons as? [String: Any],
+                  let primary = icons["CFBundlePrimaryIcon"]
+            else { return }
+            addName(primary as? String)
+            if let dict = primary as? [String: Any]
+            {
+                addName(dict["CFBundleIconName"] as? String)
+                addFiles(dict["CFBundleIconFiles"])
+            }
+        }
+        
+        addPrimaryIcon(info["CFBundleIcons"])
+        addPrimaryIcon(info["CFBundleIcons~ipad"])
+        addName(info["CFBundleIconName"] as? String)
+        addFiles(info["CFBundleIconFiles"])
+        addName(info["CFBundleIconFile"] as? String)
+        // The asset catalog's icon set is almost always called
+        // "AppIcon", even when the plist never mentions it.
+        addName("AppIcon")
+        
+        // Loose files at the bundle root, full suffix matrix.
+        let suffixes = ["@3x.png", "@2x.png", "@1x.png",
+                        "~iphone@3x.png", "~iphone@2x.png",
+                        "~ipad@2x.png", "~ipad@1x.png",
+                        "~iphone.png", "~ipad.png", ".png", ""]
+        let fileManager = FileManager.default
+        for name in names
+        {
+            for suffix in suffixes
+            {
+                let candidate = bundleURL.appendingPathComponent(name + suffix)
+                if fileManager.fileExists(atPath: candidate.path),
+                   let image = UIImage(contentsOfFile: candidate.path)
+                {
+                    return image
+                }
+            }
+        }
+        
+        // The bundle's asset catalog.
+        if let bundle = Bundle(url: bundleURL)
+        {
+            for name in names
+            {
+                if let image = UIImage(named: name, in: bundle, compatibleWith: nil)
+                {
+                    return image
+                }
+            }
+        }
+        
+        return nil
     }
 
     func matches(_ appVersion: AppVersion) -> Bool 

@@ -175,7 +175,9 @@ public final class CellularRefreshManager: @unchecked Sendable {
         try? await Task.sleep(nanoseconds: UInt64(totalDelay * 1_000_000_000))
     }
 
-    private func waitForMinimuxerReady(timeout: TimeInterval) async -> Bool {
+    // Internal rather than private: RefreshAppOperation's profile-install
+    // retry (Ann's fork, 2026-12-06) waits on this same probe loop.
+    func waitForMinimuxerReady(timeout: TimeInterval) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         debugLog("[CellularRefreshManager] Waiting for minimuxer endpoint to become ready (timeout: \(timeout)s)...")
         while Date() < deadline {

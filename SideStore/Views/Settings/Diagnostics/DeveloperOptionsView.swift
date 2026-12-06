@@ -251,7 +251,13 @@ struct DeveloperOptionsView: View {
                     tcpProbeTimeoutText = String(defaultTimeout)
                     minimuxerSetDeviceProbeTimeout(defaultTimeout)
                 }) {
-                    Text("Use Default (\(AppConstants.Minimuxer.defaultTCPProbeTimeoutMs) ms)")
+                    // Ann's fork (2026-12-06): the interpolated
+                    // literal never looked up the existing
+                    // "Use Default (%d ms)" localized string,
+                    // so this button always rendered in
+                    // English. Format through the existing
+                    // entry instead; no new string needed.
+                    Text(String(format: NSLocalizedString("Use Default (%d ms)", comment: ""), AppConstants.Minimuxer.defaultTCPProbeTimeoutMs))
                         .foregroundColor(Color(uiColor: themeManager.primaryColor))
                 }
             } header: {

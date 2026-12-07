@@ -1170,10 +1170,11 @@ struct SettingsRootView: View
                 // Ann's fork: the stable picker lives on its
                 // own row — tap it to browse and install any
                 // promoted stable version. It is separate from
-                // the update check in both Beta states, so the
-                // check flow never mixes in version switching.
-                // Hidden only while no stable release exists yet.
-                if self.hasStableRelease
+                // the update check, so the check flow never mixes
+                // in version switching. Only while Beta is off:
+                // history versions are all stable-line versions.
+                // Also hidden while no stable release exists yet.
+                if !self.isBetaUpdatesEnabled, self.hasStableRelease
                 {
                     SwiftUI.Button
                     {

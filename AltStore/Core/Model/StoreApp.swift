@@ -644,18 +644,6 @@ public extension StoreApp
     var stableReleases: [AppVersion] {
         return self.stableTrack?.releases?.compactMap { $0 } ?? []
     }
-
-    /// Ann's fork: the selected Beta track's latest supported
-    /// release, whether or not Beta updates are currently switched
-    /// on. The picker shows it as the "latest version" when Beta
-    /// updates are on (beta = nightly's latest). Falls back to
-    /// the stable track when the selected track has none.
-    var betaTrackLatestRelease: AppVersion? {
-        let storedTrack = UserDefaults.standard.betaUdpatesTrack ?? ""
-        let track = storedTrack.isEmpty ? UserDefaults.defaultBetaUpdatesTrack : storedTrack
-        let releases = self.releaseTrackFor(track: track)?.releases?.compactMap { $0 }
-        return releases?.first(where: { $0.isSupported }) ?? self.stableReleases.first(where: { $0.isSupported })
-    }
     
     var globallyUniqueID: String? {
         guard let sourceIdentifier = self.sourceIdentifier else { return nil }

@@ -7,16 +7,12 @@
 //  Turning Beta off never offers an update when the installed build
 //  is equal to — or ahead of — the latest stable release, and the
 //  app page has no way to install an older version at all, so the
-//  user is left staring at silence. This dialog shows just two
-//  numbers — the installed version and the latest version on the
-//  track being followed (the stable line when Beta is off, the
-//  Beta track's latest when it is on; equal versions get
-//  "当前是最新版" instead of the number twice) — then lists the
-//  stable channel's releases, newest first, so any of them can be
-//  installed. The list shows version numbers only; the alert
-//  scrolls on its own if the feed ever keeps more than a
-//  screenful. A final "其他版本" action opens the product's
-//  releases list (LiveContainer's for the combined app,
+//  user is left staring at silence. This dialog is just the list:
+//  the stable channel's releases, newest first, version numbers
+//  only, the installed one marked "当前" up front and greyed out.
+//  No state lines — the list itself says which version is installed
+//  and which is newest. A final "其他版本" action opens the
+//  product's releases list (LiveContainer's for the combined app,
 //  SideStore's standalone) for any promotion older than the
 //  listed few — download the IPA there and install it with "+".
 //  The install pipeline itself never compares versions
@@ -39,50 +35,23 @@ enum StableVersionPicker
 
     /// Presents the picker for an installed app. Returns false —
     /// and presents nothing — when the app has no source entry or
-    /// no stable release to offer, so callers can fall back to
-    /// their plain "already the latest" answer. `onFinish` runs
-    /// after any action (including Cancel) so callers can refresh.
+    /// no stable release to offer. `onFinish` runs after any
+    /// action (including Cancel) so callers can refresh.
     @discardableResult
     static func present(for installedApp: InstalledApp, from presenter: UIViewController, onFinish: (() -> Void)? = nil) -> Bool
     {
         guard let storeApp = installedApp.storeApp else { return false }
 
         let stableReleases = storeApp.stableReleases.filter { $0.isSupported }.prefix(maxListedVersions)
-        guard let latestStable = stableReleases.first else { return false }
+        guard !stableReleases.isEmpty else { return false }
 
         let installedVersion = installedApp.version
-
-        // "最新版本" is the latest release on the track the user
-        // is following: the selected Beta track when Beta updates
-        // are on (beta = nightly's latest), the stable line when
-        // they are off. Equal versions get "当前是最新版" instead
-        // of the same number twice.
-        let latestVersion: String
-        if UserDefaults.standard.isBetaUpdatesEnabled,
-           let betaLatest = storeApp.betaTrackLatestRelease
-        {
-            latestVersion = betaLatest.version
-        }
-        else
-        {
-            latestVersion = latestStable.version
-        }
 
         // Chinese literals on purpose (same call as the settings
         // page's team/email rows and SelfUpdateAlert): the
         // translation table has no entries for these strings, and
         // Chinese passes through the translator unchanged.
-        let message: String
-        if compareVersions(installedVersion, latestVersion) == .orderedSame
-        {
-            message = "当前版本 \(installedVersion)\n当前是最新版"
-        }
-        else
-        {
-            message = "当前版本 \(installedVersion)\n最新版本 \(latestVersion)"
-        }
-
-        let alertController = UIAlertController(title: "选择正式版版本", message: message, preferredStyle: .alert)
+        let alertController = UIAlertController(title: "选择正式版版本", message: nil, preferredStyle: .alert)
 
         for release in stableReleases
         {

@@ -15,7 +15,11 @@
 //  stable channel's releases, newest first, so any of them can be
 //  installed. The list shows version numbers only; the alert
 //  scrolls on its own if the feed ever keeps more than a
-//  screenful. The install pipeline itself never compares versions
+//  screenful. A final "其他版本" action opens the product's
+//  releases list (LiveContainer's for the combined app,
+//  SideStore's standalone) for any promotion older than the
+//  listed few — download the IPA there and install it with "+".
+//  The install pipeline itself never compares versions
 //  (AppManager.update takes any AppVersion), so the only thing
 //  standing between the user and an older stable build was the
 //  missing entry point, not the pipeline.
@@ -28,8 +32,9 @@ import SemanticVersion
 enum StableVersionPicker
 {
     /// How many stable releases the list shows at most. Older
-    /// promotions stay on their permanent release pages and can
-    /// still be installed by hand.
+    /// promotions stay on their permanent release pages — the
+    /// "其他版本" action below opens the full releases list for
+    /// them — and can still be installed by hand.
     static let maxListedVersions = 5
 
     /// Presents the picker for an installed app. Returns false —
@@ -93,6 +98,23 @@ enum StableVersionPicker
             }
             action.isEnabled = !isCurrent
             alertController.addAction(action)
+        }
+
+        // The feed only lists the latest few promoted builds;
+        // every older promotion still has its permanent release
+        // page, so offer the full releases list for anything
+        // older. The page depends on the product: the combined
+        // app's builds live in the LiveContainer repo, the
+        // standalone's in the SideStore repo.
+        let releasesURLString = Source.isCombinedBuild
+            ? "https://github.com/vaeann/LiveContainer/releases"
+            : "https://github.com/vaeann/SideStore/releases"
+        if let releasesURL = URL(string: releasesURLString)
+        {
+            alertController.addAction(UIAlertAction(title: "其他版本", style: .default) { _ in
+                UIApplication.shared.open(releasesURL)
+                onFinish?()
+            })
         }
 
         alertController.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in

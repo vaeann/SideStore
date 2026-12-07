@@ -28,11 +28,12 @@ enum SelfUpdateAlert
     /// when the app has no offerable update. `onFinish` runs
     /// after any action so callers can refresh badges/dots.
     /// `onUpdateStarted` runs right after the user picks
-    /// "Update Now" and the update has been kicked off. No
-    /// current caller needs it — the update's progress
+    /// "Update Now" and the update has been kicked off.
+    /// Settings › Check for Updates uses it to jump to the
+    /// Apps page (TabBarController.showMyApps) so the
+    /// update's progress is visible; the progress itself
     /// surfaces on the app's own row on the Apps page
-    /// (MyAppsViewController watches AppManager) — but the
-    /// hook stays for callers that ever need a local reaction.
+    /// (MyAppsViewController watches AppManager).
     @discardableResult
     static func present(for installedApp: InstalledApp, from presenter: UIViewController, onUpdateStarted: (() -> Void)? = nil, onFinish: @escaping () -> Void) -> Bool
     {
@@ -101,13 +102,20 @@ enum SelfUpdateAlert
     /// and the Apps page itself. Every failed guard is a
     /// silent skip that does NOT spend the once-per-launch
     /// offer, so the next opportunity can still make it.
-    static func presentAutoIfNeeded(from presenter: UIViewController, onFinish: (() -> Void)? = nil)
+    /// `onUpdateStarted` runs right after the user picks
+    /// "Update Now" and the update has been kicked off.
+    /// The tab bar controller passes the jump to the Apps
+    /// page (TabBarController.showMyApps) so the update's
+    /// progress is visible when the alert was shown on any
+    /// page other than the Apps page itself; the Apps page's
+    /// own call leaves it out (already there).
+    static func presentAutoIfNeeded(from presenter: UIViewController, onUpdateStarted: (() -> Void)? = nil, onFinish: (() -> Void)? = nil)
     {
         guard !didAutoPresentThisLaunch else { return }
         guard !AppManager.shared.isActivelyManagingAnyApp else { return }
         guard let installedApp = InstalledApp.fetchAltStore(in: DatabaseManager.shared.viewContext) else { return }
 
-        if present(for: installedApp, from: presenter, onFinish: { onFinish?() })
+        if present(for: installedApp, from: presenter, onUpdateStarted: onUpdateStarted, onFinish: { onFinish?() })
         {
             didAutoPresentThisLaunch = true
         }

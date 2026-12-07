@@ -1350,11 +1350,15 @@ struct SettingsRootView: View
                 return
             }
 
-            // No onUpdateStarted hop anymore (2026-12-05): the
-            // update's progress shows on the app's own row on
-            // the Apps page, so Settings no longer jumps to the
-            // Apps tab for it.
-            let presented = SelfUpdateAlert.present(for: installedApp, from: host, onFinish: {
+            // Jump to the Apps page when the update starts
+            // (Ann 2026-12-08): the update's progress shows
+            // on the app's own row on the Apps page, and from
+            // Settings you cannot see it unless you jump there.
+            // Same hop as the detail/source/history-version
+            // entries (TabBarController.showMyApps).
+            let presented = SelfUpdateAlert.present(for: installedApp, from: host, onUpdateStarted: {
+                (host.tabBarController as? TabBarController)?.showMyApps()
+            }, onFinish: {
                 self.refreshSelfUpdateState()
             })
             if !presented

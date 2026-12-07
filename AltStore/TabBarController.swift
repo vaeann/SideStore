@@ -194,7 +194,12 @@ private extension TabBarController
               visibleViewController.presentedViewController == nil
         else { return }
 
-        SelfUpdateAlert.presentAutoIfNeeded(from: visibleViewController)
+        // Jump to the Apps page so the update progress is visible
+        // when the alert was shown on any page other than the
+        // Apps page itself (Ann 2026-12-08).
+        SelfUpdateAlert.presentAutoIfNeeded(from: visibleViewController, onUpdateStarted: { [weak self] in
+            self?.showMyApps()
+        })
     }
 
     @objc func importApp(_ notification: Notification)

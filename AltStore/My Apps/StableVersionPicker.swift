@@ -138,17 +138,19 @@ enum StableVersionPicker
 
     private static func install(_ version: AppVersion, for installedApp: InstalledApp, from presenter: UIViewController, onFinish: (() -> Void)?)
     {
-        // Downgrades get one confirmation: the install itself is
-        // an overwrite, so app data survives, but going back is
-        // worth a deliberate tap.
-        guard compareVersions(version.version, installedApp.version) == .orderedAscending else
-        {
-            self.update(installedApp, to: version, from: presenter, onFinish: onFinish)
-            return
-        }
+        // Every install gets one confirmation: tapping a version
+        // starts an overwrite install at once, and a mis-tap
+        // would install the wrong build. Newer builds say
+        // "安装新版", older ones "回到旧版"; either way the data
+        // survives the overwrite.
+        let isDowngrade = compareVersions(version.version, installedApp.version) == .orderedAscending
+        let title = isDowngrade ? "回到旧版" : "安装新版"
+        let message = isDowngrade
+            ? "回到 \(version.version)，覆盖安装，数据保留"
+            : "安装 \(version.version)，覆盖安装，数据保留"
 
-        let confirm = UIAlertController(title: "回到旧版", message: "回到 \(version.version)，覆盖安装，数据保留", preferredStyle: .alert)
-        confirm.addAction(UIAlertAction(title: "回到旧版", style: .default) { _ in
+        let confirm = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        confirm.addAction(UIAlertAction(title: title, style: .default) { _ in
             self.update(installedApp, to: version, from: presenter, onFinish: onFinish)
         })
         confirm.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in

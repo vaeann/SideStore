@@ -470,6 +470,11 @@ struct SettingsRootView: View
     @State private var currentVersionText: String = ""
     @State private var isCheckingForUpdates: Bool = false
     @State private var checkFeedback: String?
+    // Ann's fork: state for the "历史版本" row below it — whether
+    // a promoted stable release exists to offer, and the latest
+    // one's version for the row's right side.
+    @State private var hasStableRelease: Bool = false
+    @State private var latestStableVersionText: String = ""
     @State private var appBackupsSizeText: String?
 
     private var currentBetaTrack: String
@@ -1161,6 +1166,31 @@ struct SettingsRootView: View
                     }
                 }
                 .disabled(self.isCheckingForUpdates)
+
+                // Ann's fork: with Beta off, the stable picker
+                // lives on its own row instead of hijacking the
+                // check flow — tap it to browse and install any
+                // promoted stable version. Hidden while Beta is
+                // on (unchanged: the picker still answers the
+                // no-update check there) and while no stable
+                // release exists yet.
+                if !self.isBetaUpdatesEnabled, self.hasStableRelease
+                {
+                    SwiftUI.Button
+                    {
+                        self.showHistoryVersions()
+                    } label: {
+                        HStack
+                        {
+                            Text("历史版本")
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Text(self.latestStableVersionText)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
             }
 
             Section
@@ -1221,7 +1251,8 @@ struct SettingsRootView: View
     /// InstalledApp.fetchAltStore lookup the Apps page uses, so
     /// both places always agree about which entry is "itself"
     /// (standalone SideStore, or the LiveContainer combo when
-    /// running as its guest).
+    /// running as its guest). Also refreshes the "历史版本"
+    /// row's visibility and label from the same lookup.
     private func refreshSelfUpdateState()
     {
         let context = DatabaseManager.shared.viewContext
@@ -1229,12 +1260,39 @@ struct SettingsRootView: View
         {
             self.hasSelfUpdate = installedApp.hasUpdate
             self.currentVersionText = installedApp.version
+            if let latestStable = installedApp.storeApp?.stableReleases.first(where: { $0.isSupported })
+            {
+                self.hasStableRelease = true
+                self.latestStableVersionText = latestStable.version
+            }
+            else
+            {
+                self.hasStableRelease = false
+                self.latestStableVersionText = ""
+            }
         }
         else
         {
             self.hasSelfUpdate = false
             self.currentVersionText = Bundle.Info.activeBundle.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+            self.hasStableRelease = false
+            self.latestStableVersionText = ""
         }
+    }
+
+    /// Opens the stable-version picker for the host app itself.
+    /// Called from the "历史版本" row only — it never runs as
+    /// part of the update check, so the check flow stays exactly
+    /// as it was.
+    private func showHistoryVersions()
+    {
+        guard let host = self.coordinator.host,
+              let installedApp = InstalledApp.fetchAltStore(in: DatabaseManager.shared.viewContext)
+        else { return }
+
+        StableVersionPicker.present(for: installedApp, from: host, onFinish: {
+            self.refreshSelfUpdateState()
+        })
     }
 
     /// Settings › Check for Updates: an explicit manual check,
@@ -1283,18 +1341,30 @@ struct SettingsRootView: View
 
             guard self.hasSelfUpdate else
             {
-                // No update on the selected track: explain the
-                // stable/beta state and offer any promoted stable
-                // version, instead of the dead-end one-liner.
-                if !StableVersionPicker.present(for: installedApp, from: host, onFinish: {
-                    self.refreshSelfUpdateState()
-                })
+                if self.isBetaUpdatesEnabled
                 {
-                    // Nothing to pick: no promoted stable exists
-                    // yet, so say that instead of "already the
-                    // latest" (which would be wrong — there is
-                    // simply no stable line to be latest on).
-                    self.checkFeedback = StableVersionPicker.hasNoStableRelease(for: installedApp) ? "暂无正式版" : "已是最新版本"
+                    // Beta on: unchanged — no update on the
+                    // nightly track, so offer the stable picker
+                    // instead of the dead-end one-liner.
+                    if !StableVersionPicker.present(for: installedApp, from: host, onFinish: {
+                        self.refreshSelfUpdateState()
+                    })
+                    {
+                        // Nothing to pick: no promoted stable
+                        // exists yet, so say that instead of
+                        // "already the latest" (which would be
+                        // wrong — there is simply no stable line
+                        // to be latest on).
+                        self.checkFeedback = StableVersionPicker.hasNoStableRelease(for: installedApp) ? "暂无正式版" : "已是最新版本"
+                    }
+                }
+                else
+                {
+                    // Beta off: the check flow is exactly the
+                    // old one — the picker lives on its own
+                    // "历史版本" row now, so a no-update check
+                    // just says so.
+                    self.checkFeedback = "已是最新版本"
                 }
                 return
             }

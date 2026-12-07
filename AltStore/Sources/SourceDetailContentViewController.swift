@@ -364,6 +364,9 @@ private extension SourceDetailContentViewController
                     }
                     
                     sender.progress = progress
+
+                    // Jump to the Apps page so the update progress is visible (Ann 2026-12-08).
+                    (self.tabBarController as? TabBarController)?.showMyApps()
                 }
                 else
                 {
@@ -372,6 +375,9 @@ private extension SourceDetailContentViewController
                     }
                     
                     sender.progress = group.progress
+
+                    // Jump to the Apps page so the install progress is visible (Ann 2026-12-08).
+                    (self.tabBarController as? TabBarController)?.showMyApps()
                 }
             }
         }

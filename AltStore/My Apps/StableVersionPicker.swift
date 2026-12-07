@@ -159,6 +159,9 @@ enum StableVersionPicker
                 onFinish?()
             }
         }
+
+        // Jump to the Apps page so the install progress is visible (Ann 2026-12-08).
+        (presenter.tabBarController as? TabBarController)?.showMyApps()
     }
 
     /// Compares two version strings the way hasUpdate does: by

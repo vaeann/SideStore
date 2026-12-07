@@ -139,6 +139,21 @@ extension TabBarController
         
         self.selectedIndex = Tab.sources.rawValue
     }
+
+    /// Show the Apps page (Ann 2026-12-08): install progress
+    /// lives on the Apps page's rows, so an install started
+    /// from anywhere else jumps there — select the Apps tab
+    /// and pop its stack back to the list, so the progress
+    /// is visible.
+    func showMyApps()
+    {
+        self.selectedIndex = Tab.myApps.rawValue
+
+        if let navigationController = self.viewControllers?[Tab.myApps.rawValue] as? UINavigationController
+        {
+            navigationController.popToRootViewController(animated: true)
+        }
+    }
 }
 
 extension TabBarController: UITabBarControllerDelegate

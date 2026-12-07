@@ -675,6 +675,9 @@ extension AppViewController
                     self.update()
                 }
             }
+
+            // Jump to the Apps page so the install progress is visible (Ann 2026-12-08).
+            (self.tabBarController as? TabBarController)?.showMyApps()
         }
     }
     
@@ -707,6 +710,9 @@ extension AppViewController
                 self.update()
             }
         }
+
+        // Jump to the Apps page so the update progress is visible (Ann 2026-12-08).
+        (self.tabBarController as? TabBarController)?.showMyApps()
 
         self.update()
     }

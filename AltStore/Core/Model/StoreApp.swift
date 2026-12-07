@@ -635,6 +635,27 @@ public extension StoreApp
     var latestAvailableVersion: AppVersion? {
         return self._versions.firstObject as? AppVersion
     }
+
+    /// Ann's fork: the stable channel's releases, newest first,
+    /// regardless of the Beta switch. The update flow only ever
+    /// sees the selected track's versions; the stable-version
+    /// picker needs the stable list on its own so Beta users can
+    /// go back to any promoted build.
+    var stableReleases: [AppVersion] {
+        return self.stableTrack?.releases?.compactMap { $0 } ?? []
+    }
+
+    /// Ann's fork: the selected Beta track's latest supported
+    /// release, whether or not Beta updates are currently switched
+    /// on. The picker uses it only to explain the state (e.g.
+    /// whether the installed beta is ahead of stable). Falls back
+    /// to the stable track when the selected track has none.
+    var betaTrackLatestRelease: AppVersion? {
+        let storedTrack = UserDefaults.standard.betaUdpatesTrack ?? ""
+        let track = storedTrack.isEmpty ? UserDefaults.defaultBetaUpdatesTrack : storedTrack
+        let releases = self.releaseTrackFor(track: track)?.releases?.compactMap { $0 }
+        return releases?.first(where: { $0.isSupported }) ?? self.stableReleases.first(where: { $0.isSupported })
+    }
     
     var globallyUniqueID: String? {
         guard let sourceIdentifier = self.sourceIdentifier else { return nil }

@@ -1243,7 +1243,9 @@ struct SettingsRootView: View
     /// shared last-check time so the Apps page's hourly
     /// auto-check doesn't immediately repeat the work. Found
     /// updates get the same alert the Apps page pops; no update
-    /// and failures answer with a one-line alert instead.
+    /// answers with the stable-version picker instead of the
+    /// old one-line "already the latest", and failures answer
+    /// with a one-line alert.
     private func checkForUpdates()
     {
         guard !self.isCheckingForUpdates else { return }
@@ -1271,12 +1273,25 @@ struct SettingsRootView: View
 
             self.refreshSelfUpdateState()
 
-            guard self.hasSelfUpdate,
-                  let host = self.coordinator.host,
+            guard let host = self.coordinator.host,
                   let installedApp = InstalledApp.fetchAltStore(in: DatabaseManager.shared.viewContext)
             else
             {
                 self.checkFeedback = "已是最新版本"
+                return
+            }
+
+            guard self.hasSelfUpdate else
+            {
+                // No update on the selected track: explain the
+                // stable/beta state and offer any promoted stable
+                // version, instead of the dead-end one-liner.
+                if !StableVersionPicker.present(for: installedApp, from: host, onFinish: {
+                    self.refreshSelfUpdateState()
+                })
+                {
+                    self.checkFeedback = "已是最新版本"
+                }
                 return
             }
 

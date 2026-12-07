@@ -18,6 +18,9 @@ extension AppContentViewController
         case screenshots
         case description
         case versionDescription
+        #if !os(tvOS)
+        case stableVersion
+        #endif
         case permissions
     }
 }
@@ -47,6 +50,11 @@ final class AppContentViewController: UITableViewController
     @IBOutlet private var versionLabel: UILabel!
     @IBOutlet private var versionDateLabel: UILabel!
     @IBOutlet private var sizeLabel: UILabel!
+
+    // Ann's fork: the stable-version row's right-hand version text.
+    // Optional on purpose: the tvOS storyboard has no such row, so
+    // the outlet is never connected there.
+    @IBOutlet private var stableVersionDetailLabel: UILabel?
     
     @IBOutlet private(set) var appScreenshotsViewController: AppScreenshotsViewController!
     @IBOutlet private var appScreenshotsHeightConstraint: NSLayoutConstraint!
@@ -82,6 +90,19 @@ final class AppContentViewController: UITableViewController
             self.versionDateLabel.text = nil
             self.sizeLabel.text = ByteCountFormatter.string(fromByteCount: 0, countStyle: .file)
         }
+
+        #if !os(tvOS)
+        // Ann's fork: the stable-version row shows the latest
+        // promoted stable version. It only ever appears for
+        // installed apps (see heightForRowAt); a fresh install
+        // always takes the selected track's latest, so there is
+        // nothing to pick until the app is on the phone.
+        if self.app.installedApp != nil,
+           let latestStable = self.app.stableReleases.first(where: { $0.isSupported })
+        {
+            self.stableVersionDetailLabel?.text = latestStable.version
+        }
+        #endif
         
         self.descriptionTextView.maximumNumberOfLines = 5
         self.versionDescriptionTextView.maximumNumberOfLines = 5
@@ -245,10 +266,35 @@ extension AppContentViewController
         case .permissions:
             guard !self.app.permissions.isEmpty else { return 0.0 }
             return UITableView.automaticDimension
+
+        #if !os(tvOS)
+        case .stableVersion:
+            // Ann's fork: only installed apps with a stable release
+            // to offer get the row; everyone else sees no row at all.
+            guard self.app.installedApp != nil,
+                  !self.app.stableReleases.filter({ $0.isSupported }).isEmpty
+            else { return 0.0 }
+            return super.tableView(tableView, heightForRowAt: indexPath)
+        #endif
             
         default:
             return super.tableView(tableView, heightForRowAt: indexPath)
         }
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath)
+    {
+        tableView.deselectRow(at: indexPath, animated: true)
+
+        #if !os(tvOS)
+        // Ann's fork: the stable-version row opens the picker for
+        // the installed app. Every other row ignores taps.
+        guard Row.allCases[indexPath.row] == .stableVersion,
+              let installedApp = self.app.installedApp
+        else { return }
+
+        StableVersionPicker.present(for: installedApp, from: self)
+        #endif
     }
 }
 

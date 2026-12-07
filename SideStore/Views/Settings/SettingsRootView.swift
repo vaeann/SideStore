@@ -1167,14 +1167,13 @@ struct SettingsRootView: View
                 }
                 .disabled(self.isCheckingForUpdates)
 
-                // Ann's fork: with Beta off, the stable picker
-                // lives on its own row instead of hijacking the
-                // check flow — tap it to browse and install any
-                // promoted stable version. Hidden while Beta is
-                // on (unchanged: the picker still answers the
-                // no-update check there) and while no stable
-                // release exists yet.
-                if !self.isBetaUpdatesEnabled, self.hasStableRelease
+                // Ann's fork: the stable picker lives on its
+                // own row — tap it to browse and install any
+                // promoted stable version. It is separate from
+                // the update check in both Beta states, so the
+                // check flow never mixes in version switching.
+                // Hidden only while no stable release exists yet.
+                if self.hasStableRelease
                 {
                     SwiftUI.Button
                     {
@@ -1341,31 +1340,11 @@ struct SettingsRootView: View
 
             guard self.hasSelfUpdate else
             {
-                if self.isBetaUpdatesEnabled
-                {
-                    // Beta on: unchanged — no update on the
-                    // nightly track, so offer the stable picker
-                    // instead of the dead-end one-liner.
-                    if !StableVersionPicker.present(for: installedApp, from: host, onFinish: {
-                        self.refreshSelfUpdateState()
-                    })
-                    {
-                        // Nothing to pick: no promoted stable
-                        // exists yet, so say that instead of
-                        // "already the latest" (which would be
-                        // wrong — there is simply no stable line
-                        // to be latest on).
-                        self.checkFeedback = StableVersionPicker.hasNoStableRelease(for: installedApp) ? "暂无正式版" : "已是最新版本"
-                    }
-                }
-                else
-                {
-                    // Beta off: the check flow is exactly the
-                    // old one — the picker lives on its own
-                    // "历史版本" row now, so a no-update check
-                    // just says so.
-                    self.checkFeedback = "已是最新版本"
-                }
+                // No update on the selected track: the check
+                // just says so, exactly as it always did.
+                // Version switching lives on the separate
+                // "历史版本" row now, in both Beta states.
+                self.checkFeedback = "已是最新版本"
                 return
             }
 

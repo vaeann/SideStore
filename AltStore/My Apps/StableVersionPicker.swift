@@ -125,17 +125,6 @@ enum StableVersionPicker
         return true
     }
 
-    /// True when the app has a source entry but no installable
-    /// stable release at all, so callers can answer "暂无正式版"
-    /// instead of "已是最新版本" when present() shows nothing.
-    /// False covers both "no source entry" and "has a stable
-    /// release" — present() already handled the latter.
-    static func hasNoStableRelease(for installedApp: InstalledApp) -> Bool
-    {
-        guard let storeApp = installedApp.storeApp else { return false }
-        return storeApp.stableReleases.first(where: { $0.isSupported }) == nil
-    }
-
     private static func install(_ version: AppVersion, for installedApp: InstalledApp, from presenter: UIViewController, onFinish: (() -> Void)?)
     {
         // Every install gets one confirmation: tapping a version

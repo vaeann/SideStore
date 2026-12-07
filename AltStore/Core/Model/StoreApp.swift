@@ -647,9 +647,9 @@ public extension StoreApp
 
     /// Ann's fork: the selected Beta track's latest supported
     /// release, whether or not Beta updates are currently switched
-    /// on. The picker uses it only to explain the state (e.g.
-    /// whether the installed beta is ahead of stable). Falls back
-    /// to the stable track when the selected track has none.
+    /// on. The picker shows it as the "latest version" when Beta
+    /// updates are on (beta = nightly's latest). Falls back to
+    /// the stable track when the selected track has none.
     var betaTrackLatestRelease: AppVersion? {
         let storedTrack = UserDefaults.standard.betaUdpatesTrack ?? ""
         let track = storedTrack.isEmpty ? UserDefaults.defaultBetaUpdatesTrack : storedTrack

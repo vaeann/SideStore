@@ -1290,7 +1290,11 @@ struct SettingsRootView: View
                     self.refreshSelfUpdateState()
                 })
                 {
-                    self.checkFeedback = "已是最新版本"
+                    // Nothing to pick: no promoted stable exists
+                    // yet, so say that instead of "already the
+                    // latest" (which would be wrong — there is
+                    // simply no stable line to be latest on).
+                    self.checkFeedback = StableVersionPicker.hasNoStableRelease(for: installedApp) ? "暂无正式版" : "已是最新版本"
                 }
                 return
             }

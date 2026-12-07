@@ -7,13 +7,18 @@
 //  Turning Beta off never offers an update when the installed build
 //  is equal to — or ahead of — the latest stable release, and the
 //  app page has no way to install an older version at all, so the
-//  user is left staring at silence. This dialog explains the state
-//  in one line (same version / beta ahead / newer stable available)
-//  and lists the stable channel's releases, newest first, so any
-//  of them can be installed. The install pipeline itself never
-//  compares versions (AppManager.update takes any AppVersion), so
-//  the only thing standing between the user and an older stable
-//  build was the missing entry point, not the pipeline.
+//  user is left staring at silence. This dialog shows just two
+//  numbers — the installed version and the latest version on the
+//  track being followed (the stable line when Beta is off, the
+//  Beta track's latest when it is on; equal versions get
+//  "当前是最新版" instead of the number twice) — then lists the
+//  stable channel's releases, newest first, so any of them can be
+//  installed. The list shows version numbers only; the alert
+//  scrolls on its own if the feed ever keeps more than a
+//  screenful. The install pipeline itself never compares versions
+//  (AppManager.update takes any AppVersion), so the only thing
+//  standing between the user and an older stable build was the
+//  missing entry point, not the pipeline.
 //
 
 @preconcurrency import UIKit
@@ -41,28 +46,47 @@ enum StableVersionPicker
         guard let latestStable = stableReleases.first else { return false }
 
         let installedVersion = installedApp.version
-        let betaLatest = storeApp.betaTrackLatestRelease
+
+        // "最新版本" is the latest release on the track the user
+        // is following: the selected Beta track when Beta updates
+        // are on (beta = nightly's latest), the stable line when
+        // they are off. Equal versions get "当前是最新版" instead
+        // of the same number twice.
+        let latestVersion: String
+        if UserDefaults.standard.isBetaUpdatesEnabled,
+           let betaLatest = storeApp.betaTrackLatestRelease
+        {
+            latestVersion = betaLatest.version
+        }
+        else
+        {
+            latestVersion = latestStable.version
+        }
 
         // Chinese literals on purpose (same call as the settings
         // page's team/email rows and SelfUpdateAlert): the
         // translation table has no entries for these strings, and
         // Chinese passes through the translator unchanged.
-        let message = stateMessage(installedVersion: installedVersion, latestStable: latestStable, betaLatest: betaLatest)
+        let message: String
+        if compareVersions(installedVersion, latestVersion) == .orderedSame
+        {
+            message = "当前版本 \(installedVersion)\n当前是最新版"
+        }
+        else
+        {
+            message = "当前版本 \(installedVersion)\n最新版本 \(latestVersion)"
+        }
 
         let alertController = UIAlertController(title: "选择正式版版本", message: message, preferredStyle: .alert)
 
-        let dateFormatter = DateFormatter()
-        dateFormatter.dateStyle = .medium
-        dateFormatter.timeStyle = .none
-
         for release in stableReleases
         {
+            // Version number only — the date made the rows long
+            // enough to wrap, and it adds nothing next to a
+            // version the user already knows. The installed
+            // version is marked "当前" up front and greyed out.
             let isCurrent = compareVersions(release.version, installedVersion) == .orderedSame
-            var title = release.version + "（" + dateFormatter.string(from: release.date) + "）"
-            if isCurrent
-            {
-                title += "（当前版本）"
-            }
+            let title = isCurrent ? "当前 \(release.version)" : release.version
 
             let action = UIAlertAction(title: title, style: .default) { _ in
                 self.install(release, for: installedApp, from: presenter, onFinish: onFinish)
@@ -79,64 +103,15 @@ enum StableVersionPicker
         return true
     }
 
-    /// One line explaining where the installed build stands
-    /// against the stable line and the Beta line. `betaLatest` is
-    /// the selected Beta track's latest release (nil when that
-    /// track has none); the stable line always exists here, since
-    /// the caller already checked for at least one stable release.
-    private static func stateMessage(installedVersion: String, latestStable: AppVersion, betaLatest: AppVersion?) -> String
+    /// True when the app has a source entry but no installable
+    /// stable release at all, so callers can answer "暂无正式版"
+    /// instead of "已是最新版本" when present() shows nothing.
+    /// False covers both "no source entry" and "has a stable
+    /// release" — present() already handled the latter.
+    static func hasNoStableRelease(for installedApp: InstalledApp) -> Bool
     {
-        let stable = latestStable.version
-        let state: String
-
-        switch compareVersions(installedVersion, stable)
-        {
-        case .orderedAscending:
-            // Installed is older than stable.
-            if let beta = betaLatest, compareVersions(beta.version, stable) == .orderedDescending
-            {
-                state = "有新正式版 \(stable)，测试版是 \(beta.version)。"
-            }
-            else if let beta = betaLatest, compareVersions(beta.version, stable) == .orderedSame
-            {
-                state = "有新版本 \(stable)，正式版与测试版相同。"
-            }
-            else
-            {
-                state = "有新正式版 \(stable)。"
-            }
-
-        case .orderedSame:
-            if let beta = betaLatest, compareVersions(beta.version, stable) == .orderedDescending
-            {
-                state = "已是最新正式版，测试版有新版 \(beta.version)。"
-            }
-            else if betaLatest != nil
-            {
-                state = "正式版与测试版是同一版本，无需更新。"
-            }
-            else
-            {
-                state = "已是最新正式版。"
-            }
-
-        case .orderedDescending:
-            // Installed is newer than stable.
-            if let beta = betaLatest, compareVersions(installedVersion, beta.version) == .orderedSame
-            {
-                state = "已是最新测试版，正式版是 \(stable)。"
-            }
-            else if let beta = betaLatest, compareVersions(installedVersion, beta.version) == .orderedAscending
-            {
-                state = "测试版领先正式版。"
-            }
-            else
-            {
-                state = "本机版本比源里的新。"
-            }
-        }
-
-        return state + "\n当前版本 \(installedVersion)。"
+        guard let storeApp = installedApp.storeApp else { return false }
+        return storeApp.stableReleases.first(where: { $0.isSupported }) == nil
     }
 
     private static func install(_ version: AppVersion, for installedApp: InstalledApp, from presenter: UIViewController, onFinish: (() -> Void)?)
@@ -150,7 +125,7 @@ enum StableVersionPicker
             return
         }
 
-        let confirm = UIAlertController(title: "回到旧版", message: "回到 \(version.version) 将覆盖安装，应用数据保留。", preferredStyle: .alert)
+        let confirm = UIAlertController(title: "回到旧版", message: "回到 \(version.version)，覆盖安装，数据保留", preferredStyle: .alert)
         confirm.addAction(UIAlertAction(title: "回到旧版", style: .default) { _ in
             self.update(installedApp, to: version, from: presenter, onFinish: onFinish)
         })

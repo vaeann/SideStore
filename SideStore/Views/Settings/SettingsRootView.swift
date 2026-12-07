@@ -1190,6 +1190,7 @@ struct SettingsRootView: View
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    .disabled(self.isCheckingForUpdates)
                 }
             }
 
@@ -1344,7 +1345,7 @@ struct SettingsRootView: View
                 // No update on the selected track: the check
                 // just says so, exactly as it always did.
                 // Version switching lives on the separate
-                // "历史版本" row now, in both Beta states.
+                // "历史版本" row (Beta off only) now.
                 self.checkFeedback = "已是最新版本"
                 return
             }

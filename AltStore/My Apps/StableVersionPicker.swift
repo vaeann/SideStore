@@ -131,8 +131,16 @@ enum StableVersionPicker
     private static func update(_ installedApp: InstalledApp, to version: AppVersion, from presenter: UIViewController, onFinish: (() -> Void)?)
     {
         // Same guard as AppViewController.updateApp: never start a
-        // second install while one is already running.
-        guard AppManager.shared.installationProgress(for: installedApp) == nil else { return }
+        // second install while one is already running. Say so
+        // instead of silently doing nothing — the user confirmed
+        // this install a tap ago.
+        guard AppManager.shared.installationProgress(for: installedApp) == nil else
+        {
+            let toastView = ToastView(text: "正在安装，请稍候", detailText: nil)
+            toastView.show(in: presenter)
+            onFinish?()
+            return
+        }
 
         AppManager.shared.update(installedApp, to: version, presentingViewController: presenter) { (result) in
             DispatchQueue.main.async {

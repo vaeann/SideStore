@@ -9,11 +9,12 @@
 //  app page has no way to install an older version at all, so the
 //  user is left staring at silence. This dialog is just the list:
 //  the stable channel's releases, newest first, version numbers
-//  only, the installed one marked "当前" up front and greyed out.
-//  No state lines — the list itself says which version is installed
-//  and which is newest. A final "其他版本" action opens the
-//  product's releases list (LiveContainer's for the combined app,
-//  SideStore's standalone) for any promotion older than the
+//  only, at most five rows, the installed one marked "当前" up
+//  front and greyed out. No state lines — the list itself says
+//  which version is installed and which is newest. When the feed
+//  holds more than the five shown, a final "其他版本" action opens
+//  the product's releases list (LiveContainer's for the combined
+//  app, SideStore's standalone) for any promotion older than the
 //  listed few — download the IPA there and install it with "+".
 //  The install pipeline itself never compares versions
 //  (AppManager.update takes any AppVersion), so the only thing
@@ -42,8 +43,12 @@ enum StableVersionPicker
     {
         guard let storeApp = installedApp.storeApp else { return false }
 
-        let stableReleases = storeApp.stableReleases.filter { $0.isSupported }.prefix(maxListedVersions)
-        guard !stableReleases.isEmpty else { return false }
+        // At most five version rows; anything older is reached
+        // through "其他版本" below, which only appears when the
+        // feed holds more than the list shows.
+        let allStableReleases = storeApp.stableReleases.filter { $0.isSupported }
+        guard !allStableReleases.isEmpty else { return false }
+        let stableReleases = allStableReleases.prefix(maxListedVersions)
 
         let installedVersion = installedApp.version
 
@@ -71,19 +76,25 @@ enum StableVersionPicker
 
         // The feed only lists the latest few promoted builds;
         // every older promotion still has its permanent release
-        // page, so offer the full releases list for anything
-        // older. The page depends on the product: the combined
-        // app's builds live in the LiveContainer repo, the
-        // standalone's in the SideStore repo.
-        let releasesURLString = Source.isCombinedBuild
-            ? "https://github.com/vaeann/LiveContainer/releases"
-            : "https://github.com/vaeann/SideStore/releases"
-        if let releasesURL = URL(string: releasesURLString)
+        // page. "其他版本" opens the full releases list for
+        // anything older — but only when there is anything older
+        // than the five shown, so the dialog never grows a row
+        // for a case that cannot happen. The page depends on the
+        // product: the combined app's builds live in the
+        // LiveContainer repo, the standalone's in the SideStore
+        // repo.
+        if allStableReleases.count > maxListedVersions
         {
-            alertController.addAction(UIAlertAction(title: "其他版本", style: .default) { _ in
-                UIApplication.shared.open(releasesURL)
-                onFinish?()
-            })
+            let releasesURLString = Source.isCombinedBuild
+                ? "https://github.com/vaeann/LiveContainer/releases"
+                : "https://github.com/vaeann/SideStore/releases"
+            if let releasesURL = URL(string: releasesURLString)
+            {
+                alertController.addAction(UIAlertAction(title: "其他版本", style: .default) { _ in
+                    UIApplication.shared.open(releasesURL)
+                    onFinish?()
+                })
+            }
         }
 
         alertController.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in

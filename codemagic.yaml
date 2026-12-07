@@ -1,0 +1,71 @@
+# Codemagic 备用构建（手动触发专用）
+#
+# 用途：GitHub Actions 的 macOS 机器排队卡住时，才手动点一次做备用。
+# 平时不用它构建，GitHub 仍是主路。
+#
+# 关键点：
+# - 没有 triggering: 一节 —— Codemagic 只在手动点“Start new build”
+#   或调 API 时才跑，push 不会自动跑。
+# - Xcode 钉在 27.2，和 GitHub 那边一致；签名走 Makefile 里的
+#   fakesign（ldid），不用苹果证书。
+# - 只出包、不发版：编完的 IPA 从 Codemagic 上下载回来，再从
+#   GitHub 那边发 nightly、更新 feed（feed 生成、上传 release
+#   那些步骤都在 GitHub 那边做，不在这里做）。Codemagic 自带的
+#   GitHub Releases 发布只认 tag 触发，手动构建用不了。
+# - 版本号 BUILD_NUM：触发构建时必须改成要发的号，出的版本就是
+#   0.7.0.<这个号>。这里默认 1 只表示“测试构建”，用默认 1 编出
+#   的包不要发版；发版的号不能和 GitHub 已经发过的重。
+# - 测试、缓存都没接：测试要模拟器、平时也没开；缓存备用一年
+#   难得用几次，冷构建就行。日志加密那步也省了（只留 build.log
+#   当产物，不上传）。
+# - 和 GitHub 构建的步骤一一对应：装 ldid/xcbeautify、预取
+#   OpenSSL/Unicorn（SPM 离线包）、算版本号、workflow.py build。
+# - 待第一次实跑验证：PlistBuddy 在不在（这里其实没直接用到）、
+#   ldid 装不装得上、submodule 拉不拉得到、make build 通不通。
+
+workflows:
+  ios-backup:
+    name: iOS backup build
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: 27.2
+      vars:
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        # 见文件头：触发时改成要发的号；默认 1 只是测试构建。
+        BUILD_NUM: "1"
+    scripts:
+      - name: Submodules
+        script: |
+          git submodule update --init --recursive
+      - name: Install tools
+        script: |
+          brew install ldid xcbeautify
+      - name: Pre-populate Binary Artifacts
+        script: |
+          ARTIFACTS_DIR="$HOME/Library/Caches/org.swift.swiftpm/artifacts"
+          mkdir -p "$ARTIFACTS_DIR"
+
+          OPENSSL_FILE="$ARTIFACTS_DIR/https___github_com_krzyzanowskim_OpenSSL_releases_download_3_6_2000_OpenSSL_xcframework_zip"
+          if [ ! -f "$OPENSSL_FILE" ]; then
+            curl -fsSL "https://github.com/krzyzanowskim/OpenSSL/releases/download/3.6.2000/OpenSSL.xcframework.zip" -o "$OPENSSL_FILE"
+          fi
+
+          UNICORN_FILE="$ARTIFACTS_DIR/https___github_com_mahee96_unicorn_releases_download_2_1_4_multiarch_Unicorn_xcframework_zip"
+          if [ ! -f "$UNICORN_FILE" ]; then
+            curl -fsSL "https://github.com/mahee96/unicorn/releases/download/2.1.4-multiarch/Unicorn.xcframework.zip" -o "$UNICORN_FILE"
+          fi
+      - name: Setup Env
+        script: |
+          MARKETING_VERSION=$(python3 scripts/ci/workflow.py get-marketing-version)
+          SHORT_COMMIT=$(python3 scripts/ci/workflow.py commit-id)
+          NORMALIZED_VERSION=$(python3 scripts/ci/workflow.py compute-normalized "$MARKETING_VERSION" "$BUILD_NUM" "$SHORT_COMMIT")
+          python3 scripts/ci/workflow.py set-marketing-version "$NORMALIZED_VERSION"
+          echo "MARKETING_VERSION=$NORMALIZED_VERSION"
+      - name: Build
+        script: |
+          python3 scripts/ci/workflow.py build
+    artifacts:
+      - SideStore.ipa
+      - SideStore.dSYMs.zip
+      - build/logs/build.log

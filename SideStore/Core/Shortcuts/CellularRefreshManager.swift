@@ -102,7 +102,7 @@ public final class CellularRefreshManager: @unchecked Sendable {
             // Fallback: the UDID handshake flaked, but the peer answers
             // a TCP probe, so the install can proceed.
             if let targetIp = effectiveLoopbackPeerIp(),
-               minimuxer.core.testDeviceConnection(ifaddr: targetIp) {
+               await minimuxer.core.testDeviceConnection(ifaddr: targetIp) {
                 debugLog("[CellularRefreshManager] Loopback reachable via TCP probe to \(targetIp) (isReady UDID handshake failed); proceeding.")
                 return true
             }

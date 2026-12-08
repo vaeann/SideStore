@@ -494,13 +494,15 @@ private struct LocalDevVPNStep: View {
         }
 
         let targetIp = ConnectionConfig.shared.tunnelPeerIp ?? "10.7.0.1"
-        if !targetIp.isEmpty, Minimuxer.shared.core.testDeviceConnection(ifaddr: targetIp, timeout: 200) {
-            isConnected = true
-            errorMessage = nil
-        } else {
-            isConnected = false
-            if isInstalled, errorMessage == NSLocalizedString("LocalDevVPN is not installed on this device.", comment: "") {
+        Task { @MainActor in
+            if !targetIp.isEmpty, await Minimuxer.shared.core.testDeviceConnection(ifaddr: targetIp, timeout: 200) {
+                isConnected = true
                 errorMessage = nil
+            } else {
+                isConnected = false
+                if isInstalled, errorMessage == NSLocalizedString("LocalDevVPN is not installed on this device.", comment: "") {
+                    errorMessage = nil
+                }
             }
         }
     }

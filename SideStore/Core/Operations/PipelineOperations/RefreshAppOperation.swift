@@ -68,9 +68,9 @@ final class RefreshAppOperation: BasePipelineOperation<InstallAppOperationContex
             // flag). includePersisted stays false off Silent, so the
             // non-Silent path is unchanged; the restore runs after the
             // install, so it cannot race the batch's own turn-off.
-            await CellularRefreshManager.shared.turnOnDataIfNeeded(includePersisted: CellularRefreshManager.shared.isSilent)
+            await CellularRefreshManager.shared.turnOnDataIfNeeded()
         } catch {
-            await CellularRefreshManager.shared.turnOnDataIfNeeded(includePersisted: CellularRefreshManager.shared.isSilent)
+            await CellularRefreshManager.shared.turnOnDataIfNeeded()
             throw error
         }
         

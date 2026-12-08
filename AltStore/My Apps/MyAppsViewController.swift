@@ -1291,6 +1291,7 @@ private extension MyAppsViewController
                     // so the result is visible without opening the log.
                     let successCount = results.count
                     let toastView = ToastView(text: "刷新完成，成功 \(successCount) 个", detailText: nil)
+                    toastView.pillStyle = true
                     toastView.presentationEdge = .top
                     toastView.edgeOffset = UIOffset(horizontal: 15, vertical: 8)
                     toastView.backgroundColor = .systemGreen
@@ -2541,7 +2542,12 @@ extension MyAppsViewController
         let openMenu = UIMenu(title: "", options: .displayInline, children: [openAction])
         
         let refreshAction = UIAction(title: NSLocalizedString("Refresh", comment: ""), image: UIImage(systemName: "arrow.clockwise")) { (action) in
-            self.refresh(installedApp)
+            // Let the context menu's card settle back before the
+            // row reconfigures into its progress state, or the
+            // card flashes blank mid-animation (Ann 2026-12-08).
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                self.refresh(installedApp)
+            }
         }
         
         let resignAction = UIAction(title: NSLocalizedString("Resign", comment: ""), image: UIImage(systemName: "signature")) { (action) in

@@ -54,6 +54,8 @@ class ToastView: UIControl
     var opensErrorLog: Bool = false
 
     private let dimmingView = UIView()
+    private let blurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
+    private let iconImageView = UIImageView()
     private let stackView = UIStackView()
     private let labelsStackView = UIStackView()
     private var dismissTimer: Timer?
@@ -63,6 +65,54 @@ class ToastView: UIControl
     private var alignmentConstraint: NSLayoutConstraint?
     private var widthConstraint: NSLayoutConstraint?
     private var heightConstraint: NSLayoutConstraint?
+
+    /// Ann's fork: new prompts use the LiveContainer glass pill;
+    /// SideStore's built-in toasts keep their original look.
+    var pillStyle: Bool = false {
+        didSet {
+            blurView.isHidden = !pillStyle
+            if pillStyle {
+                super.backgroundColor = .clear
+                textLabel.textColor = .label
+                detailTextLabel.textColor = .secondaryLabel
+                textLabel.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
+                detailTextLabel.font = UIFont.systemFont(ofSize: 12)
+                clipsToBounds = false
+                layer.shadowOpacity = 0.18
+            }
+        }
+    }
+
+    override var backgroundColor: UIColor? {
+        get { super.backgroundColor }
+        set {
+            guard pillStyle else {
+                super.backgroundColor = newValue
+                return
+            }
+            super.backgroundColor = .clear
+            guard let color = newValue else { return }
+            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+            color.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+            let symbol: String
+            let iconColor: UIColor
+            if green > red && green > blue {
+                symbol = "checkmark.circle.fill"
+                iconColor = UIColor(red: 0.18, green: 0.75, blue: 0.31, alpha: 1)
+            } else if red > 0.8 && green > 0.5 && blue < 0.3 {
+                symbol = "exclamationmark.circle.fill"
+                iconColor = UIColor(red: 0.96, green: 0.73, blue: 0.05, alpha: 1)
+            } else if red > green && red > blue {
+                symbol = "xmark.circle.fill"
+                iconColor = UIColor(red: 0.96, green: 0.23, blue: 0.19, alpha: 1)
+            } else {
+                return
+            }
+            iconImageView.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 21))
+            iconImageView.tintColor = iconColor
+            iconImageView.isHidden = false
+        }
+    }
 
     convenience init(text: String, detailText: String?, opensLog: Bool = false) {
         self.init(text: text, detailText: detailText)
@@ -174,8 +224,13 @@ class ToastView: UIControl
         labelsStackView.alignment = .fill
         labelsStackView.spacing = 2.0
 
+        iconImageView.contentMode = .scaleAspectFit
+        iconImageView.isHidden = true
+        iconImageView.setContentHuggingPriority(.required, for: .horizontal)
+
         stackView.arrangedSubviews.forEach { stackView.removeArrangedSubview($0) }
         stackView.addArrangedSubview(activityIndicatorView)
+        stackView.addArrangedSubview(iconImageView)
         stackView.addArrangedSubview(labelsStackView)
         stackView.translatesAutoresizingMaskIntoConstraints = false
         stackView.isUserInteractionEnabled = false
@@ -208,7 +263,22 @@ class ToastView: UIControl
         self.preservesSuperviewLayoutMargins = false
         self.insetsLayoutMarginsFromSafeArea = false
 
-        self.backgroundColor = UIColor(red: 61.0/255.0, green: 172.0/255.0, blue: 247.0/255.0, alpha: 1)
+        blurView.translatesAutoresizingMaskIntoConstraints = false
+        blurView.isUserInteractionEnabled = false
+        blurView.clipsToBounds = true
+        blurView.isHidden = true
+        self.insertSubview(blurView, at: 0)
+        NSLayoutConstraint.activate([
+            blurView.topAnchor.constraint(equalTo: self.topAnchor),
+            blurView.bottomAnchor.constraint(equalTo: self.bottomAnchor),
+            blurView.leadingAnchor.constraint(equalTo: self.leadingAnchor),
+            blurView.trailingAnchor.constraint(equalTo: self.trailingAnchor)
+        ])
+        super.backgroundColor = UIColor(red: 61.0/255.0, green: 172.0/255.0, blue: 247.0/255.0, alpha: 1)
+        self.layer.shadowColor = UIColor.black.cgColor
+        self.layer.shadowOpacity = 0
+        self.layer.shadowRadius = 14
+        self.layer.shadowOffset = CGSize(width: 0, height: 6)
 
         NotificationCenter.default.addObserver(self, selector: #selector(toastViewWillShow(_:)), name: ToastView.willShowNotification, object: nil)
 
@@ -236,6 +306,7 @@ class ToastView: UIControl
 
         let minimumHeight = self.textLabel.font.lineHeight.rounded() + 18
         self.layer.cornerRadius = minimumHeight / 2
+        blurView.layer.cornerRadius = minimumHeight / 2
 
         if let superview = self.superview {
             let width = superview.bounds.width - superview.safeAreaInsets.left - superview.safeAreaInsets.right - (self.edgeOffset.horizontal * 2)

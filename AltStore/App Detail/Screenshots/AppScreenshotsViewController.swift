@@ -112,7 +112,7 @@ private extension AppScreenshotsViewController
                 let imageURL = screenshot.imageURL
                 let request = ImageRequest(
                     url: imageURL,
-                    processors: [ImageProcessors.Resize(size: CGSize(width: 250, height: 500))]
+                    processors: [ImageProcessors.Resize(size: CGSize(width: 231, height: 500))]
                 )
                 cell.imageView.isIndicatingActivity = true
                 Task { [weak cell] in
@@ -155,7 +155,7 @@ private extension AppScreenshotsViewController
         dataSource.prefetchHandler = { (screenshot, indexPath) in
             let request = ImageRequest(
                 url: screenshot.imageURL,
-                processors: [ImageProcessors.Resize(size: CGSize(width: 250, height: 500))]
+                processors: [ImageProcessors.Resize(size: CGSize(width: 231, height: 500))]
             )
             return try await ImagePipeline.shared.image(for: request)
         }

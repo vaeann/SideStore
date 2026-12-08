@@ -139,6 +139,7 @@ final class TabBarController: UITabBarController
         self.autoRefreshToast?.dismiss()
 
         let toastView = ToastView(text: pill.message, detailText: nil)
+        toastView.pillStyle = true
         toastView.presentationEdge = .top
         toastView.edgeOffset = UIOffset(horizontal: 15, vertical: 8)
         switch pill.kind

@@ -98,9 +98,9 @@ final class InjectBatchProfilesOperation: BaseStandaloneOperation<StandaloneOper
             // off itself, but a previous non-silent run may have died
             // with data off. includePersisted stays false off Silent,
             // so the non-Silent path is unchanged.
-            await CellularRefreshManager.shared.turnOnDataIfNeeded(includePersisted: CellularRefreshManager.shared.isSilent)
+            await CellularRefreshManager.shared.turnOnDataIfNeeded()
         } catch {
-            await CellularRefreshManager.shared.turnOnDataIfNeeded(includePersisted: CellularRefreshManager.shared.isSilent)
+            await CellularRefreshManager.shared.turnOnDataIfNeeded()
             throw error
         }
         debugLog("[InjectBatchProfilesOperation] Batch profile injection completed for all \(self.batches.count) app(s)")

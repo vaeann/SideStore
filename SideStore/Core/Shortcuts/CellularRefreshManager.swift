@@ -180,14 +180,13 @@ public final class CellularRefreshManager: @unchecked Sendable {
 
     /// 静默续签（LC 自动续签）专用判断：此刻跑一次刷新管线，会不会
     /// 走开关蜂窝数据那条路（跳快捷指令或等工作流确认）。判定顺序
-    /// 与 turnOffDataIfNeeded 一字对齐：功能未启用、静默开着、有
+    /// 与 turnOffDataIfNeeded 一字对齐：功能未启用、有
     /// Wi-Fi、钉死回环地址可达——都不开关；有进行中的工作流会话
     /// 或纯蜂窝无覆盖——会开关。自动续签据此整轮跳过，绝不跳
     /// 快捷指令。注意 Wi-Fi 是同步快照，冷进程里可能把 Wi-Fi
     /// 误判成蜂窝而多跳过一轮，下次打开 LC 再试即可。
     public var wouldToggleCellularData: Bool {
         guard isSupported && isEnabled else { return false }
-        if isSilent { return false }
         if minimuxer.network.isWifiSatisfied { return false }
         if #available(iOS 17.0, tvOS 17.0, *), CellularWorkflowCoordinator.shared.hasActiveSession {
             return true
@@ -217,14 +216,6 @@ public final class CellularRefreshManager: @unchecked Sendable {
 
     public func setEnabled(_ enabled: Bool) {
         UserDefaults.standard.isCellularRefreshEnabled = enabled
-    }
-
-    public var isSilent: Bool {
-        return UserDefaults.standard.isCellularRefreshSilent
-    }
-
-    public func setSilent(_ silent: Bool) {
-        UserDefaults.standard.isCellularRefreshSilent = silent
     }
 
     public static func sanitizeShortcutName(_ name: String, fallback: String = "") -> String {
@@ -363,13 +354,6 @@ public final class CellularRefreshManager: @unchecked Sendable {
         guard isSupported && isEnabled else { return false }
         guard !didTurnOffData else { return false }
 
-        // Silent mode: never open the Shortcuts app to toggle data.
-        // The refresh runs directly over the loopback/VPN with data left on.
-        guard !isSilent else {
-            debugLog("[CellularRefreshManager] Silent cellular mode, skipping turnOff shortcut.")
-            return false
-        }
-
         // If Wi-Fi is active, skip running cellular toggle shortcuts
         guard !minimuxer.network.isWifiSatisfied else {
             debugLog("[CellularRefreshManager] Wi-Fi is active, skipping turnOff shortcut.")
@@ -443,14 +427,6 @@ public final class CellularRefreshManager: @unchecked Sendable {
         // which passes includePersisted: true.
         let needsRestore = didTurnOffData || (includePersisted && persistedDataTurnedOff)
         guard needsRestore else { return false }
-
-        // Silent mode never turns data off, so there is normally nothing to
-        // restore — except when a previous non-silent run died with data off
-        // (persisted flag set). In that case restore anyway.
-        if isSilent && !persistedDataTurnedOff {
-            debugLog("[CellularRefreshManager] Silent cellular mode, skipping turnOn shortcut.")
-            return false
-        }
 
         // 工作流模式（阶段 2）：同 turnOffDataIfNeeded，登记期望（开）
         // 并挂起等工头确认。但正在取消收尾时不挂起——直接落到下面

@@ -81,28 +81,17 @@ final internal class NetworkObserverService: NetworkObserverAPI, @unchecked Send
     }
     
     private func handleNetworkChange() async {
-        // The network path actually changed: the cached peer may be
-        // stale (new tunnel, moved peer), so force a full
-        // re-derivation instead of the cache-first fast path.
-        await refreshEndpoint(forceRediscovery: true)
+        await refreshEndpoint()
         
         // Always re-evaluate and publish network change events as is
         debugLog("[minimuxer] [net] dispatching status update to subscribers")
         await onNetworkChanged?()
     }
     
-    // Protocol requirement (`NetworkObserverAPI`): plain polling
-    // refresh, cache-first. The parameterized overload below is the
-    // real implementation; forceRediscovery is only used by internal
-    // callers that know the network path changed.
     func refreshEndpoint() async {
-        await refreshEndpoint(forceRediscovery: false)
-    }
-
-    func refreshEndpoint(forceRediscovery: Bool) async {
         let manager = self.connectionManager
         verboseLog("[minimuxer] [net] refreshing interfaces list and peers")
-        let ifacesChanged = await manager.refresh(forceRediscovery: forceRediscovery)
+        let ifacesChanged = await manager.refresh()
         
         guard ifacesChanged else {
             return
@@ -115,16 +104,6 @@ final internal class NetworkObserverService: NetworkObserverAPI, @unchecked Send
                 return
                 
             case .localVPN:
-                // Holding the last-known-good peer after a transient
-                // probe failure: leave the endpoint untouched. isReady
-                // re-probes it (raw + NWConnection) on every status
-                // update, so the pill still reports the honest verdict
-                // — holding only stops a single bad sample from wiping
-                // a working endpoint.
-                if await manager.isHoldingLastKnownPeer {
-                    verboseLog("[minimuxer] [net] holding last-known-good peer after transient probe failure, endpoint untouched")
-                    return
-                }
                 verboseLog("[minimuxer] [net] retrive the first uTun vpn interface info")
                 if let info = await manager.vpnIface {
                     verboseLog("""
@@ -209,6 +188,11 @@ final internal class NetworkObserverService: NetworkObserverAPI, @unchecked Send
         return path.status == .satisfied && path.usesInterfaceType(.wifi)
     }
     
+    var isCellularSatisfied: Bool {
+        let path = monitor.currentPath
+        return path.status == .satisfied && path.usesInterfaceType(.cellular)
+    }
+
     var isWiredSatisfied: Bool {
         let path = monitor.currentPath
         return path.status == .satisfied && path.usesInterfaceType(.wiredEthernet)
@@ -233,9 +217,24 @@ final internal class NetworkObserverService: NetworkObserverAPI, @unchecked Send
         }
     }
 
-    // True when at least one `utun*` interface is active (userspace VPN — ex: wireguard).
+    // True when a real userspace VPN tunnel is up (ex:
+    // wireguard, Surge, LocalDevVPN). iOS keeps several
+    // system `utun*` interfaces around permanently
+    // (Private Relay, Wi-Fi calling, continuity) with
+    // only a link-local fe80:: IPv6 address and no IPv4
+    // (Ann 2026-12-09, interface list verified with all
+    // VPNs off vs Surge 198.18.0.1 / LocalDevVPN
+    // 10.7.1.1), so a bare name match reports a tunnel
+    // that is not there. A real tunnel carries an IPv4
+    // address or a non-link-local IPv6 address.
     var isUTunAvailable: Bool {
-        return NetworkIfaceScanner.scan(quiet: true).contains { $0.name.lowercased().hasPrefix("utun") }
+        return NetworkIfaceScanner.scan(quiet: true).contains { info in
+            guard info.name.lowercased().hasPrefix("utun") else { return false }
+            if !info.interfaceAddresses.v4.isEmpty { return true }
+            return info.interfaceAddresses.v6.contains {
+                !$0.lowercased().hasPrefix("fe80:")
+            }
+        }
     }
 
     // True when at least one `ipsec*` interface is active (IKEv2/IPSec kernel VPN).

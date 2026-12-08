@@ -34,16 +34,36 @@ struct HealthCheckView: View {
                             .foregroundColor(.secondary)
                             .multilineTextAlignment(.center)
                         case .failure(let err):
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.system(size: 44))
-                                .foregroundColor(.orange)
-                            Text("Action Required")
-                                .font(.title2)
-                                .fontWeight(.bold)
-                            Text(self.chineseErrorText(err))
-                                .font(.subheadline)
-                                .foregroundColor(.secondary)
-                                .multilineTextAlignment(.center)
+                            // Ann (2026-12-09): on cellular the
+                            // engine's Wi-Fi gate reports
+                            // noConnection, but that is her
+                            // normal working mode (data-toggle
+                            // workflow), not an action item.
+                            if case .noConnection = err,
+                               !viewModel.isWifiSatisfied,
+                               viewModel.isCellularSatisfied {
+                                Image(systemName: "antenna.radiowaves.left.and.right")
+                                    .font(.system(size: 44))
+                                    .foregroundColor(.blue)
+                                Text("Cellular Mode")
+                                    .font(.title2)
+                                    .fontWeight(.bold)
+                                Text("The loopback channel cannot be established directly over cellular; installs and refreshes need the cellular data toggle to assist.")
+                                    .font(.subheadline)
+                                    .foregroundColor(.secondary)
+                                    .multilineTextAlignment(.center)
+                            } else {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 44))
+                                    .foregroundColor(.orange)
+                                Text("Action Required")
+                                    .font(.title2)
+                                    .fontWeight(.bold)
+                                Text(self.chineseErrorText(err))
+                                    .font(.subheadline)
+                                    .foregroundColor(.secondary)
+                                    .multilineTextAlignment(.center)
+                            }
                         }
                     } else {
                         ProgressView("Performing Diagnostic Check...")
@@ -57,7 +77,7 @@ struct HealthCheckView: View {
             Section(header: Text("Core Requirements")) {
                 DependencyRow(
                     title: "Network Connectivity",
-                    subtitle: viewModel.networkSatisfied == nil ? "Unknown" : (viewModel.isWifiSatisfied ? "Wi-Fi Active" : "No Connection"),
+                    subtitle: viewModel.networkSatisfied == nil ? "Unknown" : (viewModel.isWifiSatisfied ? "Wi-Fi Active" : (viewModel.isCellularSatisfied ? "Cellular Active" : "No Connection")),
                     isSatisfied: viewModel.networkSatisfied
                 )
                 

@@ -37,7 +37,7 @@ struct StandaloneExecutionStep: Hashable {
 //        Nesting or executing pipeline steps recursively inside a step is strictly disallowed by design to keep pipeline explicit
 struct PipelineStepDefinition {
     static let install: [PipelineExecutionStep] = [
-        PipelineExecutionStep(.downloadApp,                      20),
+        PipelineExecutionStep(.downloadApp,                      16),
         PipelineExecutionStep(.verifyApp,                         1),
         PipelineExecutionStep(.cacheApp,                          1),
         PipelineExecutionStep(.stageApp,                          1),
@@ -49,10 +49,10 @@ struct PipelineStepDefinition {
         PipelineExecutionStep(.fetchProvisioningProfiles,        10),
         PipelineExecutionStep(.prepareAppExtensionBundleIDs,      1),
         PipelineExecutionStep(.embedSigningCert,                  1),
-        PipelineExecutionStep(.resignApp,                        15),
+        PipelineExecutionStep(.resignApp,                        13),
         PipelineExecutionStep(.createIPA,                         2),
         PipelineExecutionStep(.exportResignedIPA,                 1),
-        PipelineExecutionStep(.sendApp,                          18),
+        PipelineExecutionStep(.sendApp,                          16),
         PipelineExecutionStep(.installApp,                       15),
         PipelineExecutionStep(.cacheSigningCert,                  1),
         PipelineExecutionStep(.cacheResignedMetadata,             1),
@@ -73,7 +73,7 @@ struct PipelineStepDefinition {
         PipelineExecutionStep(.createIPA,                         2),
         PipelineExecutionStep(.exportResignedIPA,                 2),
         PipelineExecutionStep(.sendApp,                          18),
-        PipelineExecutionStep(.installApp,                       21),
+        PipelineExecutionStep(.installApp,                       18),
         PipelineExecutionStep(.cacheSigningCert,                  1),
         PipelineExecutionStep(.cacheResignedMetadata,             1),
         PipelineExecutionStep(.cleanStagedApp,                    1)
@@ -120,11 +120,11 @@ struct PipelineStepDefinition {
         PipelineExecutionStep(.fetchProvisioningProfiles,         5),
         PipelineExecutionStep(.prepareAppExtensionBundleIDs,      1),
         PipelineExecutionStep(.embedSigningCert,                  1),
-        PipelineExecutionStep(.resignApp,                        15),
+        PipelineExecutionStep(.resignApp,                        13),
         PipelineExecutionStep(.createIPA,                         2),
         PipelineExecutionStep(.exportResignedIPA,                 1),
         PipelineExecutionStep(.sendApp,                          10),
-        PipelineExecutionStep(.installApp,                       15),
+        PipelineExecutionStep(.installApp,                       13),
         PipelineExecutionStep(.cacheSigningCert,                  1),
         PipelineExecutionStep(.cacheResignedMetadata,             1),
         // cleanup old backup
@@ -154,7 +154,7 @@ struct PipelineStepDefinition {
         // backup data
         PipelineExecutionStep(.backupAppData,                    25),
         // uninstall app from device & mark inactive
-        PipelineExecutionStep(.uninstallApp,                     28),
+        PipelineExecutionStep(.uninstallApp,                     26),
         PipelineExecutionStep(.markAppInactive,                   2)
     ]
 
@@ -170,10 +170,10 @@ struct PipelineStepDefinition {
         PipelineExecutionStep(.createIPA,                         2),
         PipelineExecutionStep(.exportResignedIPA,                 2),
         PipelineExecutionStep(.sendApp,                           8),
-        PipelineExecutionStep(.installApp,                       10),
+        PipelineExecutionStep(.installApp,                       8),
         PipelineExecutionStep(.cacheSigningCert,                  1),
         // backup data
-        PipelineExecutionStep(.backupAppData,                    25),
+        PipelineExecutionStep(.backupAppData,                    23),
         // install original app
         PipelineExecutionStep(.stageApp,                          2),
         PipelineExecutionStep(.updateAppCertificate,              3),
@@ -227,11 +227,11 @@ struct PipelineStepDefinition {
         PipelineExecutionStep(.fetchProvisioningProfiles,         5),
         PipelineExecutionStep(.prepareAppExtensionBundleIDs,      1),
         PipelineExecutionStep(.embedSigningCert,                  1),
-        PipelineExecutionStep(.resignApp,                        15),
+        PipelineExecutionStep(.resignApp,                        13),
         PipelineExecutionStep(.createIPA,                         2),
         PipelineExecutionStep(.exportResignedIPA,                 1),
         PipelineExecutionStep(.sendApp,                          10),
-        PipelineExecutionStep(.installApp,                       15),
+        PipelineExecutionStep(.installApp,                       13),
         PipelineExecutionStep(.cacheSigningCert,                  1),
         PipelineExecutionStep(.cacheResignedMetadata,             1),
         // cleanup old backup

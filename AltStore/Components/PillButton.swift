@@ -43,7 +43,7 @@ class PillButton: UIButton
     
     var progress: Progress? {
         didSet {
-            self.progressView.progress = Float(self.progress?.fractionCompleted ?? 0)
+            self.progressView.progress = Float(min(max(self.progress?.fractionCompleted ?? 0, 0), 1))
             self.progressView.observedProgress = self.progress
             
             let isUserInteractionEnabled = self.isUserInteractionEnabled

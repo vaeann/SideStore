@@ -398,6 +398,8 @@ extension AppBannerView
 
     func showRowProgress(fraction: Double, stageText: String, tintColor: UIColor)
     {
+        // Clamp so a weight-sum slip can never display over 100%.
+        let fraction = min(max(fraction, 0), 1)
         self.isShowingRowProgress = true
         self.progressFraction = fraction
 
@@ -511,7 +513,7 @@ extension AppBannerView
             self.installIconPlaceholderView = placeholder
         }
         placeholder.tintColor = tintColor
-        placeholder.progress = progress
+        placeholder.progress = min(max(progress, 0), 1)
         placeholder.isHidden = false
     }
 

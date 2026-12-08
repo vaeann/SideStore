@@ -2288,3 +2288,9 @@
 "The Near Field Communication data formats an app can read." = "应用可以读取的近场通信数据格式。";
 "The associated domains for specific services, such as shared web credentials, universal links, and App Clips." = "特定服务的关联域名，例如共享网页凭据、通用链接和轻 App。";
 "The container identifier to use for iCloud key-value storage." = "用于 iCloud 键值存储的容器标识符。";
+
+"Cellular Active" = "蜂窝已连接";
+
+"Cellular Mode" = "蜂窝模式";
+
+"The loopback channel cannot be established directly over cellular; installs and refreshes need the cellular data toggle to assist." = "蜂窝网络下无法直接建立回环通道，安装与续签需借助蜂窝数据开关辅助完成。";

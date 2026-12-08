@@ -27,6 +27,7 @@ import Combine
 @MainActor
 final class HealthCheckViewModel: ObservableObject {
     @Published var isWifiSatisfied = false
+    @Published var isCellularSatisfied = false
     @Published var isWiredSatisfied = false
     @Published var isUsbSatisfied = false
     @Published var isBridgeSatisfied = false
@@ -64,6 +65,7 @@ final class HealthCheckViewModel: ObservableObject {
     struct HealthCheckMetrics {
         let connectionMode: DeviceConnectionMode
         let wifi: Bool
+        let cellular: Bool
         let wired: Bool
         let usb: Bool
         let bridge: Bool
@@ -103,6 +105,7 @@ final class HealthCheckViewModel: ObservableObject {
             await bindConnectionConfig()
         }
         let wifi = minimuxer.network.isWifiSatisfied
+        let cellular = minimuxer.network.isCellularSatisfied
         let wired = minimuxer.network.isWiredSatisfied
         let usb = minimuxer.network.isUsbSatisfied
         let bridge = minimuxer.network.isBridgeSatisfied
@@ -130,8 +133,7 @@ final class HealthCheckViewModel: ObservableObject {
         }
         
         let targetIp = mode == .localVPN ? (overrideTunnelPeerEffective ? overrideTunnelPeerIp : (ConnectionConfig.shared.tunnelPeerIp ?? "")) : remoteServerIp
-        let pingReachable = targetIp.isEmpty ? false : await minimuxer.core.testDeviceConnection(ifaddr: targetIp)
-        let pingSuccess = pingReachable
+        let pingSuccess = !targetIp.isEmpty && minimuxer.core.testDeviceConnection(ifaddr: targetIp)
         
         let ddi = (try? await minimuxer.core.isDDIMounted()) ?? false
         let pairingVerified = (try? await fetchUDID(forceLive: true)) != nil
@@ -142,7 +144,7 @@ final class HealthCheckViewModel: ObservableObject {
         
         return HealthCheckMetrics(
             connectionMode: mode,
-            wifi: wifi, wired: wired, usb: usb, bridge: bridge, utun: utun, ipsec: ipsec,
+            wifi: wifi, cellular: cellular, wired: wired, usb: usb, bridge: bridge, utun: utun, ipsec: ipsec,
             tunnelIfaceIp: tunnelIfaceIp, tunnelIfaceSubnetMask: tunnelIfaceSubnetMask, tunnelPeerIp: tunnelPeerIp,
             overrideTunnelPeerIp: overrideTunnelPeerIp, overrideTunnelPeerEffective: overrideTunnelPeerEffective,
             remoteServerIp: remoteServerIp, remotePeerIp: remotePeerIp, remoteReachable: remoteReachable,
@@ -211,13 +213,18 @@ final class HealthCheckViewModel: ObservableObject {
     private func updateNetworkState() {
         let network = minimuxer.network
         self.isWifiSatisfied = network.isWifiSatisfied
+        self.isCellularSatisfied = network.isCellularSatisfied
         self.isWiredSatisfied = network.isWiredSatisfied
         self.isUsbSatisfied = network.isUsbSatisfied
         self.isBridgeSatisfied = network.isBridgeSatisfied
         self.isUTunAvailable = network.isUTunAvailable
         self.isIKEv2IPSecAvailable = network.isIKEv2IPSecAvailable
         self.availableInterfaces = network.activeInterfaces
-        self.networkSatisfied = network.isWifiSatisfied
+        // Ann (2026-12-09): cellular counts as connected
+        // on this page — her cellular refresh works via
+        // the data-toggle workflow, so a red row on 5G
+        // only misleads.
+        self.networkSatisfied = network.isWifiSatisfied || network.isCellularSatisfied
         // Ann (2026-12-06): the tunnel row is shown in every
         // mode now, so keep its state fresh in every mode.
         // (In local-VPN mode this assigns the same value the
@@ -242,7 +249,7 @@ final class HealthCheckViewModel: ObservableObject {
     nonisolated private func computeStatuses(
         _ m: HealthCheckMetrics
     ) -> CoreRequirementStatuses {
-        let netSat = m.wifi
+        let netSat = m.wifi || m.cellular
         let vpnSat = m.utun
         let isRp = m.protocolStr == "Remote Pairing"
         let ipsecSat = isRp ? nil : m.ipsec
@@ -297,6 +304,7 @@ final class HealthCheckViewModel: ObservableObject {
     func updateUI(metrics: HealthCheckMetrics, status: CoreRequirementStatuses) {
         self.connectionMode = metrics.connectionMode
         self.isWifiSatisfied = metrics.wifi
+        self.isCellularSatisfied = metrics.cellular
         self.isWiredSatisfied = metrics.wired
         self.isUsbSatisfied = metrics.usb
         self.isBridgeSatisfied = metrics.bridge

@@ -62,15 +62,7 @@ final internal class MinimuxerImpl: MinimuxerAPI {
 
         self.network.onNetworkChanged = { [weak self] in
             guard let self = self else { return }
-            // Loopback-only verdict, same as isMinimuxerReady():
-            // Wi-Fi is not part of readiness — with the Loon
-            // loopback the refresh works over cellular too, so a
-            // missing Wi-Fi interface must not publish "not ready"
-            // (which would turn the Apps-tab pill red) when the
-            // loopback (10.7.0.1) is fine. The default
-            // withNetworkCheck: true would fail here on cellular
-            // data and falsely report the loopback as broken.
-            let readyResult = await self.isReady(withNetworkCheck: false)
+            let readyResult = await self.isReady()
             debugLog("[minimuxer] [net] publishing status update to subscribers")
             self.statusSubject.send(readyResult)
         }
@@ -107,9 +99,7 @@ final internal class MinimuxerImpl: MinimuxerAPI {
     
     func bindConnectionConfig(_ binding: ConnectionConfigBinding) async {
         await self.connectionManager.bindConnectionConfig(binding)
-        // Fresh bind (start / re-bind after a stale verdict): the
-        // cached peer may be stale, so re-derive once here.
-        await self.network.refreshEndpoint(forceRediscovery: true)
+        await self.network.refreshEndpoint()
     }
     
     func isReady(withNetworkCheck: Bool, withDDIMountCheck: Bool) async -> Result<Bool, MinimuxerError> {
@@ -186,7 +176,7 @@ final internal class MinimuxerImpl: MinimuxerAPI {
             }
         }
         
-        let peerReachable = await testDeviceConnection(ifaddr: deviceIp)
+        let peerReachable = testDeviceConnection(ifaddr: deviceIp)
         if !peerReachable {
             switch connectionMode {
                 case .localVPN:
@@ -367,9 +357,7 @@ final internal class MinimuxerImpl: MinimuxerAPI {
             throw MinimuxerError.invalidPairing(protocol: activeProtocol, reason: "No existing pairing file found in gateway during restart")
         }
         try await restartWith(pairingFile: pairingFile, op: "restart")
-        // Services restarted: the cached peer may be stale, so
-        // re-derive once here instead of trusting the cache.
-        await self.network.refreshEndpoint(forceRediscovery: true)
+        await self.network.refreshEndpoint()
     }
 
     func reinitializePairingData(pairingFile: String) async throws(MinimuxerError) {
@@ -377,12 +365,8 @@ final internal class MinimuxerImpl: MinimuxerAPI {
         try await restartWith(pairingFile: pairingFile, op: "reinitializePairingData")
     }
   
-    func testDeviceConnection(ifaddr: String, timeout: Int) async -> Bool {
-        if NetworkUtils.testTCP(ip: ifaddr, port: self.gateway.servicePort, timeoutMs: timeout) {
-            return true
-        }
-        let nwResult = await NetworkUtils.probeTCPWithNWConnection(ip: ifaddr, port: self.gateway.servicePort)
-        return nwResult == .reachable || nwResult == .refused
+    func testDeviceConnection(ifaddr: String, timeout: Int) -> Bool {
+        return NetworkUtils.testTCP(ip: ifaddr, port: self.gateway.servicePort, timeoutMs: timeout)
     }
 
     private func ensureDDIMounted() async throws(MinimuxerError) {

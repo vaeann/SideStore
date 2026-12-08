@@ -53,7 +53,6 @@ public struct ConnectionConfigBinding: Sendable {
     public let getConnectionMode: @Sendable () -> DeviceConnectionMode
     public let getOverrideTunnelPeerIp: @Sendable () -> String
     public let getRemoteServerIp: @Sendable () -> String
-    public let getExcludedPeerIPs: @Sendable () -> [String]
     public let resolveServicePort: (@Sendable (ServicePort) async -> ServicePort)?
 
     public init(
@@ -66,7 +65,6 @@ public struct ConnectionConfigBinding: Sendable {
         setRemoteReachable: @escaping @Sendable (Bool) -> Void,
         getOverrideTunnelPeerIp: @escaping @Sendable () -> String,
         setOverrideTunnelPeerReachable: @escaping @Sendable (Bool) -> Void,
-        getExcludedPeerIPs: @escaping @Sendable () -> [String] = { [] },
         getConnectionMode: @escaping @Sendable () -> DeviceConnectionMode,
         resolveServicePort: (@Sendable (ServicePort) async -> ServicePort)? = { servicePort in
             ServicePort(protocolType: servicePort.protocolType, port: servicePort.protocolType.defaultPort)
@@ -83,7 +81,6 @@ public struct ConnectionConfigBinding: Sendable {
         self.setOverrideTunnelPeerReachable = setOverrideTunnelPeerReachable
         self.getConnectionMode = getConnectionMode
         self.resolveServicePort = resolveServicePort
-        self.getExcludedPeerIPs = getExcludedPeerIPs
     }
 }
 
@@ -110,7 +107,7 @@ public protocol MinimuxerAPI: AnyObject {
     func isDDIMounted() async throws -> Bool
 
     func fetchUDID() async throws -> String
-    func testDeviceConnection(ifaddr: String, timeout: Int) async -> Bool
+    func testDeviceConnection(ifaddr: String, timeout: Int) -> Bool
 
     func sendIpaAfc(bundleId: String, ipaBytes: Data) async throws
     func sendAppBundleAfc(bundleId: String, appURL: URL) async throws
@@ -138,8 +135,8 @@ public extension MinimuxerAPI {
         await isReady(withNetworkCheck: withNetworkCheck, withDDIMountCheck: withDDIMountCheck)
     }
 
-    func testDeviceConnection(ifaddr: String) async -> Bool {
-        await testDeviceConnection(ifaddr: ifaddr, timeout: self.deviceProbeTimeout)
+    func testDeviceConnection(ifaddr: String) -> Bool {
+        testDeviceConnection(ifaddr: ifaddr, timeout: self.deviceProbeTimeout)
     }
 
     func dumpProfiles(docsPath: String, mode: ProfileDumpMode = .zip) async throws -> String {
@@ -414,6 +411,7 @@ public struct LocalInterfaceInfo: Hashable, Identifiable, Sendable {
 
 public protocol NetworkObserverAPI: AnyObject {
     var isWifiSatisfied: Bool { get }
+    var isCellularSatisfied: Bool { get }
     var isWiredSatisfied: Bool { get }
     var isUsbSatisfied: Bool { get }
     var isBridgeSatisfied: Bool { get }

@@ -23,6 +23,7 @@ final class TabBarController: UITabBarController
     private var initialSegue: (identifier: String, sender: Any?)?
 
     private var _viewDidAppear = false
+    private var autoRefreshToast: ToastView?
     
     private var sourcesViewController: SourcesViewController!
     
@@ -47,6 +48,13 @@ final class TabBarController: UITabBarController
 
         NotificationCenter.default.addObserver(self, selector: #selector(TabBarController.selfUpdateOfferDidBecomePossible(_:)), name: AppManager.didFetchSourceNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(TabBarController.selfUpdateOfferDidBecomePossible(_:)), name: UIApplication.didBecomeActiveNotification, object: nil)
+
+        // Ann's fork (2026-12-08): SS-side copy of the silent
+        // auto-refresh pill (see AutoRefreshPill) — live when a
+        // result lands while SS is foreground, replayed on open
+        // when it landed within the last 5 minutes.
+        NotificationCenter.default.addObserver(self, selector: #selector(TabBarController.autoRefreshPillDidRecord(_:)), name: AutoRefreshPill.notificationName, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(TabBarController.autoRefreshPillDidRecord(_:)), name: UIApplication.didBecomeActiveNotification, object: nil)
 
         // Ann's fork: install progress lives on the Apps
         // page's rows; MyAppsViewController tracks AppManager
@@ -106,6 +114,48 @@ final class TabBarController: UITabBarController
         }
 
         self.attemptSelfUpdateAlert()
+        self.showAutoRefreshPillIfPending()
+    }
+
+    @objc private func autoRefreshPillDidRecord(_ notification: Notification)
+    {
+        DispatchQueue.main.async { [weak self] in
+            self?.showAutoRefreshPillIfPending()
+        }
+    }
+
+    private func showAutoRefreshPillIfPending()
+    {
+        // Only claim the pill when it will actually be seen:
+        // SS foreground, tab interface on screen, nothing modal
+        // covering it. Otherwise it stays pending for replay.
+        guard UIApplication.shared.applicationState == .active,
+              self.view.window != nil,
+              self.presentedViewController == nil,
+              let pill = AutoRefreshPill.pendingPill()
+        else { return }
+
+        AutoRefreshPill.markShown()
+        self.autoRefreshToast?.dismiss()
+
+        let toastView = ToastView(text: pill.message, detailText: nil)
+        toastView.presentationEdge = .top
+        toastView.edgeOffset = UIOffset(horizontal: 15, vertical: 8)
+        switch pill.kind
+        {
+        case "success": toastView.backgroundColor = .systemGreen
+        case "warning": toastView.backgroundColor = .systemOrange
+        default: toastView.backgroundColor = .systemRed
+        }
+        toastView.addTarget(self, action: #selector(TabBarController.dismissAutoRefreshToast), for: .touchUpInside)
+        self.autoRefreshToast = toastView
+        toastView.show(in: self.view, duration: pill.persistent ? 0 : 3)
+    }
+
+    @objc private func dismissAutoRefreshToast()
+    {
+        self.autoRefreshToast?.dismiss()
+        self.autoRefreshToast = nil
     }
     
     override func performSegue(withIdentifier identifier: String, sender: Any?)

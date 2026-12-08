@@ -48,10 +48,29 @@ final class RefreshAppOperation: BasePipelineOperation<InstallAppOperationContex
         
         do {
             await CellularRefreshManager.shared.turnOffDataIfNeeded()
+            // Fresh re-probe right before the install: the data toggle
+            // above is skipped when the direct loopback override is
+            // active (and its waitForMinimuxerReady with it), so without
+            // this the install can launch on a stale
+            // overrideTunnelPeerReachable. isLoopbackReady refreshes
+            // the endpoint and re-tests the device connection (loopback
+            // only, no network check), retrying a flaky probe for up
+            // to 2 s; if the peer is still unreachable, fail fast
+            // instead of attempting the install. Same check as
+            // InjectBatchProfilesOperation.
+            guard await CellularRefreshManager.shared.isLoopbackReady(timeout: 2.0) else {
+                throw OperationError.invalidVPN(reason: "回环 10.7.0.1 不通，请检查回环连接是否正常，再重试。")
+            }
             try await self.installProfilesWithSingleRetry(profiles)
-            await CellularRefreshManager.shared.turnOnDataIfNeeded()
+            // Restore data left off by a previous run when Silent is ON:
+            // this run never turns data off itself, but a previous
+            // non-silent run may have died with data off (persisted
+            // flag). includePersisted stays false off Silent, so the
+            // non-Silent path is unchanged; the restore runs after the
+            // install, so it cannot race the batch's own turn-off.
+            await CellularRefreshManager.shared.turnOnDataIfNeeded(includePersisted: CellularRefreshManager.shared.isSilent)
         } catch {
-            await CellularRefreshManager.shared.turnOnDataIfNeeded()
+            await CellularRefreshManager.shared.turnOnDataIfNeeded(includePersisted: CellularRefreshManager.shared.isSilent)
             throw error
         }
         

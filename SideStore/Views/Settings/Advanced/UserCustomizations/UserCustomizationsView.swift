@@ -48,6 +48,7 @@ struct UserCustomizationsView: View {
     @State private var isFileSizeVerificationEnabled: Bool = UserDefaults.standard.isFileSizeVerificationEnabled
     @State private var permissionCheckingDisabled: Bool = UserDefaults.standard.permissionCheckingDisabled
     @State private var isCellularRefreshEnabled: Bool = UserDefaults.standard.isCellularRefreshEnabled
+    @State private var isCellularRefreshSilent: Bool = UserDefaults.standard.isCellularRefreshSilent
     @State private var turnOnDataShortcutName: String = UserDefaults.standard.turnOnDataShortcutName
     @State private var turnOffDataShortcutName: String = UserDefaults.standard.turnOffDataShortcutName
     @State private var turnOnBaseDelayText: String = {
@@ -400,6 +401,21 @@ struct UserCustomizationsView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Cellular Refresh")
                     Text("Automatically toggle cellular data via Shortcuts during refresh")
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary)
+                }
+            }
+
+            Toggle(isOn: Binding(
+                get: { isCellularRefreshSilent },
+                set: { newValue in
+                    isCellularRefreshSilent = newValue
+                    CellularRefreshManager.shared.setSilent(newValue)
+                }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("蜂窝刷新静默")
+                    Text("蜂窝刷新期间尝试不开关蜂窝数据")
                         .font(.system(size: 12))
                         .foregroundColor(.secondary)
                 }

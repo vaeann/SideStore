@@ -20,7 +20,132 @@ public final class CellularRefreshManager: @unchecked Sendable {
         set { lock.withLock { cachedDidTurnOffData = newValue } }
     }
 
-    private init() {}
+    /// Persisted mirror of didTurnOffData (UserDefaults, survives restarts).
+    /// Set whenever data is turned off for a cellular refresh, cleared only
+    /// when it is restored. If a run dies with data off, the in-memory flag
+    /// is lost but this one remains, so the next launch / next Begin can
+    /// recover instead of leaving data off forever.
+    private var persistedDataTurnedOff: Bool {
+        get { UserDefaults.standard.cellularRefreshDataTurnedOff }
+        set { UserDefaults.standard.cellularRefreshDataTurnedOff = newValue }
+    }
+
+    /// Set when a turn-on failed because the app was backgrounded (open
+    /// returned false). The next activation retries the restore once, so
+    /// data is not left off forever after a refresh that completed while
+    /// the Shortcuts app was in the foreground.
+    private var cachedForegroundRestorePending = false
+    private var foregroundRestorePending: Bool {
+        get { lock.withLock { cachedForegroundRestorePending } }
+        set { lock.withLock { cachedForegroundRestorePending = newValue } }
+    }
+
+    /// One-shot foreground retry: a turn-on that fails while backgrounded
+    /// cannot be retried immediately (open keeps failing), so remember to
+    /// retry once when the app becomes active again. The observer is
+    /// installed once for the singleton's lifetime and no-ops unless a
+    /// restore is pending, so there is nothing to tear down.
+    private func scheduleForegroundRestore() {
+        foregroundRestorePending = true
+        debugLog("[CellularRefreshManager] Turn-on failed while backgrounded; will retry once when the app becomes active.")
+    }
+
+    private func handleDidBecomeActive() {
+        guard foregroundRestorePending else { return }
+        foregroundRestorePending = false
+        debugLog("[CellularRefreshManager] App became active; retrying the pending cellular-data restore.")
+        Task { _ = await self.turnOnDataIfNeeded(includePersisted: true) }
+    }
+
+    /// Best-effort recovery: if a previous run died with cellular data off,
+    /// turn it back on once. Safe to call at launch or before Begin; no-ops
+    /// when nothing was left off.
+    @discardableResult
+    public func restoreDataIfLeftOff() async -> Bool {
+        guard persistedDataTurnedOff else { return false }
+        debugLog("[CellularRefreshManager] Previous run left cellular data off; restoring once.")
+        return await turnOnDataIfNeeded(includePersisted: true)
+    }
+
+    /// Loopback-only readiness probe (no network check): is the minimuxer
+    /// endpoint reachable over the loopback right now? Used to fail fast
+    /// before installing profiles when the loopback has dropped.
+    ///
+    /// TCP-level probe, NOT the full `isReady`: `isReady` also runs a live
+    /// UDID handshake (lockdownd connect + start session + GetValue), and
+    /// on cellular that handshake flakes for seconds at a time even while
+    /// the bare TCP probe to the same peer succeeds (the health page
+    /// banner shows the same FetchUDID failure while Ping says reachable).
+    /// Gating the install on `isReady` therefore failed refreshes that
+    /// would have succeeded — the install itself only needs a TCP socket
+    /// (its own retry covers a flaky first connect). So the gate
+    /// accepts either a full `isReady` success or a TCP-reachable peer;
+    /// a genuinely unreachable peer still fails fast after `timeout`.
+    public func isLoopbackReady(timeout: TimeInterval = 2.0) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        debugLog("[CellularRefreshManager] Probing loopback reachability (TCP) before install (timeout: \(timeout)s)...")
+        while Date() < deadline {
+            await minimuxer.network.refreshEndpoint()
+            // The tunnel-peer binding lands on the MainActor (Task hop
+            // in bindConnectionConfig), so on a cold start the first
+            // iteration can read a still-nil tunnelPeerIp and skip the
+            // TCP fallback even though the peer was just discovered.
+            // Yield to the MainActor once so the binding is applied
+            // before the peer is read; without this the first round
+            // lags one iteration (200 ms) behind.
+            await MainActor.run { }
+            // Fast path: fully ready (TCP probe + UDID handshake).
+            if case .success(true) = await minimuxer.core.isReady(withNetworkCheck: false) {
+                debugLog("[CellularRefreshManager] Loopback ready (isReady).")
+                return true
+            }
+            // Fallback: the UDID handshake flaked, but the peer answers
+            // a TCP probe, so the install can proceed.
+            if let targetIp = effectiveLoopbackPeerIp(),
+               minimuxer.core.testDeviceConnection(ifaddr: targetIp) {
+                debugLog("[CellularRefreshManager] Loopback reachable via TCP probe to \(targetIp) (isReady UDID handshake failed); proceeding.")
+                return true
+            }
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+        debugLog("[CellularRefreshManager] Timed out waiting for loopback to become reachable.")
+        return false
+    }
+
+    /// The loopback peer the install will actually use: the user-pinned
+    /// override when one is set (override-exclusive, same as minimuxer's
+    /// cache-first fast path — an unreachable override is never silently
+    /// replaced by the discovered peer), otherwise the auto-discovered
+    /// tunnel peer. Nil when no peer is known yet; the TCP fallback is
+    /// then skipped and the gate behaves as before (isReady only).
+    private func effectiveLoopbackPeerIp() -> String? {
+        let override = ConnectionConfig.shared.overrideTunnelPeerIp.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !override.isEmpty {
+            return override
+        }
+        if let peer = ConnectionConfig.shared.tunnelPeerIp, !peer.isEmpty {
+            return peer
+        }
+        return nil
+    }
+
+    private init() {
+        // Retry a failed turn-on once when the app returns to the
+        // foreground. (open fails while backgrounded, so a post-install
+        // turn-on that runs while Shortcuts is in front would otherwise
+        // leave data off with no retry.) The handler no-ops unless a
+        // restore was scheduled, so the observer can stay installed.
+        // (The token is intentionally discarded: the singleton lives for
+        // the app's lifetime and the handler no-ops unless a restore is
+        // pending, so there is nothing to tear down.)
+        _ = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleDidBecomeActive()
+        }
+    }
 
     public var isSupported: Bool {
         #if os(tvOS)
@@ -37,6 +162,38 @@ public final class CellularRefreshManager: @unchecked Sendable {
     public var isCellularMode: Bool {
         guard isSupported && isEnabled else { return false }
         return !minimuxer.network.isWifiSatisfied
+    }
+
+    /// Direct in-app cellular refresh: true when the user pinned a
+    /// loopback peer in Connection Config (overrideTunnelPeerIp,
+    /// non-empty after trim) and that peer is currently reachable.
+    /// With a pinned reachable peer the loopback works with cellular
+    /// data left on, so the data toggle (the Shortcuts jump) can be
+    /// skipped and the refresh runs directly in-app. The signal is the
+    /// same published reachable state Connection Config renders, so
+    /// the UI and this decision can never disagree.
+    public var directRefreshOverrideActive: Bool {
+        let override = ConnectionConfig.shared.overrideTunnelPeerIp.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !override.isEmpty else { return false }
+        return ConnectionConfig.shared.overrideTunnelPeerReachable
+    }
+
+    /// 静默续签（LC 自动续签）专用判断：此刻跑一次刷新管线，会不会
+    /// 走开关蜂窝数据那条路（跳快捷指令或等工作流确认）。判定顺序
+    /// 与 turnOffDataIfNeeded 一字对齐：功能未启用、静默开着、有
+    /// Wi-Fi、钉死回环地址可达——都不开关；有进行中的工作流会话
+    /// 或纯蜂窝无覆盖——会开关。自动续签据此整轮跳过，绝不跳
+    /// 快捷指令。注意 Wi-Fi 是同步快照，冷进程里可能把 Wi-Fi
+    /// 误判成蜂窝而多跳过一轮，下次打开 LC 再试即可。
+    public var wouldToggleCellularData: Bool {
+        guard isSupported && isEnabled else { return false }
+        if isSilent { return false }
+        if minimuxer.network.isWifiSatisfied { return false }
+        if #available(iOS 17.0, tvOS 17.0, *), CellularWorkflowCoordinator.shared.hasActiveSession {
+            return true
+        }
+        if directRefreshOverrideActive { return false }
+        return true
     }
 
     /// 「检查续签网络」专用：在判定「没有 Wi-Fi」之前，先给网络监听器
@@ -60,6 +217,14 @@ public final class CellularRefreshManager: @unchecked Sendable {
 
     public func setEnabled(_ enabled: Bool) {
         UserDefaults.standard.isCellularRefreshEnabled = enabled
+    }
+
+    public var isSilent: Bool {
+        return UserDefaults.standard.isCellularRefreshSilent
+    }
+
+    public func setSilent(_ silent: Bool) {
+        UserDefaults.standard.isCellularRefreshSilent = silent
     }
 
     public static func sanitizeShortcutName(_ name: String, fallback: String = "") -> String {
@@ -198,6 +363,13 @@ public final class CellularRefreshManager: @unchecked Sendable {
         guard isSupported && isEnabled else { return false }
         guard !didTurnOffData else { return false }
 
+        // Silent mode: never open the Shortcuts app to toggle data.
+        // The refresh runs directly over the loopback/VPN with data left on.
+        guard !isSilent else {
+            debugLog("[CellularRefreshManager] Silent cellular mode, skipping turnOff shortcut.")
+            return false
+        }
+
         // If Wi-Fi is active, skip running cellular toggle shortcuts
         guard !minimuxer.network.isWifiSatisfied else {
             debugLog("[CellularRefreshManager] Wi-Fi is active, skipping turnOff shortcut.")
@@ -215,6 +387,7 @@ public final class CellularRefreshManager: @unchecked Sendable {
             {
             case .confirmed:
                 didTurnOffData = true
+                persistedDataTurnedOff = true
                 let effectiveBaseDelay = turnOffDataBaseDelayOverride ?? AppConstants.Shortcuts.defaultTurnOffDataBaseDelay
                 await sleep(baseDelay: effectiveBaseDelay, addOnDelay: addOnDelay)
                 _ = await waitForMinimuxerReady(timeout: 2.0)
@@ -235,9 +408,22 @@ public final class CellularRefreshManager: @unchecked Sendable {
             }
         }
 
+        // Direct in-app cellular refresh: when the user pinned a
+        // loopback peer (override set and currently reachable), the
+        // loopback works with data left on, so there is no need to
+        // jump to Shortcuts to turn data off — refresh directly
+        // in-app. Only the in-app path: an active four-step workflow
+        // session keeps its toggle steps unchanged (the shortcut owns
+        // the toggle there), so this never fires while a session runs.
+        if #available(iOS 17.0, tvOS 17.0, *), !CellularWorkflowCoordinator.shared.hasActiveSession, self.directRefreshOverrideActive {
+            debugLog("[CellularRefreshManager] Override peer set and reachable, skipping turnOff shortcut (direct in-app cellular refresh).")
+            return false
+        }
+
         let success = await turnOffData()
         if success {
             didTurnOffData = true
+            persistedDataTurnedOff = true
             let effectiveBaseDelay = turnOffDataBaseDelayOverride ?? AppConstants.Shortcuts.defaultTurnOffDataBaseDelay
             await sleep(baseDelay: effectiveBaseDelay, addOnDelay: addOnDelay)
             _ = await waitForMinimuxerReady(timeout: 2.0)
@@ -246,8 +432,25 @@ public final class CellularRefreshManager: @unchecked Sendable {
     }
 
     @discardableResult
-    public func turnOnDataIfNeeded(addOnDelay: TimeInterval = 0) async -> Bool {
-        guard didTurnOffData else { return false }
+    public func turnOnDataIfNeeded(addOnDelay: TimeInterval = 0, includePersisted: Bool = false) async -> Bool {
+        // Per-operation cleanup (default): only restore when THIS run
+        // turned data off. A previous run's leftover (persisted flag) must
+        // not make a new refresh turn data ON before its own batch install
+        // — that races with the batch's turn-off and can leave data on (or
+        // toggling) during the profile install, breaking the loopback
+        // (InvalidVPN early eof). Leftover recovery is
+        // restoreDataIfLeftOff()'s job (boot + the foreground retry),
+        // which passes includePersisted: true.
+        let needsRestore = didTurnOffData || (includePersisted && persistedDataTurnedOff)
+        guard needsRestore else { return false }
+
+        // Silent mode never turns data off, so there is normally nothing to
+        // restore — except when a previous non-silent run died with data off
+        // (persisted flag set). In that case restore anyway.
+        if isSilent && !persistedDataTurnedOff {
+            debugLog("[CellularRefreshManager] Silent cellular mode, skipping turnOn shortcut.")
+            return false
+        }
 
         // 工作流模式（阶段 2）：同 turnOffDataIfNeeded，登记期望（开）
         // 并挂起等工头确认。但正在取消收尾时不挂起——直接落到下面
@@ -259,6 +462,7 @@ public final class CellularRefreshManager: @unchecked Sendable {
             {
             case .confirmed:
                 didTurnOffData = false
+                persistedDataTurnedOff = false
                 let effectiveBaseDelay = turnOnDataBaseDelayOverride ?? AppConstants.Shortcuts.defaultTurnOnDataBaseDelay
                 await sleep(baseDelay: effectiveBaseDelay, addOnDelay: addOnDelay)
                 return true
@@ -274,6 +478,14 @@ public final class CellularRefreshManager: @unchecked Sendable {
         let success = await turnOnData()
         if success {
             didTurnOffData = false
+            persistedDataTurnedOff = false
+        } else {
+            // The open failed, almost always because the app is
+            // backgrounded (Shortcuts is in front after TurnOffData). Do
+            // not leave data off silently: retry once when the app becomes
+            // active again. The persisted flag stays set until the retry
+            // succeeds, so a later boot can also recover it.
+            scheduleForegroundRestore()
         }
         let effectiveBaseDelay = turnOnDataBaseDelayOverride ?? AppConstants.Shortcuts.defaultTurnOnDataBaseDelay
         await sleep(baseDelay: effectiveBaseDelay, addOnDelay: addOnDelay)

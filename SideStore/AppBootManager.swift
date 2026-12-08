@@ -142,7 +142,17 @@ public final class AppBootManager {
                 debugLog("[AppBootManager] Failed to start minimuxer: \(error)")
             }
         }()
-        
-        _ = await (jitCheck, minimuxerCheck)
+
+        // If a previous cellular refresh died with data off, restore it
+        // once at launch (no-op unless the persisted flag is set). If the
+        // app is not active yet and the shortcut open fails, the manager's
+        // foreground retry picks it up when the app becomes active.
+        async let cellularRestoreCheck: Void = {
+            debugLog("[AppBootManager] performBootSequence(): Cellular restore check starting")
+            defer { debugLog("[AppBootManager] performBootSequence(): Cellular restore check completed") }
+            _ = await CellularRefreshManager.shared.restoreDataIfLeftOff()
+        }()
+
+        _ = await (jitCheck, minimuxerCheck, cellularRestoreCheck)
     }
 }

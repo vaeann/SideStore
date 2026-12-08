@@ -23,6 +23,7 @@ struct AppInfoView: View {
     @State private var isShowingToast: Bool = false
     @State private var toastMessage: String = ""
     @State private var showResignedProfile: Bool = true
+    @State private var reloadTick: Int = 0
     @State private var showResignedInfoPlist: Bool = true
     #if !os(tvOS)
     @State private var shareSheetItem: ShareableURLItem? = nil
@@ -41,10 +42,15 @@ struct AppInfoView: View {
     }
     
     private var resignedProfileURL: URL? {
+        // Prefer the profile cached by the latest refresh; the embedded
+        // bundle profile only changes on reinstall, so it goes stale.
+        if let cached = installedApp.customProvisioningProfileURL {
+            return cached
+        }
         if isSideStoreSelf {
             return Bundle.Info.activeBundleURL.appendingPathComponent("embedded.mobileprovision")
         }
-        return installedApp.customProvisioningProfileURL
+        return nil
     }
     
     private var bundleProfileURL: URL? {
@@ -119,8 +125,8 @@ struct AppInfoView: View {
                         InfoRow(label: "Team Name", value: team.name)
                         InfoRow(label: "Team ID", value: team.identifier)
                     }
-                    InfoRow(label: "Expiration Date", value: formatDate(provisioningProfile?.expirationDate ?? installedApp.expirationDate))
-                    InfoRow(label: "Refreshed Date", value: formatDate(provisioningProfile?.creationDate ?? installedApp.refreshedDate))
+                    InfoRow(label: "Expiration Date", value: formatDate(installedApp.expirationDate))
+                    InfoRow(label: "Refreshed Date", value: formatDate(installedApp.refreshedDate))
                     InfoRow(label: "Installed Date", value: formatDate(installedApp.installedDate))
                     if let serialNumber = installedApp.certificateSerialNumber {
                         InfoRow(label: "Certificate Serial", value: serialNumber)
@@ -293,6 +299,15 @@ struct AppInfoView: View {
             #else
             .listStyle(GroupedListStyle())
             #endif
+            .onAppear {
+                // Reload the record so every field reflects the latest
+                // refresh, not the state when the row was tapped.
+                if let context = installedApp.managedObjectContext {
+                    context.refresh(installedApp, mergeChanges: true)
+                }
+                reloadTick += 1
+            }
+            .background(Color.clear.frame(width: 0, height: 0).opacity(Double(reloadTick) * 0))
             .navigationTitle("App Details")
             .navigationBarItems(trailing: SwiftUI.Button("Close") {
                 presentationMode.wrappedValue.dismiss()

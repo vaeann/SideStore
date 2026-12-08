@@ -76,6 +76,7 @@ final class InjectBatchProfilesOperation: BaseStandaloneOperation<StandaloneOper
                     try await dbContext.perform {
                         if let profile = newestProfile {
                             installedApp.update(provisioningProfile: profile)
+                            installedApp.cacheProvisioningProfiles(batch.profiles.compactMap { try? ALTProvisioningProfile(data: $0) })
                             for installedExtension in installedApp.appExtensions {
                                 installedExtension.update(provisioningProfile: profile)
                             }

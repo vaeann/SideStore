@@ -47,6 +47,7 @@ class AppScreenshotCollectionViewCell: UICollectionViewCell
     {
         self.imageView = ImageView(frame: .zero)
         self.imageView.clipsToBounds = true
+        self.imageView.contentMode = .scaleAspectFill
         self.imageView.layer.cornerCurve = .continuous
         self.imageView.layer.borderColor = UIColor.tertiaryLabel.cgColor
         

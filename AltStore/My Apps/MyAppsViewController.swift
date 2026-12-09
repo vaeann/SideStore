@@ -327,69 +327,6 @@ class MyAppsViewController: UICollectionViewController
                 attributes: [.foregroundColor: UIColor.secondaryLabel, .font: UIFont.systemFont(ofSize: 13)]
             ))
             self.serverStatusText = attributed
-        }
-        self.refreshServerStatus()
-
-        // If an update for the host app itself is already known
-        // (checked earlier, or a previous attempt was skipped
-        // because something was busy), offer it now.
-        self.presentSelfUpdateAlertIfNeeded()
-    }
-
-    private static let lastUpdateCheckKey = "vaeann.lastUpdateCheckDate"
-
-    /// Ann's fork: opening this page checks for updates on its
-    /// own, at most once per hour. Every check (automatic or
-    /// pull-to-refresh) stamps the time in performCheckForUpdates,
-    /// so a manual check also resets the hour. Pull-to-refresh
-    /// itself is never throttled.
-    private func autoCheckForUpdatesIfNeeded()
-    {
-        if let last = UserDefaults.standard.object(forKey: Self.lastUpdateCheckKey) as? Date,
-           Date().timeIntervalSince(last) < 3600
-        {
-            return
-        }
-        self.performCheckForUpdates()
-    }
-    
-    /// Probe the current anisette server for the
-    /// section header, throttled to once a minute
-    /// (Ann 2026-12-09). With auto rotation on, walk
-    /// the list from the current server until one
-    /// answers and show that one; the spinner covers
-    /// the walking. On-device mode shows as itself.
-    private func refreshServerStatus(manual: Bool = false)
-    {
-        let key = "AnisetteConnectivity.lastAppsPageCheck"
-        let last = UserDefaults.standard.double(forKey: key)
-        guard manual || Date().timeIntervalSince1970 - last >= 60 else { return }
-        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: key)
-        self.serverStatusGeneration += 1
-        let generation = self.serverStatusGeneration
-
-        func render(dotColor: UIColor, text: String)
-        {
-            // Small dot grouped with the latency after
-            // the name (Ann 2026-12-09): the caller
-            // passes "name\u{1}latency" or plain text.
-            let parts = text.split(separator: "\u{1}", maxSplits: 1).map(String.init)
-            let attributed = NSMutableAttributedString(
-                string: parts[0],
-                attributes: [.foregroundColor: UIColor.secondaryLabel, .font: UIFont.systemFont(ofSize: 13)]
-            )
-            attributed.append(NSAttributedString(
-                string: " ●",
-                attributes: [.foregroundColor: dotColor, .font: UIFont.systemFont(ofSize: 8)]
-            ))
-            if parts.count > 1
-            {
-                attributed.append(NSAttributedString(
-                    string: " \(parts[1])",
-                    attributes: [.foregroundColor: UIColor.secondaryLabel, .font: UIFont.systemFont(ofSize: 13)]
-                ))
-            }
-            self.serverStatusText = attributed
             UserDefaults.standard.set([text, dotColor == .systemGreen ? "green" : dotColor == .systemYellow ? "yellow" : "red"],
                                       forKey: "AnisetteConnectivity.cachedAppsStatus")
             if let header = self.collectionView.supplementaryView(forElementKind: UICollectionView.elementKindSectionHeader, at: IndexPath(item: 0, section: Section.activeApps.rawValue)) as? InstalledAppsCollectionHeaderView

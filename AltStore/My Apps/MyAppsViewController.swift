@@ -264,6 +264,16 @@ class MyAppsViewController: UICollectionViewController
         }
 
         self.autoCheckForUpdatesIfNeeded()
+        if self.serverStatusText == nil,
+           let cached = UserDefaults.standard.stringArray(forKey: "AnisetteConnectivity.cachedAppsStatus"), cached.count == 2
+        {
+            // Show last known state through the throttle.
+            let color: UIColor = cached[1] == "green" ? .systemGreen : cached[1] == "yellow" ? .systemYellow : .systemRed
+            let parts = cached[0].split(separator: "\u{1}", maxSplits: 1).map(String.init)
+            let attributed = NSMutableAttributedString(string: "● ", attributes: [.foregroundColor: color, .font: UIFont.systemFont(ofSize: 8)])
+            attributed.append(NSAttributedString(string: parts.joined(separator: " · "), attributes: [.foregroundColor: UIColor.secondaryLabel, .font: UIFont.systemFont(ofSize: 13)]))
+            self.serverStatusText = attributed
+        }
         self.refreshServerStatus()
 
         // If an update for the host app itself is already known
@@ -306,15 +316,82 @@ class MyAppsViewController: UICollectionViewController
 
         func render(dotColor: UIColor, text: String)
         {
+            // Small dot before the name (Ann 2026-12-09).
+            let parts = text.split(separator: "\u{1}", maxSplits: 1).map(String.init)
             let attributed = NSMutableAttributedString(
                 string: "● ",
-                attributes: [.foregroundColor: dotColor, .font: UIFont.systemFont(ofSize: 13)]
+                attributes: [.foregroundColor: dotColor, .font: UIFont.systemFont(ofSize: 8)]
             )
             attributed.append(NSAttributedString(
-                string: text,
+                string: parts.joined(separator: " · "),
                 attributes: [.foregroundColor: UIColor.secondaryLabel, .font: UIFont.systemFont(ofSize: 13)]
             ))
             self.serverStatusText = attributed
+        }
+        self.refreshServerStatus()
+
+        // If an update for the host app itself is already known
+        // (checked earlier, or a previous attempt was skipped
+        // because something was busy), offer it now.
+        self.presentSelfUpdateAlertIfNeeded()
+    }
+
+    private static let lastUpdateCheckKey = "vaeann.lastUpdateCheckDate"
+
+    /// Ann's fork: opening this page checks for updates on its
+    /// own, at most once per hour. Every check (automatic or
+    /// pull-to-refresh) stamps the time in performCheckForUpdates,
+    /// so a manual check also resets the hour. Pull-to-refresh
+    /// itself is never throttled.
+    private func autoCheckForUpdatesIfNeeded()
+    {
+        if let last = UserDefaults.standard.object(forKey: Self.lastUpdateCheckKey) as? Date,
+           Date().timeIntervalSince(last) < 3600
+        {
+            return
+        }
+        self.performCheckForUpdates()
+    }
+    
+    /// Probe the current anisette server for the
+    /// section header, throttled to once a minute
+    /// (Ann 2026-12-09). With auto rotation on, walk
+    /// the list from the current server until one
+    /// answers and show that one; the spinner covers
+    /// the walking. On-device mode shows as itself.
+    private func refreshServerStatus(manual: Bool = false)
+    {
+        let key = "AnisetteConnectivity.lastAppsPageCheck"
+        let last = UserDefaults.standard.double(forKey: key)
+        guard manual || Date().timeIntervalSince1970 - last >= 60 else { return }
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: key)
+        self.serverStatusGeneration += 1
+        let generation = self.serverStatusGeneration
+
+        func render(dotColor: UIColor, text: String)
+        {
+            // Small dot grouped with the latency after
+            // the name (Ann 2026-12-09): the caller
+            // passes "name\u{1}latency" or plain text.
+            let parts = text.split(separator: "\u{1}", maxSplits: 1).map(String.init)
+            let attributed = NSMutableAttributedString(
+                string: parts[0],
+                attributes: [.foregroundColor: UIColor.secondaryLabel, .font: UIFont.systemFont(ofSize: 13)]
+            )
+            attributed.append(NSAttributedString(
+                string: " ●",
+                attributes: [.foregroundColor: dotColor, .font: UIFont.systemFont(ofSize: 8)]
+            ))
+            if parts.count > 1
+            {
+                attributed.append(NSAttributedString(
+                    string: " \(parts[1])",
+                    attributes: [.foregroundColor: UIColor.secondaryLabel, .font: UIFont.systemFont(ofSize: 13)]
+                ))
+            }
+            self.serverStatusText = attributed
+            UserDefaults.standard.set([text, dotColor == .systemGreen ? "green" : dotColor == .systemYellow ? "yellow" : "red"],
+                                      forKey: "AnisetteConnectivity.cachedAppsStatus")
             if let header = self.collectionView.supplementaryView(forElementKind: UICollectionView.elementKindSectionHeader, at: IndexPath(item: 0, section: Section.activeApps.rawValue)) as? InstalledAppsCollectionHeaderView
             {
                 header.serverStatusSpinner.stopAnimating()
@@ -349,7 +426,7 @@ class MyAppsViewController: UICollectionViewController
                 {
                     guard let self, self.serverStatusGeneration == generation else { return }
                     render(dotColor: ms > 2000 ? .systemYellow : .systemGreen,
-                           text: "\(server.name) · \(AnisetteConnectivity.formatLatency(ms: ms))")
+                           text: "\(server.name)\u{1}\(AnisetteConnectivity.formatLatency(ms: ms))")
                     return
                 }
             }
@@ -2727,12 +2804,7 @@ extension MyAppsViewController
         }
         
         let infoAction = UIAction(title: NSLocalizedString("Info", comment: ""), image: UIImage(systemName: "info.circle")) { [weak self] (action) in
-            // Wait for the menu to land the card back
-            // before presenting (Ann 2026-12-09): the
-            // sheet rising mid-dismissal left a gap
-            // where the card had faded out.
-            guard let self else { return }
-            self.deferUntilContextMenuDismissed { self.showAppInfo(installedApp) }
+            self?.showAppInfo(installedApp)
         }
         
         var changeIconActions = [chooseIconAction]
@@ -2970,6 +3042,25 @@ extension MyAppsViewController
         
         let preview = UITargetedPreview(view: cell.bannerView, parameters: parameters)
         return preview
+    }
+
+    /// Dismissal preview: the same real card as the
+    /// highlighting preview (Ann 2026-12-09). Without
+    /// it the system morphs the lifted preview back
+    /// on its own and the card flies out and back;
+    /// a snapshot photo here shrank to a capsule
+    /// ghost (SS88 removed it). The real bannerView
+    /// lands in place.
+    func collectionView(_ collectionView: UICollectionView, previewForDismissingContextMenuWithConfiguration configuration: UIContextMenuConfiguration) -> UITargetedPreview?
+    {
+        guard let indexPath = configuration.identifier as? NSIndexPath else { return nil }
+        guard let cell = collectionView.cellForItem(at: indexPath as IndexPath) as? InstalledAppCollectionViewCell else { return nil }
+
+        let parameters = UIPreviewParameters()
+        parameters.backgroundColor = .clear
+        parameters.visiblePath = UIBezierPath(roundedRect: cell.bannerView.bounds, cornerRadius: cell.bannerView.layer.cornerRadius)
+
+        return UITargetedPreview(view: cell.bannerView, parameters: parameters)
     }
     
     /// Runs `action` after the context menu dismissal

@@ -53,7 +53,14 @@ final class AnisetteViewModel: ObservableObject {
     @Published var isNoInternet: Bool = false
     // Connectivity probe results by address (Ann
     // 2026-12-09): nil = not checked yet.
-    @Published var connectivity: [String: Int?] = [:]
+    @Published var connectivity: [String: Int?] = {
+        // Restore last probe results so the throttle
+        // window still shows state (Ann 2026-12-09).
+        guard let data = UserDefaults.standard.data(forKey: "AnisetteConnectivity.cachedResults"),
+              let decoded = try? JSONDecoder().decode([String: Int?].self, from: data)
+        else { return [:] }
+        return decoded
+    }()
     @Published var isCheckingConnectivity = false
 
     /// Probe every listed server's /v3/client_info
@@ -81,6 +88,9 @@ final class AnisetteViewModel: ObservableObject {
             }
             for await (address, ms) in group {
                 connectivity[address] = ms
+            }
+            if let data = try? JSONEncoder().encode(connectivity) {
+                UserDefaults.standard.set(data, forKey: "AnisetteConnectivity.cachedResults")
             }
         }
     }

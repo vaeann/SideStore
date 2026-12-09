@@ -610,7 +610,7 @@
 "Device Information" = "设备信息";
 "Device Name" = "设备名称";
 "Device Pairing" = "设备配对";
-"Device Reachability (Ping)" = "回环连通性（Ping）";
+"Loopback Reachability (Ping)" = "回环连通性（Ping）";
 "Device Registration Error" = "设备注册错误";
 "Device Registration Skipped" = "已跳过设备注册";
 "Device Type" = "设备类型";

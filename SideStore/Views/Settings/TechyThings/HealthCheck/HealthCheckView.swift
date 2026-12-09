@@ -105,7 +105,7 @@ struct HealthCheckView: View {
                 }
                 
                 DependencyRow(
-                    title: "Device Reachability (Ping)",
+                    title: "Loopback Reachability (Ping)",
                     subtitle: viewModel.pingSatisfied == nil ? "Unknown" : (viewModel.isPingSuccessful ? "Reachable" : "Unreachable"),
                     isSatisfied: viewModel.pingSatisfied
                 )

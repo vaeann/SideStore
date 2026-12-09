@@ -10,6 +10,7 @@ on:
       - '.gitignore'
       - '.gitmodules'
       - '.github/**'
+      - 'codemagic.yaml'
   workflow_dispatch:
 
 concurrency:

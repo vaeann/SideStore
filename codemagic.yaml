@@ -33,7 +33,7 @@ workflows:
       vars:
         HOMEBREW_NO_AUTO_UPDATE: "1"
         # 见文件头：触发时改成要发的号；默认 1 只是测试构建。
-        BUILD_NUM: "1"
+        BUILD_NUM: "90"
     scripts:
       - name: Submodules
         script: |

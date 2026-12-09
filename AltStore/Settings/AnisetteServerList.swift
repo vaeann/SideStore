@@ -60,7 +60,15 @@ final class AnisetteViewModel: ObservableObject {
     /// concurrently, 5s timeout each. Value is the
     /// round-trip in ms, or nil when unreachable.
     @MainActor
-    func checkConnectivity() async {
+    func checkConnectivity(manual: Bool = false) async {
+        // Auto checks throttle to once a minute (Ann
+        // 2026-12-09); the refresh button bypasses.
+        let key = "AnisetteConnectivity.lastAutoCheck"
+        if !manual {
+            let last = UserDefaults.standard.double(forKey: key)
+            guard Date().timeIntervalSince1970 - last >= 60 else { return }
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: key)
+        }
         guard !isCheckingConnectivity else { return }
         isCheckingConnectivity = true
         defer { isCheckingConnectivity = false }
@@ -68,19 +76,7 @@ final class AnisetteViewModel: ObservableObject {
         await withTaskGroup(of: (String, Int?).self) { group in
             for address in addresses {
                 group.addTask {
-                    guard let base = URL(string: address) else { return (address, nil) }
-                    var request = URLRequest(url: base.appendingPathComponent("v3").appendingPathComponent("client_info"))
-                    request.timeoutInterval = 5
-                    let start = Date()
-                    do {
-                        let (_, response) = try await URLSession.shared.data(for: request)
-                        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-                            return (address, nil)
-                        }
-                        return (address, Int(Date().timeIntervalSince(start) * 1000))
-                    } catch {
-                        return (address, nil)
-                    }
+                    (address, await AnisetteConnectivity.probe(address: address))
                 }
             }
             for await (address, ms) in group {
@@ -409,7 +405,7 @@ struct AnisetteServersView: View {
                                             Circle()
                                                 .fill(ms > 2000 ? Color.yellow : Color.green)
                                                 .frame(width: 8, height: 8)
-                                            Text("\(ms)ms")
+                                            Text(AnisetteConnectivity.formatLatency(ms: ms))
                                                 .font(.caption2.monospacedDigit())
                                                 .foregroundColor(.secondary)
                                         }
@@ -626,13 +622,13 @@ struct AnisetteServersView: View {
                 #endif
                 .refreshable {
                     await viewModel.fetchServers(forceRemote: true)
-                    await viewModel.checkConnectivity()
+                    await viewModel.checkConnectivity(manual: true)
                 }
         .navigationTitle("Anisette Servers")
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
                 SwiftUI.Button {
-                    Task { await viewModel.checkConnectivity() }
+                    Task { await viewModel.checkConnectivity(manual: true) }
                 } label: {
                     Image(systemName: "arrow.clockwise")
                         .rotationEffect(.degrees(viewModel.isCheckingConnectivity ? 360 : 0))

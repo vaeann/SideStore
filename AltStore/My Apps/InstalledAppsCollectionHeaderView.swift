@@ -12,6 +12,11 @@ final class InstalledAppsCollectionHeaderView: UICollectionReusableView
 {
     let textLabel: UILabel
     let button: UIButton
+    /// Current anisette server status (Ann 2026-12-09,
+    /// plan B): dot + name + latency after the title.
+    let serverStatusLabel: UILabel
+    let serverStatusSpinner: UIActivityIndicatorView
+    var onServerStatusTap: (() -> Void)?
     
     override init(frame: CGRect)
     {
@@ -23,6 +28,18 @@ final class InstalledAppsCollectionHeaderView: UICollectionReusableView
         self.textLabel.textColor = .secondaryLabel
         self.textLabel.accessibilityTraits.insert(.header)
         
+        self.serverStatusLabel = UILabel()
+        self.serverStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+        self.serverStatusLabel.font = UIFont.systemFont(ofSize: 13, weight: .regular)
+        self.serverStatusLabel.textColor = .secondaryLabel
+        self.serverStatusLabel.isHidden = true
+        self.serverStatusLabel.lineBreakMode = .byTruncatingTail
+        self.serverStatusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        self.serverStatusSpinner = UIActivityIndicatorView(style: .medium)
+        self.serverStatusSpinner.translatesAutoresizingMaskIntoConstraints = false
+        self.serverStatusSpinner.hidesWhenStopped = true
+
         self.button = UIButton(type: .system)
         self.button.translatesAutoresizingMaskIntoConstraints = false
         self.button.titleLabel?.font = UIFont.systemFont(ofSize: 16, weight: .medium)
@@ -30,6 +47,8 @@ final class InstalledAppsCollectionHeaderView: UICollectionReusableView
         super.init(frame: frame)
         
         self.addSubview(self.textLabel)
+        self.addSubview(self.serverStatusLabel)
+        self.addSubview(self.serverStatusSpinner)
         self.addSubview(self.button)
         
         // The label hugs the bottom of the header (with a small gap
@@ -38,13 +57,27 @@ final class InstalledAppsCollectionHeaderView: UICollectionReusableView
         NSLayoutConstraint.activate([self.textLabel.leadingAnchor.constraint(equalTo: self.layoutMarginsGuide.leadingAnchor),
                                      self.textLabel.bottomAnchor.constraint(equalTo: self.bottomAnchor, constant: -6)])
         
+        NSLayoutConstraint.activate([self.serverStatusLabel.leadingAnchor.constraint(equalTo: self.textLabel.trailingAnchor, constant: 10),
+                                     self.serverStatusLabel.centerYAnchor.constraint(equalTo: self.textLabel.centerYAnchor),
+                                     self.serverStatusLabel.trailingAnchor.constraint(lessThanOrEqualTo: self.button.leadingAnchor, constant: -8)])
+
+        NSLayoutConstraint.activate([self.serverStatusSpinner.leadingAnchor.constraint(equalTo: self.textLabel.trailingAnchor, constant: 10),
+                                     self.serverStatusSpinner.centerYAnchor.constraint(equalTo: self.textLabel.centerYAnchor)])
+
         NSLayoutConstraint.activate([self.button.trailingAnchor.constraint(equalTo: self.layoutMarginsGuide.trailingAnchor),
                                      self.button.centerYAnchor.constraint(equalTo: self.textLabel.centerYAnchor),
                                      self.button.heightAnchor.constraint(equalToConstant: 24)])
         
         self.preservesSuperviewLayoutMargins = true
+        self.serverStatusLabel.isUserInteractionEnabled = true
+        self.serverStatusLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(serverStatusTapped)))
     }
     
+    @objc private func serverStatusTapped()
+    {
+        self.onServerStatusTap?()
+    }
+
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }

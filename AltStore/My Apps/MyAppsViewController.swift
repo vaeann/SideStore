@@ -84,6 +84,10 @@ class MyAppsViewController: UICollectionViewController
     }()
 
     private var healthCheckTask: Task<Void, Never>?
+    // Current anisette server status for the section
+    // header (Ann 2026-12-09, plan B).
+    private var serverStatusText: NSAttributedString?
+    private var serverStatusGeneration = 0
 
     // Row progress (Ann 2026-12-05): install/update/refresh
     // progress is drawn on each app's own row — a tint fill
@@ -260,6 +264,7 @@ class MyAppsViewController: UICollectionViewController
         }
 
         self.autoCheckForUpdatesIfNeeded()
+        self.refreshServerStatus()
 
         // If an update for the host app itself is already known
         // (checked earlier, or a previous attempt was skipped
@@ -284,6 +289,76 @@ class MyAppsViewController: UICollectionViewController
         self.performCheckForUpdates()
     }
     
+    /// Probe the current anisette server for the
+    /// section header, throttled to once a minute
+    /// (Ann 2026-12-09). With auto rotation on, walk
+    /// the list from the current server until one
+    /// answers and show that one; the spinner covers
+    /// the walking. On-device mode shows as itself.
+    private func refreshServerStatus(manual: Bool = false)
+    {
+        let key = "AnisetteConnectivity.lastAppsPageCheck"
+        let last = UserDefaults.standard.double(forKey: key)
+        guard manual || Date().timeIntervalSince1970 - last >= 60 else { return }
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: key)
+        self.serverStatusGeneration += 1
+        let generation = self.serverStatusGeneration
+
+        func render(dotColor: UIColor, text: String)
+        {
+            let attributed = NSMutableAttributedString(
+                string: "● ",
+                attributes: [.foregroundColor: dotColor, .font: UIFont.systemFont(ofSize: 13)]
+            )
+            attributed.append(NSAttributedString(
+                string: text,
+                attributes: [.foregroundColor: UIColor.secondaryLabel, .font: UIFont.systemFont(ofSize: 13)]
+            ))
+            self.serverStatusText = attributed
+            if let header = self.collectionView.supplementaryView(forElementKind: UICollectionView.elementKindSectionHeader, at: IndexPath(item: 0, section: Section.activeApps.rawValue)) as? InstalledAppsCollectionHeaderView
+            {
+                header.serverStatusSpinner.stopAnimating()
+                header.serverStatusLabel.attributedText = attributed
+                header.serverStatusLabel.isHidden = false
+            }
+        }
+
+        if UserDefaults.standard.useOnDeviceAnisette
+        {
+            render(dotColor: .systemGreen, text: "本机 Anisette")
+            return
+        }
+
+        let address = UserDefaults.standard.menuAnisetteURL
+        guard !address.isEmpty else { return }
+        if let header = self.collectionView.supplementaryView(forElementKind: UICollectionView.elementKindSectionHeader, at: IndexPath(item: 0, section: Section.activeApps.rawValue)) as? InstalledAppsCollectionHeaderView
+        {
+            header.serverStatusLabel.isHidden = true
+            header.serverStatusSpinner.startAnimating()
+        }
+        Task { @MainActor [weak self] in
+            let servers = await AnisetteServersManager.shared.loadLocalServers().filter { !$0.isHidden }
+            let startIndex = servers.firstIndex(where: { $0.address == address }) ?? 0
+            let rotation = !UserDefaults.standard.disableAnisetteRotation
+            let ordered = rotation && !servers.isEmpty
+                ? Array(servers[startIndex...]) + Array(servers[..<startIndex])
+                : servers.filter { $0.address == address }
+            for server in ordered
+            {
+                if let ms = await AnisetteConnectivity.probe(address: server.address)
+                {
+                    guard let self, self.serverStatusGeneration == generation else { return }
+                    render(dotColor: ms > 2000 ? .systemYellow : .systemGreen,
+                           text: "\(server.name) · \(AnisetteConnectivity.formatLatency(ms: ms))")
+                    return
+                }
+            }
+            guard let self, self.serverStatusGeneration == generation else { return }
+            let name = servers.first(where: { $0.address == address })?.name ?? URL(string: address)?.host ?? address
+            render(dotColor: .systemRed, text: name)
+        }
+    }
+
     override func viewWillDisappear(_ animated: Bool)
     {
         super.viewWillDisappear(animated)
@@ -2286,7 +2361,10 @@ private extension MyAppsViewController
         // to see everything again, so ignored updates come back.
         // Automatic checks never clear the ignore marks.
         InstalledApp.clearIgnoredUpdates()
-        
+        // Pull-to-refresh also re-probes the server,
+        // bypassing the minute throttle (Ann 2026-12-09).
+        self.refreshServerStatus(manual: true)
+
         self.performCheckForUpdates {
             sender.endRefreshing()
         }
@@ -2437,6 +2515,14 @@ extension MyAppsViewController
                     baseTitle = NSLocalizedString("Active", comment: "")
                 }
                 headerView.textLabel.text = baseTitle + " · \(self.activeAppsDataSource.itemCount)"
+                headerView.serverStatusLabel.attributedText = self.serverStatusText
+                headerView.serverStatusLabel.isHidden = self.serverStatusText == nil
+                headerView.onServerStatusTap = { [weak self] in
+                    guard let self else { return }
+                    let hosting = UIHostingController(rootView: NavigationView { AnisetteServersView() })
+                    hosting.presentationController?.delegate = self
+                    self.present(hosting, animated: true)
+                }
                 
                 headerView.applyTextStyle()
                 headerView.button.isIndicatingActivity = false
@@ -2469,6 +2555,8 @@ extension MyAppsViewController
                 headerView.layoutMargins.right = self.view.layoutMargins.right
                 
                 headerView.textLabel.text = NSLocalizedString("Inactive", comment: "") + " · \(self.inactiveAppsDataSource.itemCount)"
+                headerView.serverStatusLabel.isHidden = true
+                headerView.serverStatusSpinner.stopAnimating()
                 headerView.button.tintColor = .altPrimary
                 headerView.button.setTitle(nil, for: .normal)
                 headerView.button.setImage(UIImage(systemName: "questionmark.circle"), for: .normal)
@@ -2639,7 +2727,12 @@ extension MyAppsViewController
         }
         
         let infoAction = UIAction(title: NSLocalizedString("Info", comment: ""), image: UIImage(systemName: "info.circle")) { [weak self] (action) in
-            self?.showAppInfo(installedApp)
+            // Wait for the menu to land the card back
+            // before presenting (Ann 2026-12-09): the
+            // sheet rising mid-dismissal left a gap
+            // where the card had faded out.
+            guard let self else { return }
+            self.deferUntilContextMenuDismissed { self.showAppInfo(installedApp) }
         }
         
         var changeIconActions = [chooseIconAction]
@@ -2907,6 +3000,16 @@ extension MyAppsViewController
     }
 
     #endif
+}
+
+extension MyAppsViewController: UIAdaptivePresentationControllerDelegate
+{
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController)
+    {
+        // Returning from the server list: the selection
+        // may have changed, re-probe past the throttle.
+        self.refreshServerStatus(manual: true)
+    }
 }
 
 extension MyAppsViewController: UICollectionViewDelegateFlowLayout

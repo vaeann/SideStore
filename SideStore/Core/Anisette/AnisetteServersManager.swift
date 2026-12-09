@@ -21,6 +21,34 @@ public struct AnisetteServerItem: Codable, Identifiable, Hashable {
     }
 }
 
+public enum AnisetteConnectivity
+{
+    /// Latency label (Ann 2026-12-09): under a second
+    /// in ms, a second or more in seconds.
+    public static func formatLatency(ms: Int) -> String
+    {
+        if ms < 1000 { return "\(ms)ms" }
+        return String(format: "%.1fs", Double(ms) / 1000)
+    }
+
+    /// Probe one server's /v3/client_info, 5s timeout.
+    /// Returns round-trip ms, or nil when unreachable.
+    public static func probe(address: String) async -> Int?
+    {
+        guard let base = URL(string: address) else { return nil }
+        var request = URLRequest(url: base.appendingPathComponent("v3").appendingPathComponent("client_info"))
+        request.timeoutInterval = 5
+        let start = Date()
+        do {
+            let (_, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else { return nil }
+            return Int(Date().timeIntervalSince(start) * 1000)
+        } catch {
+            return nil
+        }
+    }
+}
+
 public actor AnisetteServersManager {
     public static let shared = AnisetteServersManager()
     public static let defaultSource = AppConstants.Anisette.Servers.defaultSource

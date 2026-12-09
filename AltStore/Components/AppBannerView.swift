@@ -402,6 +402,11 @@ extension AppBannerView
     {
         // Clamp so a weight-sum slip can never display over 100%.
         let fraction = min(max(fraction, 0), 1)
+        // Crossfade the label/pill on entry (Ann
+        // 2026-12-09): the card stays put, only the
+        // expiry label and day pill trade for the
+        // stage text and percentage.
+        let entering = !self.isShowingRowProgress
         self.isShowingRowProgress = true
         self.progressFraction = fraction
 
@@ -433,12 +438,23 @@ extension AppBannerView
         }
         self.buttonLabel.isHidden = false
         self.buttonLabel.textColor = self.savedButtonLabelColor
-        self.buttonLabel.text = stageText
+        if entering
+        {
+            UIView.transition(with: self.buttonLabel, duration: 0.25, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+                self.buttonLabel.text = stageText
+            }
+            UIView.transition(with: self.button, duration: 0.25, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+                self.button.tintColor = deepened
+            }
+        }
+        else
+        {
+            self.buttonLabel.text = stageText
+            self.button.tintColor = deepened
+        }
 
         self.button.isIndicatingActivity = false
         self.button.progress = nil
-        // PillButton rebuilds its background from tintColor.
-        self.button.tintColor = deepened
         // Roll the number instead of snapping it (Ann
         // 2026-12-09), in step with the fill glide.
         self.rollPercent(to: fraction * 100)
@@ -496,7 +512,15 @@ extension AppBannerView
     /// colors on the next cell configuration.
     func resetRowProgress()
     {
+        let leaving = self.isShowingRowProgress
         self.isShowingRowProgress = false
+        if leaving
+        {
+            // Crossfade back to the expiry label/day
+            // pill the configure path re-sets next.
+            UIView.transition(with: self.buttonLabel, duration: 0.25, options: [.transitionCrossDissolve, .allowUserInteraction]) {}
+            UIView.transition(with: self.button, duration: 0.25, options: [.transitionCrossDissolve, .allowUserInteraction]) {}
+        }
         self.progressFraction = 0
         self.displayedPercent = 0
         self.percentRollTimer?.invalidate()

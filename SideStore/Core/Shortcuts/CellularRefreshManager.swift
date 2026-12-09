@@ -178,23 +178,6 @@ public final class CellularRefreshManager: @unchecked Sendable {
         return ConnectionConfig.shared.overrideTunnelPeerReachable
     }
 
-    /// 静默续签（LC 自动续签）专用判断：此刻跑一次刷新管线，会不会
-    /// 走开关蜂窝数据那条路（跳快捷指令或等工作流确认）。判定顺序
-    /// 与 turnOffDataIfNeeded 一字对齐：功能未启用、有
-    /// Wi-Fi、钉死回环地址可达——都不开关；有进行中的工作流会话
-    /// 或纯蜂窝无覆盖——会开关。自动续签据此整轮跳过，绝不跳
-    /// 快捷指令。注意 Wi-Fi 是同步快照，冷进程里可能把 Wi-Fi
-    /// 误判成蜂窝而多跳过一轮，下次打开 LC 再试即可。
-    public var wouldToggleCellularData: Bool {
-        guard isSupported && isEnabled else { return false }
-        if minimuxer.network.isWifiSatisfied { return false }
-        if #available(iOS 17.0, tvOS 17.0, *), CellularWorkflowCoordinator.shared.hasActiveSession {
-            return true
-        }
-        if directRefreshOverrideActive { return false }
-        return true
-    }
-
     /// 「检查续签网络」专用：在判定「没有 Wi-Fi」之前，先给网络监听器
     /// 留一小段送达时间。minimuxer 的 isWifiSatisfied 是同步读路径快照，
     /// 冷进程里监听器刚启动、首份路径还没送到时快照为空，会把明明

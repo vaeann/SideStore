@@ -163,10 +163,10 @@ def main():
 
 def getFormattedLocalizedDescription(marketing_version, short_commit, human, notes):
     return f"""
-#### This is release for:
-  - version: "{marketing_version}"
-  - revision: "{short_commit}"
-  - timestamp: "{human}"
+#### 本次发布：
+  - 版本： "{marketing_version}"
+  - 修订： "{short_commit}"
+  - 时间： "{human}"
 
 {notes}
 """.lstrip("\n")

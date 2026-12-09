@@ -66,6 +66,8 @@ class AppBannerView: NibView
     private var progressFillView: UIView?
     private var progressFillWidthConstraint: NSLayoutConstraint?
     private var progressFraction: Double = 0
+    private var displayedPercent: Double = 0
+    private var percentRollTimer: Timer?
     private var savedButtonLabelColor: UIColor?
     private(set) var isShowingRowProgress = false
 
@@ -437,8 +439,31 @@ extension AppBannerView
         self.button.progress = nil
         // PillButton rebuilds its background from tintColor.
         self.button.tintColor = deepened
-        let percent = Int((fraction * 100).rounded())
-        self.button.setTitle("\(percent)%", for: .normal)
+        // Roll the number instead of snapping it (Ann
+        // 2026-12-09), in step with the fill glide.
+        self.rollPercent(to: fraction * 100)
+    }
+
+    private func rollPercent(to target: Double)
+    {
+        percentRollTimer?.invalidate()
+        let start = displayedPercent
+        guard abs(target - start) > 0.5 else
+        {
+            displayedPercent = target
+            self.button.setTitle("\(Int(target.rounded()))%", for: .normal)
+            return
+        }
+        let startTime = Date()
+        percentRollTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            let elapsed = Date().timeIntervalSince(startTime)
+            let t = min(elapsed / 0.3, 1)
+            let eased = 1 - pow(1 - t, 3)
+            self.displayedPercent = start + (target - start) * eased
+            self.button.setTitle("\(Int(self.displayedPercent.rounded()))%", for: .normal)
+            if t >= 1 { timer.invalidate() }
+        }
     }
 
     func showRowProgressFailure(text: String)
@@ -473,6 +498,9 @@ extension AppBannerView
     {
         self.isShowingRowProgress = false
         self.progressFraction = 0
+        self.displayedPercent = 0
+        self.percentRollTimer?.invalidate()
+        self.percentRollTimer = nil
         self.progressFillView?.layer.removeAllAnimations()
         self.progressFillView?.isHidden = true
         if let savedButtonLabelColor = self.savedButtonLabelColor

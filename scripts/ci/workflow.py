@@ -397,7 +397,7 @@ def upload_release(release_name, release_tag, commit_sha, repo, upstream_tag_rec
     if is_stable:
         release_notes = re.sub(
             r'(?im)^[ \t]*#{1,6}[ \t]*what[’\']?s[ \t]+changed[ \t]*$',
-            "## What's Changed:",
+            "## 更新内容：",
             release_notes,
             flags=re.IGNORECASE | re.MULTILINE,
         )
@@ -406,8 +406,8 @@ def upload_release(release_name, release_tag, commit_sha, repo, upstream_tag_rec
     if upstream_tag_recommended and upstream_tag_recommended.strip():
         tag = upstream_tag_recommended.strip()
         upstream_block = (
-            f"If you want to try out new features early but want a lower chance of bugs, "
-            f"you can look at [{repo} {tag}]"
+            f"如想提前体验新功能、同时降低遇到问题的概率，"
+            f"可查看 [{repo} {tag}]"
             f"(https://github.com/{repo}/releases?q={tag}).\n\n"
         )
 
@@ -463,19 +463,19 @@ def getFormattedUploadMsg(release_name, commit_sha, repo, upstream_block, built_
     experimental_header = ""
     if not is_stable:
         experimental_header = f"""
-This is an ⚠️ **EXPERIMENTAL** ⚠️ {release_name} build for commit [{commit_sha}](https://github.com/{repo}/commit/{commit_sha}).
+这是 ⚠️ **实验性** ⚠️ {release_name} 构建，基于提交 [{commit_sha}](https://github.com/{repo}/commit/{commit_sha}).
 
-{release_name} builds are **extremely experimental builds only meant to be used by developers and beta testers. They often contain bugs and experimental features. Use at your own risk!**
+{release_name} 构建为**实验性版本，仅供开发者与测试用户使用，可能包含缺陷与未完成功能，使用风险自负。**
 
 """.lstrip("\n")
 
     header = f"""
-{experimental_header}{upstream_block}## Build Info
+{experimental_header}{upstream_block}## 构建信息
 
-Built at (UTC): `{built_time}`
-Built at (UTC date): `{built_date}`
-Commit SHA: `{commit_sha}`
-Version: `{marketing_version}`
+构建时间（UTC）： `{built_time}`
+构建日期（UTC）： `{built_date}`
+提交： `{commit_sha}`
+版本： `{marketing_version}`
 """.lstrip("\n")
     return header
 

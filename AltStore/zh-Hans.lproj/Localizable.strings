@@ -1648,6 +1648,8 @@
 "SideStore Expired" = "SideStore 已过期";
 "SideStore Expiring Extremely Soon" = "SideStore 即将立即过期";
 "SideStore Expiring Soon" = "SideStore 即将过期";
+"SideStore Expiring in 1 Hour" = "SideStore 将在 1 小时后过期";
+"SideStore will expire in 1 hour! Refresh now to prevent expiration." = "SideStore 将在 1 小时后过期！请立即刷新以免过期。";
 "SideStore News" = "SideStore 新闻";
 "SideStore Ready" = "SideStore 已就绪";
 "SideStore Team" = "SideStore 团队";

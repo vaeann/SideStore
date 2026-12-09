@@ -2925,12 +2925,19 @@ extension MyAppsViewController
         // progress instead of the green pill — the pill
         // in the snapshot read as a green ghost flash.
         let pillWasHidden = banner.button.isHidden
+        let labelWasHidden = banner.buttonLabel.isHidden
         banner.button.isHidden = true
+        banner.buttonLabel.isHidden = true
         let renderer = UIGraphicsImageRenderer(bounds: banner.bounds)
         let image = renderer.image { _ in
-            banner.drawHierarchy(in: banner.bounds, afterScreenUpdates: false)
+            // afterScreenUpdates: true so the hidden pill
+            // is actually out of the rendered snapshot;
+            // false drew the stale layer tree and the
+            // green ghost stayed (Ann 2026-12-09).
+            banner.drawHierarchy(in: banner.bounds, afterScreenUpdates: true)
         }
         banner.button.isHidden = pillWasHidden
+        banner.buttonLabel.isHidden = labelWasHidden
         let snapshot = UIImageView(image: image)
         snapshot.frame = banner.frame
 

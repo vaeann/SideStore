@@ -121,10 +121,10 @@ def generate_release_notes(last_successful, tag, branch):
         messages = commit_messages(last_successful, current)
 
     section = f"{TAG_MARKER} {tag}\n"
-    section += f"{HEADER_MARKER} What's Changed:\n"
+    section += f"{HEADER_MARKER} 更新内容：\n"
 
     if not messages or last_successful == current:
-        section += "- Nothing...\n"
+        section += "- 无更新。\n"
     else:
         for m in messages:
             section += f"{fmt_msg(m)}\n"
@@ -139,14 +139,14 @@ def generate_release_notes(last_successful, tag, branch):
     new_authors = recent_authors - prev_authors
 
     if new_authors:
-        section += f"\n{HEADER_MARKER} New Contributors\n"
+        section += f"\n{HEADER_MARKER} 新贡献者\n"
         for a in sorted(new_authors):
-            section += f"- {fmt_author(a)} made their first contribution\n"
+            section += f"- {fmt_author(a)} 首次贡献\n"
 
     if messages and last_successful != current:
         url = repo_url()
         section += (
-            f"\n{HEADER_MARKER} Full Changelog: "
+            f"\n{HEADER_MARKER} 完整更新日志："
             f"[{ref_display(last_successful)}...{ref_display(current)}]"
             f"({url}/compare/{last_successful}...{current})\n"
         )

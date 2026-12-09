@@ -101,16 +101,6 @@ enum CellularWorkflowHandoff
         // 这两个字段也能解（可选），四个老口不写它们。
         var refreshedCount: Int?
         var errorMessage: String?
-        // 静默续签（LC 自动续签）专用：本轮结局状态
-        // （notNeeded / skippedNoJumps / refreshed / failed）、
-        // 失败数、以及按「续签通知」偏好算好的宿主浮动条放行位。
-        // 手动路不写（nil），旧纸条照常可解。
-        var state: String?
-        var failedCount: Int?
-        var noticeAllowed: Bool?
-        // 最近到期日（1970 起秒数）：宿主据此算下次到期窗口，
-        // 没到时间就不喊客体检查，省电。名单为空时不写。
-        var nearestExpiration: Double?
     }
 
     private static var pendingRequestURL: URL? {
@@ -350,78 +340,6 @@ struct FinishCellularRenewalWorkflowIntent: AppIntent
 // resume 让 perform 悬空。
 
 
-/// 静默续签结果的 SS 界面浮动条（Ann 2026-12-08）：LC 应用
-/// 列表有一份，SS 界面再加一份——用户在哪个界面就看哪个。
-/// 结果出来时先存下待飘的一份并广播：SS 在前台就立刻飘，
-/// 不在前台就留着，用户 5 分钟内打开 SS 时补飘最近一次。
-/// 成功/失败受「续签通知」偏好管（noticeAllowed），跳过不
-/// 受管但 1 小时最多一份，与 LC 侧口径一致。手动路 state
-/// 为 nil，永不触发；独立版没有 LC 发起静默续签，同样永不
-/// 触发，行为不变。
-enum AutoRefreshPill
-{
-    static let notificationName = Notification.Name("vaeann.autoRefreshPill")
-
-    private static let pendingKey = "vaeann.autoRefreshPillPending"
-    private static let lastSkippedKey = "vaeann.autoRefreshPillLastSkipped"
-
-    static func record(state: String?, refreshedCount: Int, failedCount: Int, noticeAllowed: Bool?)
-    {
-        guard let state else { return }
-
-        let kind: String
-        let message: String
-        let persistent: Bool
-        switch state
-        {
-        case "refreshed":
-            guard noticeAllowed == true else { return }
-            kind = "success"
-            message = "✓ 静默续签完成，成功 \(refreshedCount) 个"
-            persistent = false
-        case "failed":
-            guard noticeAllowed == true else { return }
-            kind = "error"
-            message = failedCount > 0 ? "✕ 静默续签未完成，失败 \(failedCount) 个" : "✕ 静默续签未完成"
-            persistent = false
-        case "skippedNoJumps":
-            let now = Date().timeIntervalSince1970
-            guard now - UserDefaults.standard.double(forKey: lastSkippedKey) >= 3600 else { return }
-            UserDefaults.standard.set(now, forKey: lastSkippedKey)
-            kind = "warning"
-            message = "⚠ 静默续签已跳过：蜂窝下需开启静默"
-            persistent = true
-        default:
-            return
-        }
-
-        UserDefaults.standard.set(["kind": kind, "message": message, "persistent": persistent,
-                                   "timestamp": Date().timeIntervalSince1970, "shown": false],
-                                  forKey: pendingKey)
-        NotificationCenter.default.post(name: notificationName, object: nil)
-    }
-
-    /// 待飘的一份：5 分钟内、还没在 SS 界面飘过才返回。
-    static func pendingPill() -> (kind: String, message: String, persistent: Bool)?
-    {
-        guard let pending = UserDefaults.standard.dictionary(forKey: pendingKey),
-              let kind = pending["kind"] as? String,
-              let message = pending["message"] as? String,
-              let timestamp = pending["timestamp"] as? Double,
-              pending["shown"] as? Bool != true,
-              Date().timeIntervalSince1970 - timestamp <= 300
-        else { return nil }
-        return (kind, message, pending["persistent"] as? Bool ?? false)
-    }
-
-    static func markShown()
-    {
-        guard var pending = UserDefaults.standard.dictionary(forKey: pendingKey) else { return }
-        pending["shown"] = true
-        UserDefaults.standard.set(pending, forKey: pendingKey)
-    }
-}
-
 @available(iOS 17.0, tvOS 17.0, *)
 struct RefreshAllAppsWorkflowIntent: AppIntent
 {
@@ -440,131 +358,36 @@ struct RefreshAllAppsWorkflowIntent: AppIntent
         }
 
         let pending = CellularWorkflowHandoff.takePendingRequest()
-        // 静默续签（LC 自动续签）标记：宿主在入场券 continuation 里
-        // 写 "autoRefresh:<提前天数>"。手动路传空串，解析为 nil，
-        // 行为与改前一字不变。自动路不抛管线失败——结局经结果纸条
-        // 的 state 带回宿主（notNeeded / skippedNoJumps /
-        // refreshed / failed），宿主据此记账与弹浮动条。
-        let autoLeadDays = Self.autoRefreshLeadDays(fromContinuation: pending?.continuation)
         do
         {
-            let outcome = try await Self.refreshAllApps(nonce: pending?.nonce, autoLeadDays: autoLeadDays)
-            AutoRefreshPill.record(state: outcome.state, refreshedCount: outcome.refreshedCount, failedCount: outcome.failedCount, noticeAllowed: outcome.noticeAllowed)
-            CellularWorkflowHandoff.writeResultNote(.init(nonce: pending?.nonce, kind: "refreshAll", continuation: "", cellularEnabled: false, finished: true, boolValue: outcome.state == nil || outcome.state == "refreshed", refreshedCount: outcome.refreshedCount, errorMessage: nil, state: outcome.state, failedCount: outcome.failedCount, noticeAllowed: outcome.noticeAllowed, nearestExpiration: outcome.nearestExpiration?.timeIntervalSince1970))
-            return .result(value: outcome.refreshedCount)
+            let refreshedCount = try await Self.refreshAllApps(nonce: pending?.nonce)
+            CellularWorkflowHandoff.writeResultNote(.init(nonce: pending?.nonce, kind: "refreshAll", continuation: "", cellularEnabled: false, finished: true, boolValue: true, refreshedCount: refreshedCount, errorMessage: nil))
+            return .result(value: refreshedCount)
         }
         catch
         {
             // 结果纸条记下失败，错误本身照常抛出：LC 转发侧靠抛错
             // 把原文带回宿主（纸条的 errorMessage 只作留痕）。
-            // 自动路的管线失败已在 refreshAllApps 里转成 failed
-            // 结局返回，能走到这里抛错的只有手动路与启动级失败。
             CellularWorkflowHandoff.writeResultNote(.init(nonce: pending?.nonce, kind: "refreshAll", continuation: "", cellularEnabled: false, finished: true, boolValue: false, refreshedCount: nil, errorMessage: error.localizedDescription))
             throw error
         }
     }
 
-    /// 一次刷新全部的结局。手动路 state 为 nil、失败照旧抛错；
-    /// 自动路 state 区分还不需要 / 跳过 / 已刷新 / 失败，失败
-    /// 不抛错。noticeAllowed 是按「续签通知」偏好算好的宿主
-    /// 浮动条放行位（系统通知在客体侧已按同一偏好把关）。
-    private struct RefreshAllOutcome
-    {
-        var state: String?
-        var refreshedCount: Int
-        var failedCount: Int
-        var noticeAllowed: Bool?
-        var nearestExpiration: Date?
-    }
-
-    /// 解析静默续签标记：continuation 为 "autoRefresh" 或
-    /// "autoRefresh:<提前天数>" 时返回提前天数（夹到 2–6，
-    /// 缺省 3）；其余（手动空串、工作流接续标识）返回 nil。
-    private static func autoRefreshLeadDays(fromContinuation continuation: String?) -> Int?
-    {
-        guard let continuation, continuation.hasPrefix("autoRefresh") else { return nil }
-        let rest = continuation.dropFirst("autoRefresh".count)
-        if rest.hasPrefix(":"), let days = Int(rest.dropFirst())
-        {
-            return min(max(days, 2), 6)
-        }
-        return 3
-    }
-
-    /// 在本进程直接跑完整刷新管线。手动路（autoLeadDays 为 nil）
-    /// 口径与改前一致：任一应用失败即整体抛错、名单为空回 0 并发
-    /// 空名单通知。自动路（静默续签）先看到期日：最近到期还在
-    /// 提前天数之外回 notNeeded、会走开关数据回 skippedNoJumps，
-    /// 两者都不跑管线、不发通知；真跑时失败转 failed 结局返回、
-    /// 不抛错。收尾通知与蜂窝工作流同款，标题手动 Wi-Fi、自动
-    /// 静默续签（Ann 2026-12-08）。
-    private static func refreshAllApps(nonce: String?, autoLeadDays: Int?) async throws -> RefreshAllOutcome
+    /// 在本进程直接跑完整刷新管线：任一应用失败即整体抛错、
+    /// 名单为空回 0 并发空名单通知。收尾通知与蜂窝工作流同款。
+    private static func refreshAllApps(nonce: String?) async throws -> Int
     {
         try await DatabaseManager.shared.start()
 
         let context = DatabaseManager.shared.viewContext
-        let (installedApps, nearestExpiration): ([InstalledApp], Date?) = await context.perform {
-            let fetchedApps = InstalledApp.fetchAppsForRefreshingAll(in: context)
-            var usableApps: [InstalledApp] = []
-            usableApps.reserveCapacity(fetchedApps.count)
-            for app in fetchedApps
-            {
-                if app.bundleIdentifier.isEmpty
-                {
-                }
-                else
-                {
-                    usableApps.append(app)
-                }
-            }
-            return (usableApps, usableApps.map(\.expirationDate).min())
-        }
-
-        if let autoLeadDays
-        {
-            // 静默续签两道闸：到期还早不刷，会开关数据不刷。
-            // 名单为空归到还不需要（没有要续的），静默返回。
-            guard let nearestExpiration else
-            {
-                return RefreshAllOutcome(state: "notNeeded", refreshedCount: 0, failedCount: 0, noticeAllowed: false, nearestExpiration: nil)
-            }
-            let threshold = Date().addingTimeInterval(TimeInterval(autoLeadDays) * 24 * 60 * 60)
-            guard nearestExpiration <= threshold else
-            {
-                debugLog("[CellularWorkflow] Auto-refresh not needed: nearest expiration \(nearestExpiration) is beyond \(autoLeadDays)-day lead.")
-                return RefreshAllOutcome(state: "notNeeded", refreshedCount: 0, failedCount: 0, noticeAllowed: false, nearestExpiration: nearestExpiration)
-            }
-            // 手动工作流会话进行中：本轮让路（busy），宿主静默
-            // 重试、不弹跳过条——跳过条的文案是给静默没开的，
-            // 套在这里会误导。
-            if CellularWorkflowCoordinator.shared.hasActiveSession
-            {
-                debugLog("[CellularWorkflow] Auto-refresh deferred: a manual workflow session is active.")
-                return RefreshAllOutcome(state: "busy", refreshedCount: 0, failedCount: 0, noticeAllowed: false, nearestExpiration: nearestExpiration)
-            }
-            if CellularRefreshManager.shared.wouldToggleCellularData
-            {
-                // 冷进程 Wi-Fi 快照可能还没送到、把 Wi-Fi 误判成
-                // 蜂窝（与 requiresCellularRenewal 同病）：等最多
-                // 2 秒复查，Wi-Fi 出现就不跳过。真纯蜂窝时这
-                // 2 秒只是把跳过结论推迟，宿主侧无感。
-                let settleDeadline = Date().addingTimeInterval(2)
-                while CellularRefreshManager.shared.wouldToggleCellularData && Date() < settleDeadline
-                {
-                    try? await Task.sleep(nanoseconds: 200_000_000)
-                }
-            }
-            guard !CellularRefreshManager.shared.wouldToggleCellularData else
-            {
-                debugLog("[CellularWorkflow] Auto-refresh skipped: this round would toggle cellular data.")
-                return RefreshAllOutcome(state: "skippedNoJumps", refreshedCount: 0, failedCount: 0, noticeAllowed: false, nearestExpiration: nearestExpiration)
-            }
+        let installedApps: [InstalledApp] = await context.perform {
+            InstalledApp.fetchAppsForRefreshingAll(in: context).filter { !$0.bundleIdentifier.isEmpty }
         }
 
         if installedApps.isEmpty
         {
             postEmptyCompletionNotice(nonce: nonce)
-            return RefreshAllOutcome(state: nil, refreshedCount: 0, failedCount: 0, noticeAllowed: nil, nearestExpiration: nil)
+            return 0
         }
 
         // 持有操作到完成回调为止：操作 → 完成闭包 → box → 操作，
@@ -575,8 +398,7 @@ struct RefreshAllAppsWorkflowIntent: AppIntent
         }
         let box = OperationBox()
 
-        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<RefreshAllOutcome, Error>) in
-            let isAuto = autoLeadDays != nil
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int, Error>) in
             let operation = try? AppManager.shared.backgroundRefresh(installedApps, presentsNotifications: false, refreshAttemptSource: .shortcut) { (result) in
                 box.operation = nil
                 var noticePosted = false
@@ -589,40 +411,23 @@ struct RefreshAllAppsWorkflowIntent: AppIntent
                     // 第一个失败原因（按 bundle ID 排序取，比原先
                     // 遍历字典抛第一个遇到的更稳定）、最早到期日。
                     let tally = RefreshAttempt.summarize(results: results)
-                    postCompletionNotice(tally: tally, nonce: nonce, isAuto: isAuto)
+                    postCompletionNotice(tally: tally, nonce: nonce)
                     noticePosted = true
-                    let noticeAllowed = RenewalNotificationMode.current.allows(isFailure: tally.failedCount > 0)
 
-                    // 返回/抛错口径：手动路与改前一致（全成功回
-                    // 成功数、任一失败抛第一个失败原因）；自动路
-                    // 失败转 failed 结局返回，不抛错。
+                    // 全成功回成功数、任一失败抛第一个失败原因。
                     if let firstError = tally.firstError
                     {
-                        if isAuto
-                        {
-                            continuation.resume(returning: RefreshAllOutcome(state: "failed", refreshedCount: tally.succeededCount, failedCount: tally.failedCount, noticeAllowed: noticeAllowed, nearestExpiration: [tally.earliestExpirationDate, nearestExpiration].compactMap { $0 }.min()))
-                        }
-                        else
-                        {
-                            throw firstError
-                        }
+                        throw firstError
                     }
                     else
                     {
-                        continuation.resume(returning: RefreshAllOutcome(state: isAuto ? "refreshed" : nil, refreshedCount: tally.succeededCount, failedCount: tally.failedCount, noticeAllowed: isAuto ? noticeAllowed : nil, nearestExpiration: tally.earliestExpirationDate))
+                        continuation.resume(returning: tally.succeededCount)
                     }
                 }
                 catch OperationError.noInstalledApps
                 {
-                    if isAuto
-                    {
-                        continuation.resume(returning: RefreshAllOutcome(state: "notNeeded", refreshedCount: 0, failedCount: 0, noticeAllowed: false, nearestExpiration: nil))
-                    }
-                    else
-                    {
-                        postEmptyCompletionNotice(nonce: nonce)
-                        continuation.resume(returning: RefreshAllOutcome(state: nil, refreshedCount: 0, failedCount: 0, noticeAllowed: nil, nearestExpiration: nil))
-                    }
+                    postEmptyCompletionNotice(nonce: nonce)
+                    continuation.resume(returning: 0)
                 }
                 catch
                 {
@@ -634,39 +439,20 @@ struct RefreshAllAppsWorkflowIntent: AppIntent
                         // 经过这个 catch，但它的通知已在上面发过，
                         // 靠标记跳过，不重复发。
                         CellularWorkflowCoordinator.postCompletionNotification(
-                            title: isAuto ? "静默续签未全部完成" : "WiFi续签未全部完成",
+                            title: "WiFi续签未全部完成",
                             body: "续签失败：\(CellularWorkflowCoordinator.truncatedReason(error.localizedDescription))",
                             identifier: Self.completionNoticeIdentifier(nonce: nonce),
                             isFailure: true)
                     }
-                    if isAuto
-                    {
-                        continuation.resume(returning: RefreshAllOutcome(state: "failed", refreshedCount: 0, failedCount: 0, noticeAllowed: RenewalNotificationMode.current.allows(isFailure: true), nearestExpiration: nearestExpiration))
-                    }
-                    else
-                    {
-                        continuation.resume(throwing: error)
-                    }
+                    continuation.resume(throwing: error)
                 }
             }
 
             guard let operation else
             {
-                if isAuto
-                {
-                    CellularWorkflowCoordinator.postCompletionNotification(
-                        title: "静默续签未全部完成",
-                        body: "续签失败：刷新操作未能启动",
-                        identifier: Self.completionNoticeIdentifier(nonce: nonce),
-                        isFailure: true)
-                    continuation.resume(returning: RefreshAllOutcome(state: "failed", refreshedCount: 0, failedCount: 0, noticeAllowed: RenewalNotificationMode.current.allows(isFailure: true), nearestExpiration: nearestExpiration))
-                }
-                else
-                {
-                    // 老口死在这里还忘了 resume（perform 悬空到超时）；
-                    // 本口明确抛错，让失败第一时间带原文回去。
-                    continuation.resume(throwing: NSError(domain: "SideStore", code: 2, userInfo: [NSLocalizedDescriptionKey: "刷新操作未能启动，请重试；若反复出现请把日志发给开发者。"]))
-                }
+                // 老口死在这里还忘了 resume（perform 悬空到超时）；
+                // 本口明确抛错，让失败第一时间带原文回去。
+                continuation.resume(throwing: NSError(domain: "SideStore", code: 2, userInfo: [NSLocalizedDescriptionKey: "刷新操作未能启动，请重试；若反复出现请把日志发给开发者。"]))
                 return
             }
 
@@ -684,14 +470,14 @@ struct RefreshAllAppsWorkflowIntent: AppIntent
 
     /// 按汇总发成败通知：文案组装与蜂窝工作流的
     /// pipelineDidFinish 一字对齐（成功带最早到期日、失败带
-    /// 第一个原因），标题手动 Wi-Fi、自动静默续签。
-    private static func postCompletionNotice(tally: (appResults: [RefreshAttempt.AppResult], succeededCount: Int, failedCount: Int, firstError: Error?, earliestExpirationDate: Date?), nonce: String?, isAuto: Bool)
+    /// 第一个原因）。
+    private static func postCompletionNotice(tally: (appResults: [RefreshAttempt.AppResult], succeededCount: Int, failedCount: Int, firstError: Error?, earliestExpirationDate: Date?), nonce: String?)
     {
         let title: String
         var body: String
         if tally.failedCount == 0
         {
-            title = isAuto ? "静默续签已完成" : "WiFi续签已完成"
+            title = "WiFi续签已完成"
             body = "成功 \(tally.succeededCount) 个"
             if let earliestExpiration = tally.earliestExpirationDate
             {
@@ -700,7 +486,7 @@ struct RefreshAllAppsWorkflowIntent: AppIntent
         }
         else
         {
-            title = isAuto ? "静默续签未全部完成" : "WiFi续签未全部完成"
+            title = "WiFi续签未全部完成"
             body = "成功 \(tally.succeededCount) 个，失败 \(tally.failedCount) 个"
             if let firstFailureReason = tally.firstError?.localizedDescription
             {

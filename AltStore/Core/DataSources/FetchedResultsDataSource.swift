@@ -137,6 +137,45 @@ open class FetchedResultsDataSource<ContentType: NSManagedObject, CellType: UIVi
         refreshItemCount()
     }
     private func reload() { (contentView as? UICollectionView)?.reloadData(); (contentView as? UITableView)?.reloadData() }
+
+    /// Plan-B reload with a FLIP move animation (Ann
+    /// 2026-12-09): the wholesale reload stays (it is
+    /// what keeps the batch-update ledger from
+    /// crashing), but cards whose position changed
+    /// slide from their old spot to the new one
+    /// instead of hard-cutting. Capture visible cell
+    /// frames by object identity, reload, then offset
+    /// moved cells back and animate to identity.
+    /// Insert/delete get no animation.
+    private func reloadWithMoveAnimation()
+    {
+        guard let collectionView = contentView as? UICollectionView, collectionView.window != nil else
+        {
+            reload()
+            return
+        }
+        var oldFrames: [NSManagedObjectID: CGRect] = [:]
+        for indexPath in collectionView.indexPathsForVisibleItems
+        {
+            guard let cell = collectionView.cellForItem(at: indexPath) else { continue }
+            let item = self.item(at: indexPath)
+            oldFrames[item.objectID] = cell.frame
+        }
+        collectionView.reloadData()
+        collectionView.layoutIfNeeded()
+        for indexPath in collectionView.indexPathsForVisibleItems
+        {
+            guard let cell = collectionView.cellForItem(at: indexPath) else { continue }
+            let item = self.item(at: indexPath)
+            guard let oldFrame = oldFrames[item.objectID] else { continue }
+            let dy = oldFrame.minY - cell.frame.minY
+            guard abs(dy) > 1 else { continue }
+            cell.transform = CGAffineTransform(translationX: 0, y: dy)
+            UIView.animate(withDuration: 0.35, delay: 0, options: [.curveEaseInOut, .allowUserInteraction]) {
+                cell.transform = .identity
+            }
+        }
+    }
     private func refreshItemCount() {
         guard let sections = fetchedResultsController.sections else {
             itemCount = 0
@@ -227,7 +266,7 @@ open class FetchedResultsDataSource<ContentType: NSManagedObject, CellType: UIVi
             // resync wholesale; no transaction to close.
             if forkHasPendingReload {
                 forkHasPendingReload = false
-                reload()
+                reloadWithMoveAnimation()
             }
             return
         }

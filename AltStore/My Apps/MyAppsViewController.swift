@@ -2892,7 +2892,7 @@ extension MyAppsViewController
         }
     }
 
-    override func collectionView(_ collectionView: UICollectionView, contextMenuInteraction interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration, animator: UIContextMenuInteractionAnimating?)
+    override func collectionView(_ collectionView: UICollectionView, willEndContextMenuInteractionWithConfiguration configuration: UIContextMenuConfiguration, animator: UIContextMenuInteractionAnimating?)
     {
         guard let pending = self.pendingContextMenuAction else { return }
         self.pendingContextMenuAction = nil

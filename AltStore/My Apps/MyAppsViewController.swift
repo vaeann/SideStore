@@ -45,6 +45,9 @@ class MyAppsViewController: UICollectionViewController
 
     // State
     private var isRefreshingAllApps = false
+    /// Action deferred until the context menu finishes
+    /// dismissing (see willEndFor below).
+    private var pendingContextMenuAction: (() -> Void)?
     private var refreshGroup: RefreshGroup?
     private var sideloadingProgress: Progress?
     private var dropDestinationIndexPath: IndexPath?
@@ -2542,16 +2545,19 @@ extension MyAppsViewController
         let openMenu = UIMenu(title: "", options: .displayInline, children: [openAction])
         
         let refreshAction = UIAction(title: NSLocalizedString("Refresh", comment: ""), image: UIImage(systemName: "arrow.clockwise")) { (action) in
-            // Let the context menu's card settle back before the
-            // row reconfigures into its progress state, or the
-            // card flashes blank mid-animation (Ann 2026-12-08).
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                self.refresh(installedApp)
-            }
+            // Defer until the context menu's dismissal
+            // animation completes (willEndFor below): the
+            // row reconfiguring into its progress state
+            // mid-dismissal made the card flash blank for
+            // a beat — a fixed 0.35s delay and a snapshot
+            // dismissal preview both left the flash
+            // (Ann's frame capture 2026-12-09: menu gone,
+            // card normal, card blank, card at 6%).
+            self.deferUntilContextMenuDismissed { self.refresh(installedApp) }
         }
         
         let resignAction = UIAction(title: NSLocalizedString("Resign", comment: ""), image: UIImage(systemName: "signature")) { (action) in
-            self.resign(installedApp)
+            self.deferUntilContextMenuDismissed { self.resign(installedApp) }
         }
         
         let reinstallFromCacheAction = UIAction(title: NSLocalizedString("From Cache", comment: ""), image: UIImage(systemName: "signature")) { (action) in
@@ -2873,6 +2879,33 @@ extension MyAppsViewController
         return preview
     }
     
+    /// Runs `action` after the context menu dismissal
+    /// animation completes. Fallback timer covers the
+    /// menu already being gone when the action fires.
+    private func deferUntilContextMenuDismissed(_ action: @escaping () -> Void)
+    {
+        self.pendingContextMenuAction = action
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            guard let pending = self?.pendingContextMenuAction else { return }
+            self?.pendingContextMenuAction = nil
+            pending()
+        }
+    }
+
+    override func collectionView(_ collectionView: UICollectionView, contextMenuInteraction interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration, animator: UIContextMenuInteractionAnimating?)
+    {
+        guard let pending = self.pendingContextMenuAction else { return }
+        self.pendingContextMenuAction = nil
+        if let animator
+        {
+            animator.addCompletion { pending() }
+        }
+        else
+        {
+            pending()
+        }
+    }
+
     override func collectionView(_ collectionView: UICollectionView, previewForDismissingContextMenuWithConfiguration configuration: UIContextMenuConfiguration) -> UITargetedPreview?
     {
         guard let indexPath = configuration.identifier as? NSIndexPath else { return nil }

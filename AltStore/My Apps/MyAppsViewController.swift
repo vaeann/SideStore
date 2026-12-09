@@ -2906,48 +2906,6 @@ extension MyAppsViewController
         }
     }
 
-    override func collectionView(_ collectionView: UICollectionView, previewForDismissingContextMenuWithConfiguration configuration: UIContextMenuConfiguration) -> UITargetedPreview?
-    {
-        guard let indexPath = configuration.identifier as? NSIndexPath else { return nil }
-        guard let cell = collectionView.cellForItem(at: indexPath as IndexPath) as? InstalledAppCollectionViewCell else { return nil }
-
-        // Ann (2026-12-09): dismissing with the live
-        // bannerView as the preview made the card vanish
-        // for a beat when Refresh was tapped — the system
-        // lifts the actual view out of the cell for the
-        // return animation, leaving the row empty until
-        // it lands. Dismiss with a snapshot instead, so
-        // the real card never leaves its row.
-        let banner = cell.bannerView!
-        // Hide the expiry pill for the snapshot only
-        // (Ann 2026-12-09): the returning snapshot fades
-        // over the real card, which by then shows
-        // progress instead of the green pill — the pill
-        // in the snapshot read as a green ghost flash.
-        let pillWasHidden = banner.button.isHidden
-        let labelWasHidden = banner.buttonLabel.isHidden
-        banner.button.isHidden = true
-        banner.buttonLabel.isHidden = true
-        let renderer = UIGraphicsImageRenderer(bounds: banner.bounds)
-        let image = renderer.image { _ in
-            // afterScreenUpdates: true so the hidden pill
-            // is actually out of the rendered snapshot;
-            // false drew the stale layer tree and the
-            // green ghost stayed (Ann 2026-12-09).
-            banner.drawHierarchy(in: banner.bounds, afterScreenUpdates: true)
-        }
-        banner.button.isHidden = pillWasHidden
-        banner.buttonLabel.isHidden = labelWasHidden
-        let snapshot = UIImageView(image: image)
-        snapshot.frame = banner.frame
-
-        let parameters = UIPreviewParameters()
-        parameters.backgroundColor = .clear
-        parameters.visiblePath = UIBezierPath(roundedRect: banner.bounds, cornerRadius: banner.layer.cornerRadius)
-
-        let target = UIPreviewTarget(container: cell, center: banner.center)
-        return UITargetedPreview(view: snapshot, parameters: parameters, target: target)
-    }
     #endif
 }
 

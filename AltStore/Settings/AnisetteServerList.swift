@@ -51,6 +51,43 @@ final class AnisetteViewModel: ObservableObject {
     @Published var isLoading: Bool = false
     @Published var errorMessage: String? = nil
     @Published var isNoInternet: Bool = false
+    // Connectivity probe results by address (Ann
+    // 2026-12-09): nil = not checked yet.
+    @Published var connectivity: [String: Int?] = [:]
+    @Published var isCheckingConnectivity = false
+
+    /// Probe every listed server's /v3/client_info
+    /// concurrently, 5s timeout each. Value is the
+    /// round-trip in ms, or nil when unreachable.
+    @MainActor
+    func checkConnectivity() async {
+        guard !isCheckingConnectivity else { return }
+        isCheckingConnectivity = true
+        defer { isCheckingConnectivity = false }
+        let addresses = items.map(\.address)
+        await withTaskGroup(of: (String, Int?).self) { group in
+            for address in addresses {
+                group.addTask {
+                    guard let base = URL(string: address) else { return (address, nil) }
+                    var request = URLRequest(url: base.appendingPathComponent("v3").appendingPathComponent("client_info"))
+                    request.timeoutInterval = 5
+                    let start = Date()
+                    do {
+                        let (_, response) = try await URLSession.shared.data(for: request)
+                        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                            return (address, nil)
+                        }
+                        return (address, Int(Date().timeIntervalSince(start) * 1000))
+                    } catch {
+                        return (address, nil)
+                    }
+                }
+            }
+            for await (address, ms) in group {
+                connectivity[address] = ms
+            }
+        }
+    }
 
     var hasHiddenItems: Bool {
         items.contains(where: \.isHidden)
@@ -234,13 +271,16 @@ final class AnisetteViewModel: ObservableObject {
     }
 }
 
+extension URL: @retroactive Identifiable {
+    public var id: String { absoluteString }
+}
+
 struct AnisetteServersView: View {
     @ObservedObject private var themeManager = ThemeManager.shared
     @Environment(\.presentationMode) var presentationMode
     @StateObject private var viewModel = AnisetteViewModel()
     @State private var selectedServerURL: String = ""
     @State private var showingFileImporter = false
-    @State private var showingShareSheet = false
     @State private var exportFileURL: URL? = nil
     @State private var isEditingURL = false
     @State private var editingURLText: String = ""
@@ -363,6 +403,26 @@ struct AnisetteServersView: View {
 
                                 Spacer()
 
+                                if let ms = viewModel.connectivity[item.address] {
+                                    if let ms {
+                                        HStack(spacing: 4) {
+                                            Circle()
+                                                .fill(ms > 2000 ? Color.yellow : Color.green)
+                                                .frame(width: 8, height: 8)
+                                            Text("\(ms)ms")
+                                                .font(.caption2.monospacedDigit())
+                                                .foregroundColor(.secondary)
+                                        }
+                                    } else {
+                                        Circle()
+                                            .fill(Color.red)
+                                            .frame(width: 8, height: 8)
+                                    }
+                                } else if viewModel.isCheckingConnectivity {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                }
+
                                 if selectedServerURL == item.address {
                                     Image(systemName: "checkmark")
                                         .font(.body.weight(.semibold))
@@ -420,18 +480,16 @@ struct AnisetteServersView: View {
                             Task {
                                 if let url = await viewModel.exportCatalog(unmodified: false) {
                                     exportFileURL = url
-                                    showingShareSheet = true
                                 }
                             }
                         } label: {
-                            Label("Export Current", systemImage: "square.and.arrow.up")
+                            Label("导出服务器列表", systemImage: "square.and.arrow.up")
                         }
 
                         SwiftUI.Button {
                             Task {
                                 if let url = await viewModel.exportCatalog(unmodified: true) {
                                     exportFileURL = url
-                                    showingShareSheet = true
                                 }
                             }
                         } label: {
@@ -471,11 +529,10 @@ struct AnisetteServersView: View {
                             Task {
                                 if let url = await viewModel.exportCatalog(unmodified: false) {
                                     exportFileURL = url
-                                    showingShareSheet = true
                                 }
                             }
                         } label: {
-                            Label("Export Current", systemImage: "square.and.arrow.up")
+                            Label("导出服务器列表", systemImage: "square.and.arrow.up")
                         }
 
                         if viewModel.isOfflineMode {
@@ -483,8 +540,7 @@ struct AnisetteServersView: View {
                                 Task {
                                     if let url = await viewModel.exportCatalog(unmodified: true) {
                                         exportFileURL = url
-                                        showingShareSheet = true
-                                    }
+                                        }
                                 }
                             } label: {
                                 Label("Export Original", systemImage: "doc.on.doc")
@@ -570,10 +626,19 @@ struct AnisetteServersView: View {
                 #endif
                 .refreshable {
                     await viewModel.fetchServers(forceRemote: true)
+                    await viewModel.checkConnectivity()
                 }
         .navigationTitle("Anisette Servers")
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
+                SwiftUI.Button {
+                    Task { await viewModel.checkConnectivity() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .rotationEffect(.degrees(viewModel.isCheckingConnectivity ? 360 : 0))
+                        .animation(viewModel.isCheckingConnectivity ? .linear(duration: 1).repeatForever(autoreverses: false) : .default, value: viewModel.isCheckingConnectivity)
+                }
+                .disabled(viewModel.isCheckingConnectivity)
                 if viewModel.isOfflineMode {
                     SwiftUI.Button {
                         showingClearAlert = true
@@ -582,35 +647,15 @@ struct AnisetteServersView: View {
                             .foregroundColor(.red)
                     }
                     .tint(.red)
-                } else {
-                    SwiftUI.Button {
-                        #if !os(tvOS)
-                        showingFileImporter = true
-                        #else
-                        if let topVC = UIApplication.shared.topViewController() {
-                            TVWebFileTransferManager.shared.startImport(
-                                acceptedExtensions: ["json"],
-                                title: "Import Anisette Servers JSON",
-                                presentingVC: topVC
-                            ) { fileURL in
-                                guard let fileURL = fileURL else { return }
-                                if let data = try? Data(contentsOf: fileURL) {
-                                    DispatchQueue.main.async {
-                                        pendingImportData = data
-                                        pendingImportName = fileURL.lastPathComponent
-                                        showingImportAlert = true
-                                    }
-                                }
-                            }
-                        }
-                        #endif
-                    } label: {
-                        Image(systemName: "doc.badge.plus")
-                    }
                 }
-
                 #if !os(tvOS)
                 Menu {
+                    SwiftUI.Button {
+                        showingFileImporter = true
+                    } label: {
+                        Label("导入服务器列表", systemImage: "doc.badge.plus")
+                    }
+
                     if viewModel.hasHiddenItems {
                         SwiftUI.Button {
                             viewModel.showHiddenServers.toggle()
@@ -623,11 +668,10 @@ struct AnisetteServersView: View {
                         Task {
                             if let url = await viewModel.exportCatalog(unmodified: false) {
                                 exportFileURL = url
-                                showingShareSheet = true
                             }
                         }
                     } label: {
-                        Label("Export Current", systemImage: "square.and.arrow.up")
+                        Label("导出服务器列表", systemImage: "square.and.arrow.up")
                     }
 
                     if viewModel.isOfflineMode {
@@ -635,7 +679,6 @@ struct AnisetteServersView: View {
                             Task {
                                 if let url = await viewModel.exportCatalog(unmodified: true) {
                                     exportFileURL = url
-                                    showingShareSheet = true
                                 }
                             }
                         } label: {
@@ -739,10 +782,8 @@ struct AnisetteServersView: View {
         } message: {
             Text("This will replace your current server catalog with the servers from '\(pendingImportName ?? "selected file")'. Do you want to proceed?")
         }
-        .sheet(isPresented: $showingShareSheet) {
-            if let fileURL = exportFileURL {
-                ActivityViewController(activityItems: [fileURL])
-            }
+        .sheet(item: $exportFileURL) { fileURL in
+            ActivityViewController(activityItems: [fileURL])
         }
         .task {
             let active = selected ?? UserDefaults.standard.menuAnisetteURL
@@ -750,6 +791,7 @@ struct AnisetteServersView: View {
                 selectedServerURL = active
             }
             await viewModel.fetchServers()
+            await viewModel.checkConnectivity()
         }
     }
 }

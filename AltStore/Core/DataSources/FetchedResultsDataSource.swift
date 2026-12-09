@@ -154,19 +154,34 @@ open class FetchedResultsDataSource<ContentType: NSManagedObject, CellType: UIVi
             reload()
             return
         }
+        // Visible index paths are global (composite
+        // sections); translate to this child's local
+        // space and bounds-check before touching the
+        // fetched results — an untranslated section
+        // crashed with "no section at index 1"
+        // (Ann's device, 2026-12-09).
+        func localItem(at globalIndexPath: IndexPath) -> ContentType?
+        {
+            guard let local = self.localIndexPath(for: globalIndexPath),
+                  let sections = fetchedResultsController.sections,
+                  local.section < sections.count,
+                  local.item < sections[local.section].numberOfObjects
+            else { return nil }
+            return self.item(at: local)
+        }
         var oldFrames: [NSManagedObjectID: CGRect] = [:]
         for indexPath in collectionView.indexPathsForVisibleItems
         {
-            guard let cell = collectionView.cellForItem(at: indexPath) else { continue }
-            let item = self.item(at: indexPath)
+            guard let cell = collectionView.cellForItem(at: indexPath),
+                  let item = localItem(at: indexPath) else { continue }
             oldFrames[item.objectID] = cell.frame
         }
         collectionView.reloadData()
         collectionView.layoutIfNeeded()
         for indexPath in collectionView.indexPathsForVisibleItems
         {
-            guard let cell = collectionView.cellForItem(at: indexPath) else { continue }
-            let item = self.item(at: indexPath)
+            guard let cell = collectionView.cellForItem(at: indexPath),
+                  let item = localItem(at: indexPath) else { continue }
             guard let oldFrame = oldFrames[item.objectID] else { continue }
             let dy = oldFrame.minY - cell.frame.minY
             guard abs(dy) > 1 else { continue }

@@ -313,10 +313,24 @@ class MyAppsViewController: UICollectionViewController
     private static func hostAlternateIcon(for cell: InstalledAppCollectionViewCell) -> UIImage?
     {
         guard Source.isCombinedBuild,
-              cell.bundleIdentifier == Bundle.Info.appbundleIdentifier,
+              let bundleID = cell.bundleIdentifier,
+              bundleID.hasPrefix(Bundle.Info.appbundleIdentifier),
               let name = UIApplication.shared.alternateIconName
         else { return nil }
-        return UIImage(named: name + "Preview")
+        if let image = UIImage(named: name + "Preview", in: Bundle.main, compatibleWith: nil)
+        {
+            return image
+        }
+        // Fallback: the alternate icon file in the host bundle.
+        let icons = Bundle.main.infoDictionary?["CFBundleIcons"] as? [String: Any]
+        let alternates = icons?["CFBundleAlternateIcons"] as? [String: Any]
+        let entry = alternates?[name] as? [String: Any]
+        if let files = entry?["CFBundleIconFiles"] as? [String], let file = files.last,
+           let path = Bundle.main.path(forResource: file + "@3x", ofType: "png") ?? Bundle.main.path(forResource: file + "@2x", ofType: "png")
+        {
+            return UIImage(contentsOfFile: path)
+        }
+        return nil
     }
 
     private func applyServerStatus(to header: InstalledAppsCollectionHeaderView)
@@ -412,7 +426,7 @@ class MyAppsViewController: UICollectionViewController
             }
             guard let self, self.serverStatusGeneration == generation else { return }
             let name = servers.first(where: { $0.address == address })?.name ?? URL(string: address)?.host ?? address
-            render(dotColor: .systemRed, text: name)
+            render(dotColor: .systemRed, text: name + "\u{1}超时")
         }
     }
 

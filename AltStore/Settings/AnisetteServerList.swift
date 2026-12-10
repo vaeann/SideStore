@@ -62,6 +62,7 @@ final class AnisetteViewModel: ObservableObject {
         return decoded
     }()
     @Published var isCheckingConnectivity = false
+    @Published var pendingConnectivity: Set<String> = []
 
     /// Probe every listed server's /v3/client_info
     /// concurrently, 5s timeout each. Value is the
@@ -80,6 +81,7 @@ final class AnisetteViewModel: ObservableObject {
         isCheckingConnectivity = true
         defer { isCheckingConnectivity = false }
         let addresses = items.map(\.address)
+        pendingConnectivity = Set(addresses)
         await withTaskGroup(of: (String, Int?).self) { group in
             for address in addresses {
                 group.addTask {
@@ -88,6 +90,7 @@ final class AnisetteViewModel: ObservableObject {
             }
             for await (address, ms) in group {
                 connectivity[address] = ms
+                pendingConnectivity.remove(address)
             }
             if let data = try? JSONEncoder().encode(connectivity) {
                 UserDefaults.standard.set(data, forKey: "AnisetteConnectivity.cachedResults")
@@ -381,6 +384,14 @@ struct AnisetteServersView: View {
                             UserDefaults.standard.synchronize()
                         } label: {
                             HStack(spacing: 12) {
+                                // Checkmark in a reserved left slot,
+                                // like ringtone picker (Ann 2026-12-10).
+                                Image(systemName: "checkmark")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundColor(Color(uiColor: themeManager.primaryColor))
+                                    .frame(width: 20)
+                                    .opacity(selectedServerURL == item.address ? 1 : 0)
+
                                 Text("#\(index + 1)")
                                     .font(.subheadline.monospacedDigit().weight(.bold))
                                     .foregroundColor(.secondary)
@@ -409,7 +420,11 @@ struct AnisetteServersView: View {
 
                                 Spacer()
 
-                                if let ms = viewModel.connectivity[item.address] {
+                                Group {
+                                if viewModel.pendingConnectivity.contains(item.address) {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                } else if let ms = viewModel.connectivity[item.address] {
                                     if let ms {
                                         HStack(spacing: 4) {
                                             Circle()
@@ -420,20 +435,22 @@ struct AnisetteServersView: View {
                                                 .foregroundColor(.secondary)
                                         }
                                     } else {
-                                        Circle()
-                                            .fill(Color.red)
-                                            .frame(width: 8, height: 8)
+                                        HStack(spacing: 4) {
+                                            Circle()
+                                                .fill(Color.red)
+                                                .frame(width: 8, height: 8)
+                                            Text("超时")
+                                                .font(.caption2)
+                                                .foregroundColor(.secondary)
+                                        }
                                     }
                                 } else if viewModel.isCheckingConnectivity {
                                     ProgressView()
                                         .controlSize(.small)
                                 }
-
-                                if selectedServerURL == item.address {
-                                    Image(systemName: "checkmark")
-                                        .font(.body.weight(.semibold))
-                                        .foregroundColor(Color(uiColor: themeManager.primaryColor))
                                 }
+                                .frame(width: 76, alignment: .leading)
+
                             }
                             .opacity(item.isHidden ? 0.6 : 1.0)
                             .contentShape(Rectangle())
@@ -640,9 +657,11 @@ struct AnisetteServersView: View {
                 SwiftUI.Button {
                     Task { await viewModel.checkConnectivity(manual: true) }
                 } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .rotationEffect(.degrees(viewModel.isCheckingConnectivity ? 360 : 0))
-                        .animation(viewModel.isCheckingConnectivity ? .linear(duration: 1).repeatForever(autoreverses: false) : .default, value: viewModel.isCheckingConnectivity)
+                    if viewModel.isCheckingConnectivity {
+                        ProgressView()
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                    }
                 }
                 .disabled(viewModel.isCheckingConnectivity)
                 if viewModel.isOfflineMode {

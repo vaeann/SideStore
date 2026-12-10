@@ -17,6 +17,7 @@ final class InstalledAppsCollectionHeaderView: UICollectionReusableView
     let serverStatusLabel: UILabel
     let serverStatusSpinner: UIActivityIndicatorView
     var onServerStatusTap: (() -> Void)?
+    var serverStatusLabelLeading: NSLayoutConstraint!
     
     override init(frame: CGRect)
     {
@@ -37,6 +38,7 @@ final class InstalledAppsCollectionHeaderView: UICollectionReusableView
         self.serverStatusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         self.serverStatusSpinner = UIActivityIndicatorView(style: .medium)
+        self.serverStatusSpinner.transform = CGAffineTransform(scaleX: 0.7, y: 0.7)
         self.serverStatusSpinner.translatesAutoresizingMaskIntoConstraints = false
         self.serverStatusSpinner.hidesWhenStopped = true
 
@@ -57,7 +59,8 @@ final class InstalledAppsCollectionHeaderView: UICollectionReusableView
         NSLayoutConstraint.activate([self.textLabel.leadingAnchor.constraint(equalTo: self.layoutMarginsGuide.leadingAnchor),
                                      self.textLabel.bottomAnchor.constraint(equalTo: self.bottomAnchor, constant: -6)])
         
-        NSLayoutConstraint.activate([self.serverStatusLabel.leadingAnchor.constraint(equalTo: self.textLabel.trailingAnchor, constant: 10),
+        self.serverStatusLabelLeading = self.serverStatusLabel.leadingAnchor.constraint(equalTo: self.textLabel.trailingAnchor, constant: 10)
+        NSLayoutConstraint.activate([self.serverStatusLabelLeading,
                                      self.serverStatusLabel.centerYAnchor.constraint(equalTo: self.textLabel.centerYAnchor),
                                      self.serverStatusLabel.trailingAnchor.constraint(lessThanOrEqualTo: self.button.leadingAnchor, constant: -8)])
 

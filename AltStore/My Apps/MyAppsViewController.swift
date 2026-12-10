@@ -88,6 +88,7 @@ class MyAppsViewController: UICollectionViewController
     // header (Ann 2026-12-09, plan B).
     private var serverStatusText: NSAttributedString?
     private var serverStatusGeneration = 0
+    private var serverStatusProbing = false
 
     // Row progress (Ann 2026-12-05): install/update/refresh
     // progress is drawn on each app's own row — a tint fill
@@ -305,6 +306,49 @@ class MyAppsViewController: UICollectionViewController
     /// the list from the current server until one
     /// answers and show that one; the spinner covers
     /// the walking. On-device mode shows as itself.
+    /// Spinner takes the dot's place while probing
+    /// (Ann 2026-12-10): old name stays, no overlap.
+    /// Combined build: the host card follows the
+    /// desktop icon choice (Ann 2026-12-10).
+    private static func hostAlternateIcon(for cell: InstalledAppCollectionViewCell) -> UIImage?
+    {
+        guard Source.isCombinedBuild,
+              cell.bundleIdentifier == Bundle.Info.appbundleIdentifier,
+              let name = UIApplication.shared.alternateIconName
+        else { return nil }
+        return UIImage(named: name + "Preview")
+    }
+
+    private func applyServerStatus(to header: InstalledAppsCollectionHeaderView)
+    {
+        if self.serverStatusProbing
+        {
+            if let text = self.serverStatusText
+            {
+                let stripped = NSMutableAttributedString(attributedString: text)
+                if stripped.string.hasPrefix("● ")
+                {
+                    stripped.deleteCharacters(in: NSRange(location: 0, length: 2))
+                }
+                header.serverStatusLabel.attributedText = stripped
+                header.serverStatusLabel.isHidden = false
+            }
+            else
+            {
+                header.serverStatusLabel.isHidden = true
+            }
+            header.serverStatusLabelLeading.constant = 30
+            header.serverStatusSpinner.startAnimating()
+        }
+        else
+        {
+            header.serverStatusSpinner.stopAnimating()
+            header.serverStatusLabelLeading.constant = 10
+            header.serverStatusLabel.attributedText = self.serverStatusText
+            header.serverStatusLabel.isHidden = self.serverStatusText == nil
+        }
+    }
+
     private func refreshServerStatus(manual: Bool = false)
     {
         let key = "AnisetteConnectivity.lastAppsPageCheck"
@@ -327,13 +371,12 @@ class MyAppsViewController: UICollectionViewController
                 attributes: [.foregroundColor: UIColor.secondaryLabel, .font: UIFont.systemFont(ofSize: 13)]
             ))
             self.serverStatusText = attributed
+            self.serverStatusProbing = false
             UserDefaults.standard.set([text, dotColor == .systemGreen ? "green" : dotColor == .systemYellow ? "yellow" : "red"],
                                       forKey: "AnisetteConnectivity.cachedAppsStatus")
             if let header = self.collectionView.supplementaryView(forElementKind: UICollectionView.elementKindSectionHeader, at: IndexPath(item: 0, section: Section.activeApps.rawValue)) as? InstalledAppsCollectionHeaderView
             {
-                header.serverStatusSpinner.stopAnimating()
-                header.serverStatusLabel.attributedText = attributed
-                header.serverStatusLabel.isHidden = false
+                self.applyServerStatus(to: header)
             }
         }
 
@@ -345,10 +388,10 @@ class MyAppsViewController: UICollectionViewController
 
         let address = UserDefaults.standard.menuAnisetteURL
         guard !address.isEmpty else { return }
+        self.serverStatusProbing = true
         if let header = self.collectionView.supplementaryView(forElementKind: UICollectionView.elementKindSectionHeader, at: IndexPath(item: 0, section: Section.activeApps.rawValue)) as? InstalledAppsCollectionHeaderView
         {
-            header.serverStatusLabel.isHidden = true
-            header.serverStatusSpinner.startAnimating()
+            self.applyServerStatus(to: header)
         }
         Task { @MainActor [weak self] in
             let servers = await AnisetteServersManager.shared.loadLocalServers().filter { !$0.isHidden }
@@ -1181,7 +1224,7 @@ private extension MyAppsViewController
         }
         dataSource.prefetchCompletionHandler = { (cell, image, indexPath, error) in
             let cell = cell as! InstalledAppCollectionViewCell
-            cell.bannerView.iconImageView.image = image
+            cell.bannerView.iconImageView.image = Self.hostAlternateIcon(for: cell) ?? image
             cell.bannerView.iconImageView.isIndicatingActivity = false
         }
 
@@ -1261,7 +1304,7 @@ private extension MyAppsViewController
         }
         dataSource.prefetchCompletionHandler = { (cell, image, indexPath, error) in
             let cell = cell as! InstalledAppCollectionViewCell
-            cell.bannerView.iconImageView.image = image
+            cell.bannerView.iconImageView.image = Self.hostAlternateIcon(for: cell) ?? image
             cell.bannerView.iconImageView.isIndicatingActivity = false
         }
         
@@ -2529,8 +2572,7 @@ extension MyAppsViewController
                     baseTitle = NSLocalizedString("Active", comment: "")
                 }
                 headerView.textLabel.text = baseTitle + " · \(self.activeAppsDataSource.itemCount)"
-                headerView.serverStatusLabel.attributedText = self.serverStatusText
-                headerView.serverStatusLabel.isHidden = self.serverStatusText == nil
+                self.applyServerStatus(to: headerView)
                 headerView.onServerStatusTap = { [weak self] in
                     guard let self else { return }
                     let hosting = UIHostingController(rootView: NavigationView { AnisetteServersView() })
@@ -2974,11 +3016,22 @@ extension MyAppsViewController
         guard let cell = collectionView.cellForItem(at: indexPath as IndexPath) as? InstalledAppCollectionViewCell else { return nil }
         
         let parameters = UIPreviewParameters()
-        parameters.backgroundColor = .clear
+        parameters.backgroundColor = .systemBackground
         parameters.visiblePath = UIBezierPath(roundedRect: cell.bannerView.bounds, cornerRadius: cell.bannerView.layer.cornerRadius)
-        
-        let preview = UITargetedPreview(view: cell.bannerView, parameters: parameters)
-        return preview
+
+        // Opaque snapshot preview (Ann 2026-12-10): the
+        // real translucent card lets the system dimming
+        // show through and darkens with the background.
+        let renderer = UIGraphicsImageRenderer(bounds: cell.bannerView.bounds)
+        let snapshot = renderer.image { _ in
+            UIColor.systemBackground.setFill()
+            UIRectFill(cell.bannerView.bounds)
+            cell.bannerView.drawHierarchy(in: cell.bannerView.bounds, afterScreenUpdates: false)
+        }
+        let snapshotView = UIImageView(image: snapshot)
+        snapshotView.frame = cell.bannerView.bounds
+        let target = UIPreviewTarget(container: cell, center: cell.bannerView.center)
+        return UITargetedPreview(view: snapshotView, parameters: parameters, target: target)
     }
 
     /// Dismissal preview reuses the highlighting
@@ -2987,7 +3040,13 @@ extension MyAppsViewController
     /// instead of flying out and back.
     override func collectionView(_ collectionView: UICollectionView, previewForDismissingContextMenuWithConfiguration configuration: UIContextMenuConfiguration) -> UITargetedPreview?
     {
-        return self.collectionView(collectionView, previewForHighlightingContextMenuWithConfiguration: configuration)
+        guard let indexPath = configuration.identifier as? NSIndexPath else { return nil }
+        guard let cell = collectionView.cellForItem(at: indexPath as IndexPath) as? InstalledAppCollectionViewCell else { return nil }
+
+        let parameters = UIPreviewParameters()
+        parameters.backgroundColor = .clear
+        parameters.visiblePath = UIBezierPath(roundedRect: cell.bannerView.bounds, cornerRadius: cell.bannerView.layer.cornerRadius)
+        return UITargetedPreview(view: cell.bannerView, parameters: parameters)
     }
     
     /// Runs `action` after the context menu dismissal

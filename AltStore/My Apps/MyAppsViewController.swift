@@ -3005,6 +3005,23 @@ extension MyAppsViewController
 
     func collectionView(_ collectionView: UICollectionView, willEndContextMenuInteractionWithConfiguration configuration: UIContextMenuConfiguration, animator: UIContextMenuInteractionAnimating?)
     {
+        // Dismissal fade-in (Ann 2026-12-10): the real
+        // card fades in as the lifted preview lands,
+        // softening the shrink ghost. Expansion keeps
+        // the system lift untouched.
+        if let indexPath = configuration.identifier as? NSIndexPath,
+           let cell = collectionView.cellForItem(at: indexPath as IndexPath) as? InstalledAppCollectionViewCell
+        {
+            cell.bannerView.alpha = 0
+            if let animator
+            {
+                animator.addAnimations { cell.bannerView.alpha = 1 }
+            }
+            else
+            {
+                cell.bannerView.alpha = 1
+            }
+        }
         guard let pending = self.pendingContextMenuAction else { return }
         self.pendingContextMenuAction = nil
         if let animator

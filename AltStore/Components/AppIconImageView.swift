@@ -82,8 +82,9 @@ class AppIconImageView: UIImageView
         switch self.style
         {
         case .icon:
-            // Based off of 60pt icon having 12pt radius.
-            let radius = self.bounds.height / 5
+            // LC banner icon radius (Ann 2026-12-10):
+            // 16pt on a 60pt icon, continuous curve.
+            let radius = self.bounds.height * 16 / 60
             self.layer.cornerRadius = radius
             
         case .circular:

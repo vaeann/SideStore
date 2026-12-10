@@ -627,7 +627,7 @@ private extension AppBannerView
             // 2026-12-10): the context-menu dismissal
             // ghost fades with the card instead of
             // shrinking as an opaque capsule.
-            self.backgroundEffectView.backgroundColor = tintColor.withAlphaComponent(0.5)
+            self.backgroundEffectView.backgroundColor = tintColor?.withAlphaComponent(0.5)
             
         case .source:
             self.directionalLayoutMargins.trailing = 20

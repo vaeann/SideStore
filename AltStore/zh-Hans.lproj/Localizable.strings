@@ -634,7 +634,7 @@
 "Disable URL Response Caching" = "禁用 URL 响应缓存";
 "Disabled" = "已禁用";
 "Disabled Device '%@'" = "已停用设备“%@”";
-"Disconnected" = "已断开连接";
+"Disconnected" = "未连接";
 "Discovered Interfaces (%@)" = "发现的接口（%@）";
 "Discovered Interfaces (%d)" = "发现的网络接口（%d）";
 "Discovering Bonjour…" = "正在发现 Bonjour 服务…";
@@ -1059,7 +1059,7 @@
 "Linked Libraries (%@)" = "链接的库（%@）";
 "Linked Libraries (%d)" = "链接的动态库（%d）";
 "Load Only" = "仅加载";
-"Loaded (Connection down)" = "已加载（连接已断开）";
+"Loaded" = "已加载";
 "Loaded fetched data into overrides!" = "已将获取的数据写入自定义覆盖配置！";
 "Loading Cache..." = "正在加载缓存…";
 "Loading apps…" = "正在加载应用…";
@@ -1211,7 +1211,7 @@
 "Not Available" = "不可用";
 "Not Configured" = "未配置";
 "Not Found" = "未找到";
-"Not Mounted (JIT unavailable)" = "未挂载（无法使用 JIT）";
+"Not Mounted" = "未挂载";
 "Note: " = "备注：";
 "Nothing to rotate." = "没有日志需要轮换。";
 "Notice" = "提示";
@@ -1387,7 +1387,7 @@
 "Raw Inspection" = "原始内容检查";
 "Raw JSON" = "原始 JSON";
 "Raw Type Identifier" = "原始类型标识符";
-"Reachable" = "可访问";
+"Reachable" = "可达";
 "Reaching catalog source '%@'..." = "正在连接目录软件源“%@”……";
 "Reading CodeResources…" = "正在读取 CodeResources……";
 "Ready" = "可用";
@@ -1935,13 +1935,13 @@
 "Unknown" = "未知";
 "Unknown App" = "未知应用";
 "Unknown Source" = "未知软件源";
-"Unreachable" = "不可访问";
+"Unreachable" = "不可达";
 "Unsupported Update Available" = "有不兼容的更新";
 "Unsupported Updates Available" = "有不兼容的更新";
 "Unsupported iOS" = "不支持的 iOS";
 "Unsupported iOS Version" = "不支持的 iOS 版本";
 "Unsupported on %@" = "在 %@ 上不受支持";
-"Unverified / Missing" = "未验证／缺失";
+"Unverified" = "未验证";
 "Update" = "更新";
 "Update %@" = "更新 %@";
 "Update %@ Failed" = "更新 %@ 失败";
@@ -2296,3 +2296,13 @@
 "Cellular Mode" = "蜂窝模式";
 
 "The loopback channel cannot be established directly over cellular; installs and refreshes need the cellular data toggle to assist." = "蜂窝网络下无法直接建立回环通道，安装与续签需借助蜂窝数据开关辅助完成。";
+
+"Use LocalDevVPN Loopback" = "使用 LocalDevVPN 回环";
+
+"Turn On Shortcut" = "开启指令";
+
+"Turn Off Shortcut" = "关闭指令";
+
+"Could not open the LocalDevVPN turn-on shortcut. Check the shortcut name in Settings." = "无法打开 LocalDevVPN 开启指令，请检查设置中的指令名称。";
+
+"LocalDevVPN loopback did not start in time. Check the turn-on shortcut." = "LocalDevVPN 回环未能及时启动，请检查开启指令。";

@@ -103,6 +103,31 @@ final class PipelineRunner: Sendable
                  handler: PipelineExecutionHandler,
                  group: RefreshGroup) async throws -> RefreshGroup
     {
+        // Ann's fork (2026-12-11): with the LocalDevVPN
+        // loopback setting on, start the tunnel before
+        // the readiness gate and stop it when the whole
+        // group finishes, success or failure. Setting
+        // off (or tunnel already up by hand): both calls
+        // no-op and the pipeline runs exactly as before.
+        let loopbackStarted = try await LocalDevVPNLoopbackManager.shared.beginIfNeeded()
+        do {
+            let result = try await performInternal(operations, handler: handler, group: group)
+            if loopbackStarted {
+                await LocalDevVPNLoopbackManager.shared.endIfNeeded()
+            }
+            return result
+        } catch {
+            if loopbackStarted {
+                await LocalDevVPNLoopbackManager.shared.endIfNeeded()
+            }
+            throw error
+        }
+    }
+
+    private func performInternal(_ operations: [AppOperation],
+                 handler: PipelineExecutionHandler,
+                 group: RefreshGroup) async throws -> RefreshGroup
+    {
         let operations = operations.filter { progress.progress(for: $0) == nil || progress.progress(for: $0)?.isCancelled == true }
         guard !operations.isEmpty else { throw OperationError.cancelled }
         

@@ -59,6 +59,7 @@ final class HealthCheckViewModel: ObservableObject {
     @Published var pairingSatisfied: Bool? = nil
     @Published var ddiSatisfied: Bool? = nil
     
+    @Published var isRefreshing = false
     @Published var minimuxerReadyResult: Result<Bool, MinimuxerError>? = nil
     @Published var availableInterfaces: [LocalInterfaceInfo] = []
 
@@ -159,6 +160,8 @@ final class HealthCheckViewModel: ObservableObject {
     /// same pass the page opens with.
     @MainActor
     func refresh() async {
+        self.isRefreshing = true
+        defer { self.isRefreshing = false }
         let metrics = await self.fetchMetrics()
         let status = self.computeStatuses(metrics)
         self.updateUI(metrics: metrics, status: status)
@@ -206,7 +209,25 @@ final class HealthCheckViewModel: ObservableObject {
     /// verdict reads the same on Wi-Fi and on cellular.
     /// Nothing else is consulted.
     func evaluateOverallHealth() async -> Bool? {
-        return minimuxer.network.isUTunAvailable
+        // Ann (2026-12-10): four-state verdict.
+        // A 10.7.0.x tunnel is a real loopback
+        // (LocalDevVPN/StosVPN): healthy on any
+        // network. A proxy loopback is invisible on
+        // the interface list, so on Wi-Fi a live
+        // ping to the endpoint proves it. A tunnel
+        // that cannot be verified is unknown
+        // (orange); no tunnel is unhealthy.
+        let interfaces = minimuxer.network.activeInterfaces
+        if interfaces.contains(where: { $0.ip.hasPrefix("10.7.0.") }) {
+            return true
+        }
+        if minimuxer.network.isWifiSatisfied {
+            let target = ConnectionConfig.shared.remoteServerIp
+            if !target.isEmpty, minimuxer.core.testDeviceConnection(ifaddr: target) {
+                return true
+            }
+        }
+        return minimuxer.network.isUTunAvailable ? nil : false
     }
 
     @MainActor

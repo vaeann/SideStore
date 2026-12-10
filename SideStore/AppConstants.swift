@@ -177,6 +177,8 @@ public enum AppConstants {
     public enum Shortcuts {
         public static let defaultTurnOffDataShortcutName = "TurnOffData"
         public static let defaultTurnOnDataShortcutName  = "TurnOnData"
+        public static let defaultTurnOnLocalDevVPNShortcutName  = "TurnOnLocalDevVPN"
+        public static let defaultTurnOffLocalDevVPNShortcutName = "TurnOffLocalDevVPN"
         public static let defaultTurnOffDataBaseDelay: TimeInterval = 1.0
         public static let defaultTurnOnDataBaseDelay: TimeInterval  = 1.0
 

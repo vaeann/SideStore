@@ -487,3 +487,106 @@ enum RenewalNotificationMode: String
         }
     }
 }
+
+/// Ann's fork (2026-12-11): auto-toggle the LocalDevVPN
+/// loopback around pipeline work (refresh / install).
+/// When the setting is on, PipelineRunner calls
+/// beginIfNeeded() before its readiness gate: if no
+/// 10.7.0.x tunnel is up, the turn-on shortcut is run
+/// (shortcuts:// jump, same mechanism as the cellular
+/// data toggle) and the interface list is polled for
+/// up to 15 s; a timeout fails the operation instead
+/// of marching on without a loopback. endIfNeeded()
+/// runs the turn-off shortcut, but only when this
+/// manager started the tunnel — a loopback the user
+/// opened by hand is left alone. Setting off: both
+/// calls no-op and behaviour is exactly as before.
+/// The cellular data toggle above is untouched.
+public final class LocalDevVPNLoopbackManager: @unchecked Sendable {
+    public static let shared = LocalDevVPNLoopbackManager()
+
+    private let lock = NSLock()
+    private var cachedDidStartLoopback = false
+    private var didStartLoopback: Bool {
+        get { lock.withLock { cachedDidStartLoopback } }
+        set { lock.withLock { cachedDidStartLoopback = newValue } }
+    }
+
+    private init() {}
+
+    @MainActor
+    private func openShortcut(url: URL) async -> Bool {
+        await UIApplication.shared.open(url)
+    }
+
+    public var isEnabled: Bool {
+        #if os(tvOS)
+        return false
+        #else
+        return UserDefaults.standard.isLocalDevVPNLoopbackEnabled
+        #endif
+    }
+
+    public var turnOnShortcutName: String {
+        CellularRefreshManager.sanitizeShortcutName(
+            UserDefaults.standard.turnOnLocalDevVPNShortcutName,
+            fallback: AppConstants.Shortcuts.defaultTurnOnLocalDevVPNShortcutName)
+    }
+
+    public var turnOffShortcutName: String {
+        CellularRefreshManager.sanitizeShortcutName(
+            UserDefaults.standard.turnOffLocalDevVPNShortcutName,
+            fallback: AppConstants.Shortcuts.defaultTurnOffLocalDevVPNShortcutName)
+    }
+
+    /// A real loopback tunnel carries a 10.7.0.x
+    /// interface address (LocalDevVPN / StosVPN);
+    /// proxy tunnels sit on 198.18.0.1 instead.
+    public var isLoopbackTunnelUp: Bool {
+        minimuxer.network.activeInterfaces.contains { $0.ip.hasPrefix("10.7.0.") }
+    }
+
+    /// Returns true when this call started the tunnel
+    /// (so the caller must end it). Throws when the
+    /// tunnel does not appear within the timeout.
+    @discardableResult
+    public func beginIfNeeded(timeout: TimeInterval = 15) async throws -> Bool {
+        guard isEnabled else { return false }
+        guard !didStartLoopback else { return false }
+        if isLoopbackTunnelUp {
+            debugLog("[LocalDevVPNLoopback] Tunnel already up; leaving it as-is.")
+            return false
+        }
+        let name = turnOnShortcutName
+        let url = CellularRefreshManager.shared.shortcutURL(
+            for: name, fallback: AppConstants.Shortcuts.defaultTurnOnLocalDevVPNShortcutName)
+        debugLog("[LocalDevVPNLoopback] Executing turn-on shortcut '\(name)'...")
+        let opened = await openShortcut(url: url)
+        guard opened else {
+            throw OperationError.invalidVPN(reason: NSLocalizedString("Could not open the LocalDevVPN turn-on shortcut. Check the shortcut name in Settings.", comment: ""))
+        }
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if isLoopbackTunnelUp {
+                didStartLoopback = true
+                debugLog("[LocalDevVPNLoopback] Tunnel is up.")
+                return true
+            }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+        }
+        throw OperationError.invalidVPN(reason: NSLocalizedString("LocalDevVPN loopback did not start in time. Check the turn-on shortcut.", comment: ""))
+    }
+
+    public func endIfNeeded() async {
+        guard didStartLoopback else { return }
+        didStartLoopback = false
+        let name = turnOffShortcutName
+        let url = CellularRefreshManager.shared.shortcutURL(
+            for: name, fallback: AppConstants.Shortcuts.defaultTurnOffLocalDevVPNShortcutName)
+        debugLog("[LocalDevVPNLoopback] Executing turn-off shortcut '\(name)'...")
+        let opened = await openShortcut(url: url)
+        if !opened {
+            debugLog("[LocalDevVPNLoopback] Turn-off shortcut failed to open (app backgrounded?); loopback left on.")
+        }
+    }
+}

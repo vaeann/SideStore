@@ -59,7 +59,7 @@ struct HealthCheckView: View {
                                 Text("Action Required")
                                     .font(.title2)
                                     .fontWeight(.bold)
-                                Text(self.chineseErrorText(err))
+                                Text(err.description)
                                     .font(.subheadline)
                                     .foregroundColor(.secondary)
                                     .multilineTextAlignment(.center)
@@ -88,11 +88,13 @@ struct HealthCheckView: View {
                 // reads true on Wi-Fi and cellular alike. The
                 // IPSec row stays local-VPN-only: it is a
                 // legacy-pairing concern of that mode.
-                DependencyRow(
-                    title: "VPN Tunnel (utun)",
-                    subtitle: viewModel.vpnSatisfied == nil ? "Unknown" : (viewModel.isUTunAvailable ? "Connected" : "Disconnected"),
-                    isSatisfied: viewModel.vpnSatisfied
-                )
+                if viewModel.connectionMode == .localVPN {
+                    DependencyRow(
+                        title: "VPN Tunnel (utun)",
+                        subtitle: viewModel.vpnSatisfied == nil ? "Unverified" : (viewModel.isUTunAvailable ? "Connected" : "Disconnected"),
+                        isSatisfied: viewModel.vpnSatisfied
+                    )
+                }
                 
                 if viewModel.connectionMode == .localVPN && !viewModel.isRPPairing {
                     if #available(iOS 26.4, *) {
@@ -112,7 +114,7 @@ struct HealthCheckView: View {
                 
                 DependencyRow(
                     title: "Pairing file",
-                    subtitle: viewModel.isPairingFileVerified ? "Verified" : (viewModel.isPairingFileLoaded ? "Loaded (Connection down)" : "Unverified / Missing"),
+                    subtitle: viewModel.isPairingFileVerified ? "Verified" : (viewModel.isPairingFileLoaded ? "Loaded" : "Unverified"),
                     isSatisfied: viewModel.pairingSatisfied
                 )
             }
@@ -121,7 +123,7 @@ struct HealthCheckView: View {
             Section(header: Text("JIT Requirements")) {
                 DependencyRow(
                     title: "Developer Disk Image (DDI)",
-                    subtitle: viewModel.isDDIMounted ? "Mounted" : "Not Mounted (JIT unavailable)",
+                    subtitle: viewModel.isDDIMounted ? "Mounted" : "Not Mounted",
                     isSatisfied: viewModel.ddiSatisfied,
                     isOptional: true
                 )
@@ -199,8 +201,13 @@ struct HealthCheckView: View {
                 SwiftUI.Button {
                     Task { await viewModel.refresh() }
                 } label: {
-                    Image(systemName: "arrow.clockwise")
+                    if viewModel.isRefreshing {
+                        ProgressView()
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                    }
                 }
+                .disabled(viewModel.isRefreshing)
                 .accessibilityLabel("Refresh")
             }
         }

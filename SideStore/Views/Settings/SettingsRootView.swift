@@ -441,6 +441,11 @@ struct SettingsRootView: View
 
     @AppStorage("isBackgroundRefreshEnabled") private var isBackgroundRefreshEnabled: Bool = false
     @AppStorage("isIdleTimeoutDisableEnabled") private var isIdleTimeoutDisableEnabled: Bool = false
+    // Ann's fork (2026-12-11): auto-toggle the
+    // LocalDevVPN loopback around refresh / install.
+    @AppStorage("isLocalDevVPNLoopbackEnabled") private var isLocalDevVPNLoopbackEnabled: Bool = false
+    @AppStorage("turnOnLocalDevVPNShortcutName") private var turnOnLocalDevVPNShortcutName: String = "TurnOnLocalDevVPN"
+    @AppStorage("turnOffLocalDevVPNShortcutName") private var turnOffLocalDevVPNShortcutName: String = "TurnOffLocalDevVPN"
     @AppStorage("isBetaUpdatesEnabled") private var isBetaUpdatesEnabled: Bool = false
     @AppStorage("betaUdpatesTrack") private var betaUpdatesTrack: String = ""
     @AppStorage(RenewalNotificationMode.userDefaultsKey) private var renewalNotificationModeRaw: String = RenewalNotificationMode.on.rawValue
@@ -759,6 +764,33 @@ struct SettingsRootView: View
         {
             Toggle(NSLocalizedString("Background Refresh", comment: ""), isOn: self.$isBackgroundRefreshEnabled)
             Toggle(NSLocalizedString("Disable Idle Timeout", comment: ""), isOn: self.$isIdleTimeoutDisableEnabled)
+
+            #if !os(tvOS)
+            Toggle(NSLocalizedString("Use LocalDevVPN Loopback", comment: ""), isOn: self.$isLocalDevVPNLoopbackEnabled)
+
+            if self.isLocalDevVPNLoopbackEnabled
+            {
+                HStack
+                {
+                    Text(NSLocalizedString("Turn On Shortcut", comment: ""))
+                    Spacer()
+                    TextField("TurnOnLocalDevVPN", text: self.$turnOnLocalDevVPNShortcutName)
+                        .multilineTextAlignment(.trailing)
+                        .foregroundColor(.secondary)
+                        .autocorrectionDisabled()
+                }
+
+                HStack
+                {
+                    Text(NSLocalizedString("Turn Off Shortcut", comment: ""))
+                    Spacer()
+                    TextField("TurnOffLocalDevVPN", text: self.$turnOffLocalDevVPNShortcutName)
+                        .multilineTextAlignment(.trailing)
+                        .foregroundColor(.secondary)
+                        .autocorrectionDisabled()
+                }
+            }
+            #endif
 
             #if !os(tvOS)
             SwiftUI.Button

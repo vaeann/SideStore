@@ -228,6 +228,20 @@ public extension UserDefaults
         get { self.string(forKey: #function) ?? "TurnOnData" }
         set { self.set(newValue, forKey: #function) }
     }
+    // Ann's fork (2026-12-11): auto-toggle the
+    // LocalDevVPN loopback around pipeline work.
+    @objc var isLocalDevVPNLoopbackEnabled: Bool {
+        get { self.bool(forKey: #function) }
+        set { self.set(newValue, forKey: #function) }
+    }
+    @objc var turnOnLocalDevVPNShortcutName: String {
+        get { self.string(forKey: #function) ?? "TurnOnLocalDevVPN" }
+        set { self.set(newValue, forKey: #function) }
+    }
+    @objc var turnOffLocalDevVPNShortcutName: String {
+        get { self.string(forKey: #function) ?? "TurnOffLocalDevVPN" }
+        set { self.set(newValue, forKey: #function) }
+    }
     
     var customizeAppExtensions: AppExtensionCustomization {
         get {
@@ -589,6 +603,9 @@ public extension UserDefaults
             #keyPath(UserDefaults.cellularRefreshDataTurnedOff): false,
             #keyPath(UserDefaults.turnOffDataShortcutName): "TurnOffData",
             #keyPath(UserDefaults.turnOnDataShortcutName): "TurnOnData",
+            #keyPath(UserDefaults.isLocalDevVPNLoopbackEnabled): false,
+            #keyPath(UserDefaults.turnOnLocalDevVPNShortcutName): "TurnOnLocalDevVPN",
+            #keyPath(UserDefaults.turnOffLocalDevVPNShortcutName): "TurnOffLocalDevVPN",
             #keyPath(UserDefaults.isPairingReset): true,
             #keyPath(UserDefaults.isDebugModeEnabled): false,
             #keyPath(UserDefaults.isDeviceRegistered): false,

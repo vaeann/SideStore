@@ -623,7 +623,11 @@ private extension AppBannerView
             self.button.style = .pill
             
             self.backgroundEffectView.contentView.backgroundColor = UIColor(resource: .blurTint)
-            self.backgroundEffectView.backgroundColor = tintColor
+            // Translucent tint like LC's banner (Ann
+            // 2026-12-10): the context-menu dismissal
+            // ghost fades with the card instead of
+            // shrinking as an opaque capsule.
+            self.backgroundEffectView.backgroundColor = tintColor.withAlphaComponent(0.5)
             
         case .source:
             self.directionalLayoutMargins.trailing = 20

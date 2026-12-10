@@ -270,7 +270,7 @@ class MyAppsViewController: UICollectionViewController
             // Show last known state through the throttle.
             let color: UIColor = cached[1] == "green" ? .systemGreen : cached[1] == "yellow" ? .systemYellow : .systemRed
             let parts = cached[0].split(separator: "\u{1}", maxSplits: 1).map(String.init)
-            let attributed = NSMutableAttributedString(string: "● ", attributes: [.foregroundColor: color, .font: UIFont.systemFont(ofSize: 8)])
+            let attributed = NSMutableAttributedString(string: "● ", attributes: [.foregroundColor: color, .font: UIFont.systemFont(ofSize: 8), .baselineOffset: 2])
             attributed.append(NSAttributedString(string: parts.joined(separator: " · "), attributes: [.foregroundColor: UIColor.secondaryLabel, .font: UIFont.systemFont(ofSize: 13)]))
             self.serverStatusText = attributed
         }
@@ -320,7 +320,7 @@ class MyAppsViewController: UICollectionViewController
             let parts = text.split(separator: "\u{1}", maxSplits: 1).map(String.init)
             let attributed = NSMutableAttributedString(
                 string: "● ",
-                attributes: [.foregroundColor: dotColor, .font: UIFont.systemFont(ofSize: 8)]
+                attributes: [.foregroundColor: dotColor, .font: UIFont.systemFont(ofSize: 8), .baselineOffset: 2]
             )
             attributed.append(NSAttributedString(
                 string: parts.joined(separator: " · "),
@@ -2981,23 +2981,13 @@ extension MyAppsViewController
         return preview
     }
 
-    /// Dismissal preview: the same real card as the
-    /// highlighting preview (Ann 2026-12-09). Without
-    /// it the system morphs the lifted preview back
-    /// on its own and the card flies out and back;
-    /// a snapshot photo here shrank to a capsule
-    /// ghost (SS88 removed it). The real bannerView
-    /// lands in place.
+    /// Dismissal preview reuses the highlighting
+    /// preview, upstream's one-line form (Ann
+    /// 2026-12-10): the real card lands in place
+    /// instead of flying out and back.
     override func collectionView(_ collectionView: UICollectionView, previewForDismissingContextMenuWithConfiguration configuration: UIContextMenuConfiguration) -> UITargetedPreview?
     {
-        guard let indexPath = configuration.identifier as? NSIndexPath else { return nil }
-        guard let cell = collectionView.cellForItem(at: indexPath as IndexPath) as? InstalledAppCollectionViewCell else { return nil }
-
-        let parameters = UIPreviewParameters()
-        parameters.backgroundColor = .clear
-        parameters.visiblePath = UIBezierPath(roundedRect: cell.bannerView.bounds, cornerRadius: cell.bannerView.layer.cornerRadius)
-
-        return UITargetedPreview(view: cell.bannerView, parameters: parameters)
+        return self.collectionView(collectionView, previewForHighlightingContextMenuWithConfiguration: configuration)
     }
     
     /// Runs `action` after the context menu dismissal

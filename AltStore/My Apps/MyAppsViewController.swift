@@ -3013,14 +3013,7 @@ extension MyAppsViewController
            let cell = collectionView.cellForItem(at: indexPath as IndexPath) as? InstalledAppCollectionViewCell
         {
             cell.bannerView.alpha = 0
-            if let animator
-            {
-                animator.addAnimations { cell.bannerView.alpha = 1 }
-            }
-            else
-            {
-                cell.bannerView.alpha = 1
-            }
+            UIView.animate(withDuration: 0.4) { cell.bannerView.alpha = 1 }
         }
         guard let pending = self.pendingContextMenuAction else { return }
         self.pendingContextMenuAction = nil

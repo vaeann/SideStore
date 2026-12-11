@@ -219,6 +219,13 @@ func getDeviceConnectionMode() async -> DeviceConnectionMode {
 }
 
 public func isMinimuxerReady() async -> Result<Bool, MinimuxerError> {
+    // Ann (2026-12-11): without a real loopback
+    // tunnel the readiness check waits out a tunnel
+    // failure and the heal re-bind loops it. Report
+    // not-ready immediately.
+    guard minimuxer.network.activeInterfaces.contains(where: { $0.ip.hasPrefix("10.7.") }) else {
+        return .failure(.noVPN(NSLocalizedString("Loopback is not connected", comment: "")))
+    }
     let isEnabled = CellularRefreshManager.shared.isEnabled
     let result = await minimuxer.core.isReady(withNetworkCheck: !isEnabled)
     

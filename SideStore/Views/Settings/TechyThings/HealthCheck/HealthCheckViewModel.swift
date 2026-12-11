@@ -232,12 +232,6 @@ final class HealthCheckViewModel: ObservableObject {
         if interfaces.contains(where: { $0.ip.hasPrefix("10.7.") }) {
             return true
         }
-        if minimuxer.network.isWifiSatisfied {
-            let target = ConnectionConfig.shared.remoteServerIp
-            if !target.isEmpty, minimuxer.core.testDeviceConnection(ifaddr: target) {
-                return true
-            }
-        }
         return minimuxer.network.isUTunAvailable ? nil : false
     }
 

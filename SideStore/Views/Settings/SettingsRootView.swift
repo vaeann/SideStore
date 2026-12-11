@@ -767,6 +767,9 @@ struct SettingsRootView: View
 
             #if !os(tvOS)
             Toggle(NSLocalizedString("Use LocalDevVPN Loopback", comment: ""), isOn: self.$isLocalDevVPNLoopbackEnabled)
+            Text("前台续签/安装/停用/删除调用回环开启/关闭")
+                .font(.footnote)
+                .foregroundColor(.secondary)
 
             if self.isLocalDevVPNLoopbackEnabled
             {
@@ -823,6 +826,13 @@ struct SettingsRootView: View
             if self.showsDisableAppLimit
             {
                 Toggle(NSLocalizedString("Disable App Limit", comment: ""), isOn: self.disableAppLimitBinding)
+            }
+
+            NavigationLink
+            {
+                TutorialView()
+            } label: {
+                Text("操作教程合集")
             }
         } header: {
             Text(NSLocalizedString("REFRESHING APPS", comment: ""))

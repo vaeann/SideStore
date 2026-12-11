@@ -683,7 +683,7 @@
 "Empty directory" = "空目录";
 "Enable Auto Rotation" = "启用自动轮换";
 "Enable Background Keepalive" = "启用后台保活";
-"Enable Background Refresh to automatically refresh apps in the background when connected to Wi-Fi. \n\nEnable Disable Idle Timeout to allow SideStore to keep your device awake during a refresh or install of any apps." = "启用“后台刷新”后，连接 Wi-Fi 时会自动在后台刷新应用。\n\n启用“禁用空闲超时”后，SideStore 在安装或刷新应用期间将阻止设备自动休眠。";
+"Enable Background Refresh to automatically refresh apps in the background when connected to Wi-Fi. \n\nEnable Disable Idle Timeout to allow SideStore to keep your device awake during a refresh or install of any apps." = "启用“后台刷新”后，连接 Wi-Fi 时会自动在后台刷新应用。\n\n启用“禁用空闲超时”后，安装/刷新期间设备不会锁屏。";
 "Enable Beta Updates" = "启用 Beta 更新";
 "Enable JIT" = "启用 JIT";
 "Enable JIT for %@ Failed" = "为 %@ 启用 JIT失败";

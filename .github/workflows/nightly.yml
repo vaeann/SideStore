@@ -5,6 +5,7 @@ on:
     branches: [develop, LiveContainerSupport]
     paths-ignore:
       - '**.md'
+      - 'docs/**'
       - 'LICENSE'
       - '.editorconfig'
       - '.gitignore'

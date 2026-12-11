@@ -2306,3 +2306,4 @@
 "Could not open the LocalDevVPN turn-on shortcut. Check the shortcut name in Settings." = "无法打开 LocalDevVPN 开启指令，请检查设置中的指令名称。";
 
 "LocalDevVPN loopback did not start in time. Check the turn-on shortcut." = "LocalDevVPN 回环未能及时启动，请检查开启指令。";
+"Loopback is not connected" = "回环未连接";

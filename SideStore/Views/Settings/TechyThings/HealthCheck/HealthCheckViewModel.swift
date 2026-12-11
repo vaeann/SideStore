@@ -134,14 +134,25 @@ final class HealthCheckViewModel: ObservableObject {
         }
         
         let targetIp = mode == .localVPN ? (overrideTunnelPeerEffective ? overrideTunnelPeerIp : (ConnectionConfig.shared.tunnelPeerIp ?? "")) : remoteServerIp
-        let pingSuccess = !targetIp.isEmpty && minimuxer.core.testDeviceConnection(ifaddr: targetIp)
+        let scannedEarly = minimuxer.network.activeInterfaces
+        let hasLoopbackEarly = scannedEarly.contains { $0.ip.hasPrefix("10.7.") }
+        let pingSuccess = hasLoopbackEarly && !targetIp.isEmpty && minimuxer.core.testDeviceConnection(ifaddr: targetIp)
         
-        let ddi = (try? await minimuxer.core.isDDIMounted()) ?? false
-        let pairingVerified = (try? await fetchUDID(forceLive: true)) != nil
+        // Ann (2026-12-11): without a real 10.7.0.x
+        // loopback tunnel the deep checks below each
+        // try to build a tunnel and wait out its
+        // failure (a proxy accepting the probe makes
+        // them all run), so the page crawls. Skip
+        // them and report not-connected directly.
+        let scanned = minimuxer.network.activeInterfaces
+        let hasLoopback = scanned.contains { $0.ip.hasPrefix("10.7.") }
+        let ddi = hasLoopback ? ((try? await minimuxer.core.isDDIMounted()) ?? false) : false
+        let pairingVerified = hasLoopback ? ((try? await fetchUDID(forceLive: true)) != nil) : false
         let isRpPairing = minimuxer.core.pairingFileType == .rppairing
         let isPairingLoaded = minimuxer.core.isPairingFileLoaded
-        let readyResult = await minimuxer.core.isReady(withDDIMountCheck: true)
-        let scanned = minimuxer.network.activeInterfaces
+        let readyResult: Result<Bool, MinimuxerError> = hasLoopback
+            ? await minimuxer.core.isReady(withDDIMountCheck: true)
+            : .failure(.noVPN(NSLocalizedString("Loopback is not connected", comment: "")))
         
         return HealthCheckMetrics(
             connectionMode: mode,
@@ -218,7 +229,7 @@ final class HealthCheckViewModel: ObservableObject {
         // that cannot be verified is unknown
         // (orange); no tunnel is unhealthy.
         let interfaces = minimuxer.network.activeInterfaces
-        if interfaces.contains(where: { $0.ip.hasPrefix("10.7.0.") }) {
+        if interfaces.contains(where: { $0.ip.hasPrefix("10.7.") }) {
             return true
         }
         if minimuxer.network.isWifiSatisfied {

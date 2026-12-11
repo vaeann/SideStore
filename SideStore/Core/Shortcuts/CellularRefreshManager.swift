@@ -543,7 +543,7 @@ public final class LocalDevVPNLoopbackManager: @unchecked Sendable {
     /// interface address (LocalDevVPN / StosVPN);
     /// proxy tunnels sit on 198.18.0.1 instead.
     public var isLoopbackTunnelUp: Bool {
-        minimuxer.network.activeInterfaces.contains { $0.ip.hasPrefix("10.7.0.") }
+        minimuxer.network.activeInterfaces.contains { $0.ip.hasPrefix("10.7.") }
     }
 
     /// Returns true when this call started the tunnel

@@ -42,6 +42,14 @@ public final class AppBootManager {
         let preferred = PairingFileManager.shared.preferredProtocol
         try await minimuxerStart(pairingFile, preferred: preferred)
         
+        // Ann (2026-12-11): without a real loopback
+        // tunnel this validation waits out a tunnel
+        // failure (~10s) at every launch. Skip it;
+        // pairing is validated on first real use.
+        guard minimuxer.network.activeInterfaces.contains(where: { $0.ip.hasPrefix("10.7.") }) else {
+            debugLog("[AppBootManager] startMinimuxer(): no loopback tunnel, skipping UDID validation")
+            return
+        }
         // Validate the pairing by trying to fetch the UDID
         do {
             debugLog("[AppBootManager] startMinimuxer(): Minimuxer fetchUDID() based connection starting...")

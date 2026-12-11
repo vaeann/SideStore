@@ -49,7 +49,32 @@ final class CacheAppOperation: BasePipelineOperation<InstallAppOperationContext,
             SideStore.debugLog("[CacheAppOperation] Payload already cached for signature \(signature), skipping copy.")
         }
 
+        // Ann (2026-12-11): keep only the newest payload
+        // per app — older versions have no UI to install
+        // from and only eat disk.
+        pruneOlderPayloads(forBundleAt: bundleURL, keeping: signature)
+
         return (signature, targetFileURL)
+    }
+
+    private static func bundleIdentifier(at bundleURL: URL) -> String? {
+        let plistURL = bundleURL.appendingPathComponent("Info.plist")
+        guard let data = try? Data(contentsOf: plistURL),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        else { return nil }
+        return plist["CFBundleIdentifier"] as? String
+    }
+
+    private static func pruneOlderPayloads(forBundleAt bundleURL: URL, keeping signature: String) {
+        guard let bundleID = bundleIdentifier(at: bundleURL) else { return }
+        let payloadsDirectory = InstalledApp.appsDirectoryURL.appendingPathComponent("Payloads")
+        guard let dirs = try? FileManager.default.contentsOfDirectory(at: payloadsDirectory, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else { return }
+        for dir in dirs where dir.lastPathComponent != signature {
+            let appURL = dir.appendingPathComponent("App.app")
+            guard bundleIdentifier(at: appURL) == bundleID else { continue }
+            SideStore.debugLog("[CacheAppOperation] DELETING OLDER PAYLOAD for \(bundleID): \(dir.lastPathComponent)")
+            try? FileManager.default.removeItem(at: dir)
+        }
     }
 
     static func pruneUnusedCaches(activeSignatures: Set<String> = [], activeBundleIDs: Set<String>, isActivelyManaging: (String) -> Bool) {

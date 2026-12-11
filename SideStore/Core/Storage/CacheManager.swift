@@ -84,6 +84,11 @@ public final class CacheManager {
         // 2. Temporary directory size
         totalSize += getDirectorySize(at: fileManager.temporaryDirectory)
 
+        // 2b. Cached app payloads (Ann 2026-12-11: the
+        // settings cache size must show these too — they
+        // are the bulk of it).
+        totalSize += getDirectorySize(at: internalAppsDirectory)
+
         // 3. Uninstalled app backup directories size.
         // Ann's fork (2026-12-05): the new settings page
         // manages backups separately (AppBackupsView), so

@@ -475,6 +475,7 @@ struct SettingsRootView: View
     @State private var hasStableRelease: Bool = false
     @State private var latestStableVersionText: String = ""
     @State private var appBackupsSizeText: String?
+    @State private var cacheSizeText: String?
 
     private var currentBetaTrack: String
     {
@@ -794,7 +795,23 @@ struct SettingsRootView: View
             {
                 self.coordinator.clearCache()
             } label: {
-                Text(NSLocalizedString("Clear Data Cache…", comment: ""))
+                HStack
+                {
+                    Text(NSLocalizedString("Clear Data Cache…", comment: ""))
+                    Spacer()
+                    if let cacheSizeText
+                    {
+                        Text(cacheSizeText)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+            .task {
+                CacheManager.shared.formattedCacheSize(includeUninstalledBackups: false) { sizeString in
+                    DispatchQueue.main.async {
+                        self.cacheSizeText = sizeString
+                    }
+                }
             }
 
             // Ann's fork (2026-12-05): backups left the

@@ -83,8 +83,9 @@ struct RenewalLoopbackSettingsView: View
             {
                 Toggle(isOn: self.$isBackgroundRefreshEnabled)
                 {
-                    self.rowLabel("后台刷新", "连接 Wi-Fi 时自动在后台续签应用。二合一无效")
+                    self.rowLabel("后台刷新", "连接 Wi-Fi 时自动在后台续签应用")
                 }
+                .disabled(Source.isCombinedBuild)
 
                 Toggle(isOn: self.$isIdleTimeoutDisableEnabled)
                 {
@@ -103,7 +104,6 @@ struct RenewalLoopbackSettingsView: View
                 } label: {
                     self.rowLabel("允许 Siri 刷新应用", "可以用 Siri 喊刷新")
                 }
-                .tint(.primary)
                 #endif
 
                 Toggle(isOn: Binding(
@@ -127,7 +127,6 @@ struct RenewalLoopbackSettingsView: View
                             .foregroundColor(.secondary)
                     }
                 }
-                .tint(.primary)
 
                 #if !os(tvOS)
                 // 后台续签快捷指令的安装入口（iCloud 链接）。两个形态
@@ -142,7 +141,6 @@ struct RenewalLoopbackSettingsView: View
                 } label: {
                     self.rowLabel("后台续签快捷指令下载", "可以后台无感自动续签（WiFi/蜂窝）")
                 }
-                .tint(.primary)
 
                 // 蜂窝回环快捷指令的安装入口（Ann 2026-12-11 给链接）。
                 SwiftUI.Button
@@ -152,9 +150,8 @@ struct RenewalLoopbackSettingsView: View
                         UIApplication.shared.open(url)
                     }
                 } label: {
-                    self.rowLabel("蜂窝回环快捷指令下载", "用于前台操作时调用负责（LocalDevVPN开启/关闭、蜂窝开启/关闭）")
+                    self.rowLabel("蜂窝回环快捷指令下载", "用于前台操作时自动调用快捷指令")
                 }
-                .tint(.primary)
                 #endif
 
                 SwiftUI.Button(action: openTurnOnBaseDelayDialog) {
@@ -165,7 +162,6 @@ struct RenewalLoopbackSettingsView: View
                             .foregroundColor(.secondary)
                     }
                 }
-                .tint(.primary)
 
                 SwiftUI.Button(action: openTurnOffBaseDelayDialog) {
                     HStack {
@@ -175,7 +171,6 @@ struct RenewalLoopbackSettingsView: View
                             .foregroundColor(.secondary)
                     }
                 }
-                .tint(.primary)
 
                 SwiftUI.Button(action: resetCellularDefaults) {
                     self.rowLabel("恢复默认设置", "蜂窝相关恢复默认")

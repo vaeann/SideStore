@@ -146,11 +146,14 @@ final class HealthCheckViewModel: ObservableObject {
         // them and report not-connected directly.
         let scanned = minimuxer.network.activeInterfaces
         let hasLoopback = scanned.contains { $0.ip.hasPrefix("10.7.") } || minimuxer.network.isUTunAvailable
-        let ddi = hasLoopback ? ((try? await minimuxer.core.isDDIMounted()) ?? false) : false
-        let pairingVerified = hasLoopback ? ((try? await fetchUDID(forceLive: true)) != nil) : false
+        // Ann (2026-12-11): verify first (2s cap);
+        // if the loopback is dead the rest would
+        // only fail slowly, so skip them.
+        let pairingVerified = hasLoopback ? await verifyLoopback() : false
+        let ddi = pairingVerified ? ((try? await minimuxer.core.isDDIMounted()) ?? false) : false
         let isRpPairing = minimuxer.core.pairingFileType == .rppairing
         let isPairingLoaded = minimuxer.core.isPairingFileLoaded
-        let readyResult: Result<Bool, MinimuxerError> = hasLoopback
+        let readyResult: Result<Bool, MinimuxerError> = pairingVerified
             ? await minimuxer.core.isReady(withDDIMountCheck: true)
             : .failure(.noVPN(NSLocalizedString("Loopback is not connected", comment: "")))
         
@@ -237,7 +240,7 @@ final class HealthCheckViewModel: ObservableObject {
             // Proxy loopback (e.g. Surge reflect) has
             // no 10.7. interface; verify by really
             // connecting to the developer service.
-            return (try? await fetchUDID(forceLive: true)) != nil ? true : nil
+            return await verifyLoopback() ? true : nil
         }
         return false
     }

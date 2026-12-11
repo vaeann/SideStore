@@ -561,7 +561,7 @@ public final class LocalDevVPNLoopbackManager: @unchecked Sendable {
         // Surge reflect) has no 10.7. interface but
         // already carries the connection — verify by
         // really connecting before jumping.
-        if minimuxer.network.isUTunAvailable, (try? await fetchUDID(forceLive: true)) != nil {
+        if minimuxer.network.isUTunAvailable, await verifyLoopback() {
             debugLog("[LocalDevVPNLoopback] Proxy loopback verified; leaving it as-is.")
             return false
         }

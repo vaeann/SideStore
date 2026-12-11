@@ -109,7 +109,13 @@ final class PipelineRunner: Sendable
         // group finishes, success or failure. Setting
         // off (or tunnel already up by hand): both calls
         // no-op and the pipeline runs exactly as before.
-        let loopbackStarted = try await LocalDevVPNLoopbackManager.shared.beginIfNeeded()
+        // Ann (2026-12-11): on cellular the data
+        // shortcuts already toggle the loopback, so
+        // skip the standalone loopback jumps (2 jumps
+        // instead of 4). Wi-Fi keeps them.
+        let loopbackStarted = CellularRefreshManager.shared.isCellularMode
+            ? false
+            : try await LocalDevVPNLoopbackManager.shared.beginIfNeeded()
         do {
             let result = try await performInternal(operations, handler: handler, group: group)
             if loopbackStarted {

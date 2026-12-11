@@ -690,7 +690,20 @@ let wirelessPairing = WirelessPairWrapper.shared
 /// Ann (2026-12-11): proxy-loopback verification
 /// with a hard 2s cap so a dead loopback reports
 /// fast instead of waiting out tunnel timeouts.
+private var verifyLoopbackTask: Task<Bool, Never>?
+
 func verifyLoopback(timeout: TimeInterval = 2) async -> Bool {
+    if let running = verifyLoopbackTask {
+        return await running.value
+    }
+    let task = Task { await verifyLoopbackOnce(timeout: timeout) }
+    verifyLoopbackTask = task
+    let result = await task.value
+    verifyLoopbackTask = nil
+    return result
+}
+
+private func verifyLoopbackOnce(timeout: TimeInterval) async -> Bool {
     await withTaskGroup(of: Bool.self) { group in
         group.addTask { (try? await fetchUDID(forceLive: true)) != nil }
         group.addTask {

@@ -500,11 +500,6 @@ struct SettingsRootView: View
         {
             self.accountSection
             self.launchSection
-            // Ann's fork: the DISPLAY section's only row is
-            // Change App Icon, which cannot work inside the
-            // LiveContainer combined app (it errors), so the
-            // whole section hides itself there.
-            self.displaySection
             self.appRefreshSection
             self.techyThingsSection
             self.advancedSettingsSection
@@ -675,38 +670,6 @@ struct SettingsRootView: View
         }
     }
 
-    // MARK: Display
-
-    private var displaySection: some View
-    {
-        Section
-        {
-            // Ann (2026-12-11): theme manager moved here from
-            // customizations; visible in both builds, while
-            // Change App Icon stays standalone-only.
-            NavigationLink(destination: ThemePickerView())
-            {
-                HStack
-                {
-                    Text("Theme Manager")
-                    Spacer()
-                    Circle()
-                        .fill(Color(uiColor: ThemeManager.shared.primaryColor))
-                        .frame(width: 14, height: 14)
-                }
-            }
-
-            if !Source.isCombinedBuild
-            {
-                self.storyboardRow(title: NSLocalizedString("Change App Icon", comment: ""), storyboardName: "Settings", identifier: "altAppIconsViewController")
-            }
-        } header: {
-            Text(NSLocalizedString("DISPLAY", comment: ""))
-        } footer: {
-            Text(NSLocalizedString("Personalize your SideStore experience by choosing an alternate app icon.", comment: ""))
-        }
-    }
-
     // MARK: Launch
 
     /// Ann's fork (2026-12-06): the page the app opens
@@ -737,6 +700,25 @@ struct SettingsRootView: View
                 {
                     self.launchTab = -1
                 }
+            }
+            // Ann (2026-12-11): theme manager and Change App
+            // Icon live under 启动默认页 in this 显示 group;
+            // icon row standalone-only (errors in combined).
+            NavigationLink(destination: ThemePickerView())
+            {
+                HStack
+                {
+                    Text("Theme Manager")
+                    Spacer()
+                    Circle()
+                        .fill(Color(uiColor: ThemeManager.shared.primaryColor))
+                        .frame(width: 14, height: 14)
+                }
+            }
+
+            if !Source.isCombinedBuild
+            {
+                self.storyboardRow(title: NSLocalizedString("Change App Icon", comment: ""), storyboardName: "Settings", identifier: "altAppIconsViewController")
             }
         } header: {
             Text("显示")

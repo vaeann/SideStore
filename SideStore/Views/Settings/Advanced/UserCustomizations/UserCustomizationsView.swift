@@ -55,20 +55,6 @@ struct UserCustomizationsView: View {
     var body: some View {
         List {
             Section {
-                NavigationLink(destination: ThemePickerView()) {
-                    HStack {
-                        Text("Theme Manager")
-                        Spacer()
-                        Circle()
-                            .fill(Color(uiColor: themeManager.primaryColor))
-                            .frame(width: 14, height: 14)
-                    }
-                }
-            } header: {
-                Text("APPEARANCE & THEMES")
-            }
-
-            Section {
                 Toggle(isOn: Binding(
                     get: { useOnDeviceAnisette },
                     set: { newValue in

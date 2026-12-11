@@ -304,7 +304,7 @@ final class SettingsRootCoordinator: NSObject, ObservableObject
         }
         let alertController = UIAlertController(title: makeCacheTitle(NSLocalizedString("Calculating…", comment: "")),
                                                 message: NSLocalizedString("This will remove all temporary files as well as cached images.", comment: ""),
-                                                preferredStyle: .actionSheet)
+                                                preferredStyle: .alert)
         alertController.addAction(UIAlertAction(title: UIAlertAction.cancel.title, style: UIAlertAction.cancel.style, handler: nil))
         alertController.addAction(UIAlertAction(title: NSLocalizedString("Clear Cache", comment: ""), style: .destructive) { _ in
             AppManager.shared.clearAppCache(includeUninstalledBackups: false) { result in
@@ -504,10 +504,7 @@ struct SettingsRootView: View
             // Change App Icon, which cannot work inside the
             // LiveContainer combined app (it errors), so the
             // whole section hides itself there.
-            if !Source.isCombinedBuild
-            {
-                self.displaySection
-            }
+            self.displaySection
             self.appRefreshSection
             self.techyThingsSection
             self.advancedSettingsSection
@@ -684,7 +681,25 @@ struct SettingsRootView: View
     {
         Section
         {
-            self.storyboardRow(title: NSLocalizedString("Change App Icon", comment: ""), storyboardName: "Settings", identifier: "altAppIconsViewController")
+            // Ann (2026-12-11): theme manager moved here from
+            // customizations; visible in both builds, while
+            // Change App Icon stays standalone-only.
+            NavigationLink(destination: ThemePickerView())
+            {
+                HStack
+                {
+                    Text("Theme Manager")
+                    Spacer()
+                    Circle()
+                        .fill(Color(uiColor: ThemeManager.shared.primaryColor))
+                        .frame(width: 14, height: 14)
+                }
+            }
+
+            if !Source.isCombinedBuild
+            {
+                self.storyboardRow(title: NSLocalizedString("Change App Icon", comment: ""), storyboardName: "Settings", identifier: "altAppIconsViewController")
+            }
         } header: {
             Text(NSLocalizedString("DISPLAY", comment: ""))
         } footer: {
@@ -791,28 +806,6 @@ struct SettingsRootView: View
             // directly under Storage Explorer.
             self.storyboardRow(title: NSLocalizedString("How it works", comment: ""), storyboardName: "Authentication", identifier: "instructionsViewController")
 
-            SwiftUI.Button
-            {
-                self.coordinator.clearCache()
-            } label: {
-                HStack
-                {
-                    Text(NSLocalizedString("Clear Data Cache…", comment: ""))
-                    Spacer()
-                    if let cacheSizeText
-                    {
-                        Text(cacheSizeText)
-                            .foregroundColor(.secondary)
-                    }
-                }
-            }
-            .task {
-                CacheManager.shared.formattedCacheSize(includeUninstalledBackups: false) { sizeString in
-                    DispatchQueue.main.async {
-                        self.cacheSizeText = sizeString
-                    }
-                }
-            }
 
             // Ann's fork (2026-12-05): backups left the
             // combined cache clear and got their own page,
@@ -838,6 +831,28 @@ struct SettingsRootView: View
                         self.appBackupsSizeText = sizeString
                     }
                 }
+            SwiftUI.Button
+            {
+                self.coordinator.clearCache()
+            } label: {
+                HStack
+                {
+                    Text(NSLocalizedString("Clear Data Cache…", comment: ""))
+                    Spacer()
+                    if let cacheSizeText
+                    {
+                        Text(cacheSizeText)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+            .task {
+                CacheManager.shared.formattedCacheSize(includeUninstalledBackups: false) { sizeString in
+                    DispatchQueue.main.async {
+                        self.cacheSizeText = sizeString
+                    }
+                }
+            }
             }
         } header: {
             Text(NSLocalizedString("TECHY THINGS", comment: ""))

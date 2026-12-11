@@ -111,6 +111,9 @@ enum SelfUpdateAlert
     /// own call leaves it out (already there).
     static func presentAutoIfNeeded(from presenter: UIViewController, onUpdateStarted: (() -> Void)? = nil, onFinish: (() -> Void)? = nil)
     {
+        // Ann (2026-12-11): auto-check toggle off =
+        // no update prompts at all.
+        guard UserDefaults.standard.object(forKey: "isAutoCheckUpdatesEnabled") as? Bool ?? true else { return }
         guard !didAutoPresentThisLaunch else { return }
         guard !AppManager.shared.isActivelyManagingAnyApp else { return }
         guard let installedApp = InstalledApp.fetchAltStore(in: DatabaseManager.shared.viewContext) else { return }

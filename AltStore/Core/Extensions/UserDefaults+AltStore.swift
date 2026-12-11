@@ -220,26 +220,16 @@ public extension UserDefaults
         get { self.bool(forKey: #function) }
         set { self.set(newValue, forKey: #function) }
     }
-    @objc var turnOffDataShortcutName: String {
-        get { self.string(forKey: #function) ?? "TurnOffData" }
-        set { self.set(newValue, forKey: #function) }
-    }
-    @objc var turnOnDataShortcutName: String {
-        get { self.string(forKey: #function) ?? "TurnOnData" }
+    // Ann (2026-12-11): the single cellular/loopback
+    // control shortcut's name.
+    @objc var cellularLoopbackShortcutName: String {
+        get { self.string(forKey: #function) ?? "蜂窝回环控制" }
         set { self.set(newValue, forKey: #function) }
     }
     // Ann's fork (2026-12-11): auto-toggle the
     // LocalDevVPN loopback around pipeline work.
     @objc var isLocalDevVPNLoopbackEnabled: Bool {
         get { self.bool(forKey: #function) }
-        set { self.set(newValue, forKey: #function) }
-    }
-    @objc var turnOnLocalDevVPNShortcutName: String {
-        get { self.string(forKey: #function) ?? "TurnOnLocalDevVPN" }
-        set { self.set(newValue, forKey: #function) }
-    }
-    @objc var turnOffLocalDevVPNShortcutName: String {
-        get { self.string(forKey: #function) ?? "TurnOffLocalDevVPN" }
         set { self.set(newValue, forKey: #function) }
     }
     
@@ -601,11 +591,8 @@ public extension UserDefaults
             #keyPath(UserDefaults.isCellularRefreshEnabled): false,
             #keyPath(UserDefaults.isCellularRefreshSilent): false,
             #keyPath(UserDefaults.cellularRefreshDataTurnedOff): false,
-            #keyPath(UserDefaults.turnOffDataShortcutName): "TurnOffData",
-            #keyPath(UserDefaults.turnOnDataShortcutName): "TurnOnData",
+            #keyPath(UserDefaults.cellularLoopbackShortcutName): "蜂窝回环控制",
             #keyPath(UserDefaults.isLocalDevVPNLoopbackEnabled): false,
-            #keyPath(UserDefaults.turnOnLocalDevVPNShortcutName): "TurnOnLocalDevVPN",
-            #keyPath(UserDefaults.turnOffLocalDevVPNShortcutName): "TurnOffLocalDevVPN",
             #keyPath(UserDefaults.isPairingReset): true,
             #keyPath(UserDefaults.isDebugModeEnabled): false,
             #keyPath(UserDefaults.isDeviceRegistered): false,

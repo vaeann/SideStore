@@ -214,33 +214,31 @@ public final class CellularRefreshManager: @unchecked Sendable {
         return sanitized.isEmpty ? fallback : sanitized
     }
 
-    public var turnOffDataShortcutName: String {
-        let raw = UserDefaults.standard.turnOffDataShortcutName
-        return Self.sanitizeShortcutName(raw, fallback: AppConstants.Shortcuts.defaultTurnOffDataShortcutName)
+    /// Ann (2026-12-11): one shortcut （蜂窝回环控制） handles
+    /// loopback on/off and cellular on/off; the action is
+    /// passed as text input （开回环/关回环/关蜂窝/开蜂窝）.
+    public var cellularLoopbackShortcutName: String {
+        let raw = UserDefaults.standard.cellularLoopbackShortcutName
+        return Self.sanitizeShortcutName(raw, fallback: AppConstants.Shortcuts.defaultCellularLoopbackShortcutName)
     }
 
-    public var turnOnDataShortcutName: String {
-        let raw = UserDefaults.standard.turnOnDataShortcutName
-        return Self.sanitizeShortcutName(raw, fallback: AppConstants.Shortcuts.defaultTurnOnDataShortcutName)
+    public func setCellularLoopbackShortcutName(_ name: String) {
+        let sanitized = Self.sanitizeShortcutName(name, fallback: AppConstants.Shortcuts.defaultCellularLoopbackShortcutName)
+        UserDefaults.standard.cellularLoopbackShortcutName = sanitized
     }
 
-    public func setTurnOffDataShortcutName(_ name: String) {
-        let sanitized = Self.sanitizeShortcutName(name, fallback: AppConstants.Shortcuts.defaultTurnOffDataShortcutName)
-        UserDefaults.standard.turnOffDataShortcutName = sanitized
-    }
-
-    public func setTurnOnDataShortcutName(_ name: String) {
-        let sanitized = Self.sanitizeShortcutName(name, fallback: AppConstants.Shortcuts.defaultTurnOnDataShortcutName)
-        UserDefaults.standard.turnOnDataShortcutName = sanitized
-    }
-
-    public func shortcutURL(for name: String, fallback: String) -> URL {
-        let sanitized = Self.sanitizeShortcutName(name, fallback: fallback)
+    public func shortcutURL(input: String) -> URL {
+        let name = cellularLoopbackShortcutName
         var components = URLComponents()
         components.scheme = "shortcuts"
         components.host = "run-shortcut"
-        components.queryItems = [URLQueryItem(name: "name", value: sanitized)]
-        return components.url ?? URL(string: "shortcuts://run-shortcut?name=\(fallback)")!
+        components.queryItems = [
+            URLQueryItem(name: "name", value: name),
+            URLQueryItem(name: "input", value: "text"),
+            URLQueryItem(name: "text", value: input),
+        ]
+        let fallback = AppConstants.Shortcuts.defaultCellularLoopbackShortcutName
+        return components.url ?? URL(string: "shortcuts://run-shortcut?name=\(fallback.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? fallback)&input=text&text=\(input.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? input)")!
     }
 
     @MainActor
@@ -253,21 +251,19 @@ public final class CellularRefreshManager: @unchecked Sendable {
 
     @discardableResult
     private func turnOffData() async -> Bool {
-        let name = turnOffDataShortcutName
-        let url = shortcutURL(for: name, fallback: AppConstants.Shortcuts.defaultTurnOffDataShortcutName)
-        debugLog("[CellularRefreshManager] Executing TurnOffData shortcut '\(name)' (URL: \(url.absoluteString))...")
+        let url = shortcutURL(input: "关蜂窝")
+        debugLog("[CellularRefreshManager] Executing cellular/loopback shortcut with input 关蜂窝 (URL: \(url.absoluteString))...")
         let success = await openShortcut(url: url)
-        debugLog("[CellularRefreshManager] TurnOffData shortcut finished execution.")
+        debugLog("[CellularRefreshManager] 关蜂窝 shortcut finished execution.")
         return success
     }
 
     @discardableResult
     private func turnOnData() async -> Bool {
-        let name = turnOnDataShortcutName
-        let url = shortcutURL(for: name, fallback: AppConstants.Shortcuts.defaultTurnOnDataShortcutName)
-        debugLog("[CellularRefreshManager] Executing turnOnData shortcut '\(name)' (URL: \(url.absoluteString))...")
+        let url = shortcutURL(input: "开蜂窝")
+        debugLog("[CellularRefreshManager] Executing cellular/loopback shortcut with input 开蜂窝 (URL: \(url.absoluteString))...")
         let success = await openShortcut(url: url)
-        debugLog("[CellularRefreshManager] turnOnData shortcut finished execution.")
+        debugLog("[CellularRefreshManager] 开蜂窝 shortcut finished execution.")
         return success
     }
 
@@ -302,8 +298,7 @@ public final class CellularRefreshManager: @unchecked Sendable {
     }
 
     public func resetToDefaults() {
-        setTurnOffDataShortcutName(AppConstants.Shortcuts.defaultTurnOffDataShortcutName)
-        setTurnOnDataShortcutName(AppConstants.Shortcuts.defaultTurnOnDataShortcutName)
+        setCellularLoopbackShortcutName(AppConstants.Shortcuts.defaultCellularLoopbackShortcutName)
         setTurnOffDataBaseDelayOverride(nil)
         setTurnOnDataBaseDelayOverride(nil)
     }
@@ -440,7 +435,7 @@ public final class CellularRefreshManager: @unchecked Sendable {
             persistedDataTurnedOff = false
         } else {
             // The open failed, almost always because the app is
-            // backgrounded (Shortcuts is in front after TurnOffData). Do
+            // backgrounded (Shortcuts is in front after the 关蜂窝 jump). Do
             // not leave data off silently: retry once when the app becomes
             // active again. The persisted flag stays set until the retry
             // succeeds, so a later boot can also recover it.
@@ -496,8 +491,9 @@ enum RenewalNotificationMode: String
 /// (shortcuts:// jump, same mechanism as the cellular
 /// data toggle) and the interface list is polled for
 /// up to 15 s; a timeout fails the operation instead
-/// of marching on without a loopback. endIfNeeded()
-/// runs the turn-off shortcut, but only when this
+/// of marching on without a loopback. Both jumps run
+/// the single 蜂窝回环控制 shortcut with text input
+/// （开回环 / 关回环）. endIfNeeded() runs it, but only when this
 /// manager started the tunnel — a loopback the user
 /// opened by hand is left alone. Setting off: both
 /// calls no-op and behaviour is exactly as before.
@@ -527,18 +523,6 @@ public final class LocalDevVPNLoopbackManager: @unchecked Sendable {
         #endif
     }
 
-    public var turnOnShortcutName: String {
-        CellularRefreshManager.sanitizeShortcutName(
-            UserDefaults.standard.turnOnLocalDevVPNShortcutName,
-            fallback: AppConstants.Shortcuts.defaultTurnOnLocalDevVPNShortcutName)
-    }
-
-    public var turnOffShortcutName: String {
-        CellularRefreshManager.sanitizeShortcutName(
-            UserDefaults.standard.turnOffLocalDevVPNShortcutName,
-            fallback: AppConstants.Shortcuts.defaultTurnOffLocalDevVPNShortcutName)
-    }
-
     /// A real loopback tunnel carries a 10.7.0.x
     /// interface address (LocalDevVPN / StosVPN);
     /// proxy tunnels sit on 198.18.0.1 instead.
@@ -565,10 +549,8 @@ public final class LocalDevVPNLoopbackManager: @unchecked Sendable {
             debugLog("[LocalDevVPNLoopback] Proxy loopback verified; leaving it as-is.")
             return false
         }
-        let name = turnOnShortcutName
-        let url = CellularRefreshManager.shared.shortcutURL(
-            for: name, fallback: AppConstants.Shortcuts.defaultTurnOnLocalDevVPNShortcutName)
-        debugLog("[LocalDevVPNLoopback] Executing turn-on shortcut '\(name)'...")
+        let url = CellularRefreshManager.shared.shortcutURL(input: "开回环")
+        debugLog("[LocalDevVPNLoopback] Executing cellular/loopback shortcut with input 开回环...")
         let opened = await openShortcut(url: url)
         guard opened else {
             throw OperationError.invalidVPN(reason: NSLocalizedString("Could not open the LocalDevVPN turn-on shortcut. Check the shortcut name in Settings.", comment: ""))
@@ -588,10 +570,8 @@ public final class LocalDevVPNLoopbackManager: @unchecked Sendable {
     public func endIfNeeded() async {
         guard didStartLoopback else { return }
         didStartLoopback = false
-        let name = turnOffShortcutName
-        let url = CellularRefreshManager.shared.shortcutURL(
-            for: name, fallback: AppConstants.Shortcuts.defaultTurnOffLocalDevVPNShortcutName)
-        debugLog("[LocalDevVPNLoopback] Executing turn-off shortcut '\(name)'...")
+        let url = CellularRefreshManager.shared.shortcutURL(input: "关回环")
+        debugLog("[LocalDevVPNLoopback] Executing cellular/loopback shortcut with input 关回环...")
         let opened = await openShortcut(url: url)
         if !opened {
             debugLog("[LocalDevVPNLoopback] Turn-off shortcut failed to open (app backgrounded?); loopback left on.")

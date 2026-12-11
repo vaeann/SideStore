@@ -1,6 +1,6 @@
 import SwiftUI
 
-// Ann (2026-12-11): 操作教程合集 — content lives in the
+// Ann (2026-12-11): 操作教程说明 — content lives in the
 // repo (docs/tutorial.markdown) and is fetched live, so
 // the tutorial can be updated without a new build.
 struct TutorialView: View
@@ -39,7 +39,7 @@ struct TutorialView: View
                     .padding(.top, 40)
             }
         }
-        .navigationTitle("操作教程合集")
+        .navigationTitle("操作教程说明")
         .task { await load() }
     }
 

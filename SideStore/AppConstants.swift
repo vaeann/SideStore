@@ -175,15 +175,13 @@ public enum AppConstants {
     }
 
     public enum Shortcuts {
-        public static let defaultTurnOffDataShortcutName = "TurnOffData"
-        public static let defaultTurnOnDataShortcutName  = "TurnOnData"
-        public static let defaultTurnOnLocalDevVPNShortcutName  = "TurnOnLocalDevVPN"
-        public static let defaultTurnOffLocalDevVPNShortcutName = "TurnOffLocalDevVPN"
+        // Ann (2026-12-11): one shortcut handles loopback
+        // on/off and cellular on/off, told apart by the
+        // text input (开回环/关回环/关蜂窝/开蜂窝).
+        public static let defaultCellularLoopbackShortcutName = "蜂窝回环控制"
         public static let defaultTurnOffDataBaseDelay: TimeInterval = 1.0
         public static let defaultTurnOnDataBaseDelay: TimeInterval  = 1.0
 
-        public static let turnOffDataURL = URL(string: "shortcuts://run-shortcut?name=TurnOffData")!
-        public static let turnOnDataURL  = URL(string: "shortcuts://run-shortcut?name=TurnOnData")!
     }
 
     public enum Installation {

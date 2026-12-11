@@ -439,13 +439,6 @@ struct SettingsRootView: View
 {
     @ObservedObject var coordinator: SettingsRootCoordinator
 
-    @AppStorage("isBackgroundRefreshEnabled") private var isBackgroundRefreshEnabled: Bool = false
-    @AppStorage("isIdleTimeoutDisableEnabled") private var isIdleTimeoutDisableEnabled: Bool = false
-    // Ann's fork (2026-12-11): auto-toggle the
-    // LocalDevVPN loopback around refresh / install.
-    @AppStorage("isLocalDevVPNLoopbackEnabled") private var isLocalDevVPNLoopbackEnabled: Bool = false
-    @AppStorage("turnOnLocalDevVPNShortcutName") private var turnOnLocalDevVPNShortcutName: String = "TurnOnLocalDevVPN"
-    @AppStorage("turnOffLocalDevVPNShortcutName") private var turnOffLocalDevVPNShortcutName: String = "TurnOffLocalDevVPN"
     @AppStorage("isBetaUpdatesEnabled") private var isBetaUpdatesEnabled: Bool = false
     @AppStorage("betaUdpatesTrack") private var betaUpdatesTrack: String = ""
     @AppStorage(RenewalNotificationMode.userDefaultsKey) private var renewalNotificationModeRaw: String = RenewalNotificationMode.on.rawValue
@@ -472,6 +465,7 @@ struct SettingsRootView: View
     // (red dot), the version shown on the row's right side, the
     // in-flight flag, and the one-line result alert's text.
     @State private var hasSelfUpdate: Bool = false
+    @AppStorage("isAutoCheckUpdatesEnabled") private var isAutoCheckUpdatesEnabled: Bool = true
     @State private var currentVersionText: String = ""
     @State private var isCheckingForUpdates: Bool = false
     @State private var checkFeedback: String?
@@ -493,33 +487,10 @@ struct SettingsRootView: View
         return [currentTrack] + ReleaseTrackType.betaTracks.map { $0.rawValue }.filter { $0 != currentTrack }
     }
 
-    /// Mirrors AppRefreshRow's condition for showing "Disable App Limit".
-    private var showsDisableAppLimit: Bool
-    {
-        return UserDefaults.standard.isCowExploitSupported || !ProcessInfo().sparseRestorePatched
-    }
-
     /// Mirrors AdvancedSettingsRow's condition for showing "Anisette Servers".
     private var showsAnisetteServers: Bool
     {
         return !UserDefaults.standard.useOnDeviceAnisette
-    }
-
-    /// Mirrors SettingsViewController.toggleDisableAppLimit(_:), including
-    /// the active-apps-limit refresh side effect.
-    private var disableAppLimitBinding: Binding<Bool>
-    {
-        Binding(
-            get: { UserDefaults.standard.isAppLimitDisabled },
-            set: { newValue in
-                UserDefaults.standard.isAppLimitDisabled = newValue
-
-                if UserDefaults.standard.activeAppsLimit != nil
-                {
-                    UserDefaults.standard.activeAppsLimit = InstalledApp.freeAccountActiveAppsLimit
-                }
-            }
-        )
     }
 
     var body: some View
@@ -538,7 +509,6 @@ struct SettingsRootView: View
             }
             self.appRefreshSection
             self.techyThingsSection
-            self.betaTestingSection
             self.advancedSettingsSection
 
             if self.coordinator.isDebugModeEnabled
@@ -547,6 +517,7 @@ struct SettingsRootView: View
             }
 
             self.creditsSection
+            self.betaTestingSection
             self.footerSection
         }
         .listStyle(.insetGrouped)
@@ -760,84 +731,26 @@ struct SettingsRootView: View
 
     private var appRefreshSection: some View
     {
+        // Ann (2026-12-11): group header written in Chinese
+        // directly so the translator module cannot override
+        // it; rows moved into the 续签与回环 page.
         Section
         {
-            Toggle(NSLocalizedString("Background Refresh", comment: ""), isOn: self.$isBackgroundRefreshEnabled)
-            Toggle(NSLocalizedString("Disable Idle Timeout", comment: ""), isOn: self.$isIdleTimeoutDisableEnabled)
-
-            #if !os(tvOS)
-            Toggle(NSLocalizedString("Use LocalDevVPN Loopback", comment: ""), isOn: self.$isLocalDevVPNLoopbackEnabled)
-            Text("前台续签/安装/停用/删除调用回环开启/关闭")
-                .font(.footnote)
-                .foregroundColor(.secondary)
-
-            if self.isLocalDevVPNLoopbackEnabled
+            NavigationLink
             {
-                HStack
-                {
-                    Text(NSLocalizedString("Turn On Shortcut", comment: ""))
-                    Spacer()
-                    TextField("TurnOnLocalDevVPN", text: self.$turnOnLocalDevVPNShortcutName)
-                        .multilineTextAlignment(.trailing)
-                        .foregroundColor(.secondary)
-                        .autocorrectionDisabled()
-                }
-
-                HStack
-                {
-                    Text(NSLocalizedString("Turn Off Shortcut", comment: ""))
-                    Spacer()
-                    TextField("TurnOffLocalDevVPN", text: self.$turnOffLocalDevVPNShortcutName)
-                        .multilineTextAlignment(.trailing)
-                        .foregroundColor(.secondary)
-                        .autocorrectionDisabled()
-                }
-            }
-            #endif
-
-            #if !os(tvOS)
-            SwiftUI.Button
-            {
-                self.coordinator.addRefreshAppsShortcut()
+                RenewalLoopbackSettingsView(coordinator: self.coordinator)
             } label: {
-                Text(NSLocalizedString("Allow Siri To Refresh Apps…", comment: ""))
-            }
-
-            // 后台续签快捷指令的安装入口（iCloud 链接）。两个形态
-            // 的动作同名，快捷指令按装了哪个应用就绑哪个，所以一支
-            // 通用、两个形态都显示这一行（Ann 2026-12-06 定）。
-            SwiftUI.Button
-            {
-                if let url = URL(string: "https://www.icloud.com/shortcuts/56494e2917ed4217a434ad605f6d4070")
-                {
-                    UIApplication.shared.open(url)
-                }
-            } label: {
-                Text("后台续签快捷指令")
-            }
-
-            // 上面那支快捷指令里没有打开回环软件的步骤，靠回环
-            // 软件联网的人要自己往指令里加（Ann 2026-12-06 定）。
-            Text("快捷指令内未包含LocalDevVPN的开关步骤，请手动添加。")
-                .font(.footnote)
-                .foregroundColor(.secondary)
-            #endif
-
-            if self.showsDisableAppLimit
-            {
-                Toggle(NSLocalizedString("Disable App Limit", comment: ""), isOn: self.disableAppLimitBinding)
+                Text("续签与回环")
             }
 
             NavigationLink
             {
                 TutorialView()
             } label: {
-                Text("操作教程合集")
+                Text("操作教程说明")
             }
         } header: {
-            Text(NSLocalizedString("REFRESHING APPS", comment: ""))
-        } footer: {
-            Text(NSLocalizedString("Enable Background Refresh to automatically refresh apps in the background when connected to Wi-Fi. \n\nEnable Disable Idle Timeout to allow SideStore to keep your device awake during a refresh or install of any apps.", comment: ""))
+            Text("应用续签")
         }
     }
 
@@ -1180,6 +1093,14 @@ struct SettingsRootView: View
             // Updates row sits here instead, right below Credits.
             Section
             {
+                VStack(alignment: .leading, spacing: 4)
+                {
+                    Toggle("自动检查更新", isOn: self.$isAutoCheckUpdatesEnabled)
+                    Text("关闭后不提示任何新版本")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
+
                 SwiftUI.Button
                 {
                     self.checkForUpdates()
@@ -1192,7 +1113,7 @@ struct SettingsRootView: View
                         Text("检查更新")
                             .foregroundStyle(.primary)
                         Spacer()
-                        if self.hasSelfUpdate
+                        if self.hasSelfUpdate, self.isAutoCheckUpdatesEnabled
                         {
                             Circle()
                                 .fill(Color.red)

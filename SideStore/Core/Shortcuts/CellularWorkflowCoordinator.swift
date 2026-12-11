@@ -76,7 +76,7 @@ final class CellularWorkflowCoordinator: @unchecked Sendable
     static let shared = CellularWorkflowCoordinator()
 
     /// 管线在开关点等待确认的上限。等不到就回退旧办法（打开链接喊
-    /// TurnOffData / TurnOnData），绝不无限等——系统后台时间是硬顶。
+    /// 蜂窝回环控制（关蜂窝 / 开蜂窝）），绝不无限等——系统后台时间是硬顶。
     static let toggleConfirmationTimeout: TimeInterval = 180
 
     /// 「下一步」单次调用内，等待管线到达下一个开关点或结束的上限。

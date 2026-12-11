@@ -46,7 +46,7 @@ public final class AppBootManager {
         // tunnel this validation waits out a tunnel
         // failure (~10s) at every launch. Skip it;
         // pairing is validated on first real use.
-        guard minimuxer.network.activeInterfaces.contains(where: { $0.ip.hasPrefix("10.7.") }) else {
+        guard minimuxer.network.activeInterfaces.contains(where: { $0.ip.hasPrefix("10.7.") }) || minimuxer.network.isUTunAvailable else {
             debugLog("[AppBootManager] startMinimuxer(): no loopback tunnel, skipping UDID validation")
             return
         }

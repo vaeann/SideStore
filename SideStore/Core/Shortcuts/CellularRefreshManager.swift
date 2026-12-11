@@ -557,6 +557,14 @@ public final class LocalDevVPNLoopbackManager: @unchecked Sendable {
             debugLog("[LocalDevVPNLoopback] Tunnel already up; leaving it as-is.")
             return false
         }
+        // Ann (2026-12-11): a proxy loopback (e.g.
+        // Surge reflect) has no 10.7. interface but
+        // already carries the connection — verify by
+        // really connecting before jumping.
+        if minimuxer.network.isUTunAvailable, (try? await fetchUDID(forceLive: true)) != nil {
+            debugLog("[LocalDevVPNLoopback] Proxy loopback verified; leaving it as-is.")
+            return false
+        }
         let name = turnOnShortcutName
         let url = CellularRefreshManager.shared.shortcutURL(
             for: name, fallback: AppConstants.Shortcuts.defaultTurnOnLocalDevVPNShortcutName)

@@ -145,7 +145,7 @@ final class HealthCheckViewModel: ObservableObject {
         // them all run), so the page crawls. Skip
         // them and report not-connected directly.
         let scanned = minimuxer.network.activeInterfaces
-        let hasLoopback = scanned.contains { $0.ip.hasPrefix("10.7.") }
+        let hasLoopback = scanned.contains { $0.ip.hasPrefix("10.7.") } || minimuxer.network.isUTunAvailable
         let ddi = hasLoopback ? ((try? await minimuxer.core.isDDIMounted()) ?? false) : false
         let pairingVerified = hasLoopback ? ((try? await fetchUDID(forceLive: true)) != nil) : false
         let isRpPairing = minimuxer.core.pairingFileType == .rppairing
@@ -232,7 +232,14 @@ final class HealthCheckViewModel: ObservableObject {
         if interfaces.contains(where: { $0.ip.hasPrefix("10.7.") }) {
             return true
         }
-        return minimuxer.network.isUTunAvailable ? nil : false
+        if minimuxer.network.isUTunAvailable
+        {
+            // Proxy loopback (e.g. Surge reflect) has
+            // no 10.7. interface; verify by really
+            // connecting to the developer service.
+            return (try? await fetchUDID(forceLive: true)) != nil ? true : nil
+        }
+        return false
     }
 
     @MainActor

@@ -223,7 +223,7 @@ public func isMinimuxerReady() async -> Result<Bool, MinimuxerError> {
     // tunnel the readiness check waits out a tunnel
     // failure and the heal re-bind loops it. Report
     // not-ready immediately.
-    guard minimuxer.network.activeInterfaces.contains(where: { $0.ip.hasPrefix("10.7.") }) else {
+    guard minimuxer.network.activeInterfaces.contains(where: { $0.ip.hasPrefix("10.7.") }) || minimuxer.network.isUTunAvailable else {
         return .failure(.noVPN(NSLocalizedString("Loopback is not connected", comment: "")))
     }
     let isEnabled = CellularRefreshManager.shared.isEnabled

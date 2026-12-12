@@ -711,8 +711,8 @@ extension AppBannerView
         guard let placeholder = self.installIconPlaceholderView, !placeholder.isHidden else
         {
             self.downloadPauseTapHandler = nil
-            placeholder?.onTap = nil
-            placeholder?.isAccessibilityElement = false
+            self.installIconPlaceholderView?.onTap = nil
+            self.installIconPlaceholderView?.isAccessibilityElement = false
             self.iconImageView.alpha = 1
             self.iconImageView.transform = .identity
             self.accessibilityElements = [self.accessibilityView, self.button].compactMap { $0 }

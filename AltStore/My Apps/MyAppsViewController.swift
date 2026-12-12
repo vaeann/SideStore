@@ -122,6 +122,16 @@ class MyAppsViewController: UICollectionViewController
     private var pendingCardIconLoads = Set<String>()
     private weak var pendingFooterView: PendingInstallsFooterView?
 
+    // Link installs (Ann 2026-12-12): the download
+    // phase runs before the package - and so its real
+    // bundle ID - exists, so it gets the same temporary
+    // card under a synthetic local key. The key is
+    // display-only: never registered with Apple, never
+    // handed to the pipeline. Once the download lands,
+    // the card is swapped for the real install card,
+    // which reads name/icon/bundle ID from the package.
+    private var linkDownloadCards = [String: (name: String, progress: Progress)]()
+
     private var _imagePickerInstalledApp: InstalledApp?
     private var _viewDidAppear = false
     private var pendingImportURL: URL?
@@ -677,7 +687,7 @@ class MyAppsViewController: UICollectionViewController
             changed = true
         }
 
-        for bundleID in self.pendingCardIDs where !runningInstalls.contains(bundleID)
+        for bundleID in self.pendingCardIDs where !runningInstalls.contains(bundleID) && self.linkDownloadCards[bundleID] == nil
         {
             if installedIDs.contains(bundleID)
             {
@@ -802,13 +812,13 @@ class MyAppsViewController: UICollectionViewController
         let tintColor = shared?.pendingAppTintColor ?? .altPrimary
         card.tintColor = tintColor
 
-        let app = AnyApp(name: shared?.pendingAppName ?? "", bundleIdentifier: bundleID, url: nil, storeApp: nil)
+        let app = AnyApp(name: shared?.pendingAppName ?? self.linkDownloadCards[bundleID]?.name ?? "", bundleIdentifier: bundleID, url: nil, storeApp: nil)
         card.bannerView.configure(for: app, action: .custom(""))
         if let developerName = shared?.pendingAppDeveloperName
         {
             card.bannerView.subtitleLabel.text = developerName
         }
-        card.bannerView.showInstallIconPlaceholder(progress: 0, tintColor: tintColor)
+        card.bannerView.showInstallIconPlaceholder(progress: 0, tintColor: tintColor, usesDownloadArrowSymbol: self.linkDownloadCards[bundleID] != nil)
         return card
     }
 
@@ -915,6 +925,17 @@ class MyAppsViewController: UICollectionViewController
                     card.bannerView.iconImageView.image = icon
                     card.bannerView.hideInstallIconPlaceholder()
                 }
+                continue
+            }
+
+            if let download = self.linkDownloadCards[bundleID]
+            {
+                // Download phase: same paint, fraction
+                // from the URLSession task, stage word
+                // fixed at downloading.
+                let fraction = max(0, min(1, download.progress.fractionCompleted))
+                card.bannerView.showRowProgress(fraction: fraction, stageText: "正在下载", tintColor: tintColor)
+                card.bannerView.showInstallIconPlaceholder(progress: fraction, tintColor: tintColor, usesDownloadArrowSymbol: true)
                 continue
             }
 
@@ -1442,7 +1463,7 @@ private extension MyAppsViewController
                     let toastView = ToastView(text: "刷新完成，成功 \(successCount) 个", detailText: nil)
                     toastView.pillStyle = true
                     toastView.presentationEdge = .top
-                    toastView.edgeOffset = UIOffset(horizontal: 15, vertical: 8)
+                    toastView.edgeOffset = UIOffset(horizontal: 15, vertical: 56)
                     toastView.backgroundColor = .systemGreen
                     toastView.show(in: self.view, duration: 3)
                     return
@@ -1651,6 +1672,22 @@ private extension MyAppsViewController
         self.sideloadingProgressView.progress = 0
         self.sideloadingProgressView.isHidden = false
 
+        // Same temporary card as a local .ipa install,
+        // with a download stage in front (Ann
+        // 2026-12-12). Filename is display-only; the
+        // synthetic key never reaches Apple or the
+        // pipeline.
+        let cardID = "link-download-" + UUID().uuidString
+        let displayName = url.deletingPathExtension().lastPathComponent.removingPercentEncoding ?? url.deletingPathExtension().lastPathComponent
+        // A previous link download's failure card gives
+        // way to the new attempt.
+        for oldID in self.pendingCardIDs where oldID.hasPrefix("link-download-") && self.pendingCardFailures.contains(oldID)
+        {
+            self.pendingCardIDs.removeAll { $0 == oldID }
+            self.pendingCardStages[oldID] = nil
+            self.pendingCardFailures.remove(oldID)
+        }
+
         let task = URLSession.shared.downloadTask(with: url) { [weak self] tempURL, response, error in
             Task { @MainActor in
                 guard let self else { return }
@@ -1658,13 +1695,29 @@ private extension MyAppsViewController
                 self.sideloadingProgressView.observedProgress = nil
                 self.sideloadingProgressView.setHidden(true, animated: true)
 
+                // Download over either way: on failure the
+                // card stays as a failure mark (the rows'
+                // rule), on success it is removed below
+                // and the real install card takes over.
+                func markDownloadFailed()
+                {
+                    self.linkDownloadCards[cardID] = nil
+                    if self.pendingCardIDs.contains(cardID)
+                    {
+                        self.pendingCardFailures.insert(cardID)
+                    }
+                    self.refreshPendingCards()
+                }
+
                 if let error {
+                    markDownloadFailed()
                     ToastView(error: error, opensLog: true).show(in: self)
                     completion(.failure(error))
                     return
                 }
                 guard let tempURL else {
                     let error = OperationError.invalidApp(reason: "Download failed")
+                    markDownloadFailed()
                     ToastView(error: error, opensLog: true).show(in: self)
                     completion(.failure(error))
                     return
@@ -1678,14 +1731,30 @@ private extension MyAppsViewController
                     try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try FileManager.default.moveItem(at: tempURL, to: destination)
                 } catch {
+                    markDownloadFailed()
                     ToastView(error: error, opensLog: true).show(in: self)
                     completion(.failure(error))
                     return
                 }
+                // Hand over to the real install card: the
+                // pipeline reads the true bundle ID, name
+                // and icon from the downloaded package.
+                self.linkDownloadCards[cardID] = nil
+                self.pendingCardIDs.removeAll { $0 == cardID }
+                self.pendingCardStages[cardID] = nil
+                self.pendingCardFailures.remove(cardID)
+                self.collectionView.collectionViewLayout.invalidateLayout()
                 self.sideloadApp(at: destination, completion: completion)
             }
         }
         self.sideloadingProgressView.observedProgress = task.progress
+        self.linkDownloadCards[cardID] = (name: displayName, progress: task.progress)
+        self.pendingCardIDs.append(cardID)
+        self.pendingCardStages[cardID] = 1
+        self.collectionView.collectionViewLayout.invalidateLayout()
+        // Starts the paint tick (a running card keeps it
+        // alive) and paints the card right away.
+        self.syncRowProgress()
         task.resume()
     }
 

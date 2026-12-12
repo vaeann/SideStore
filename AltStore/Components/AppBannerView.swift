@@ -544,7 +544,7 @@ extension AppBannerView
     // so the real icon later fades in without anything
     // moving.
 
-    func showInstallIconPlaceholder(progress: Double, tintColor: UIColor)
+    func showInstallIconPlaceholder(progress: Double, tintColor: UIColor, usesDownloadArrowSymbol: Bool = false)
     {
         let placeholder: InstallIconPlaceholderView
         if let existing = self.installIconPlaceholderView
@@ -565,6 +565,7 @@ extension AppBannerView
             self.installIconPlaceholderView = placeholder
         }
         placeholder.tintColor = tintColor
+        placeholder.usesDownloadArrowSymbol = usesDownloadArrowSymbol
         placeholder.progress = min(max(progress, 0), 1)
         placeholder.isHidden = false
     }
@@ -694,6 +695,25 @@ final class InstallIconPlaceholderView: UIView
     override var tintColor: UIColor!
     {
         didSet { self.progressLayer.strokeColor = self.tintColor.cgColor }
+    }
+
+    /// Link downloads (Ann 2026-12-12): the whole
+    /// placeholder is one download-arrow symbol
+    /// (arrow.down.circle) instead of the progress
+    /// ring — the card's fill and percent already
+    /// carry the download progress.
+    var usesDownloadArrowSymbol = false
+    {
+        didSet { self.updateArrowStyle() }
+    }
+
+    private func updateArrowStyle()
+    {
+        self.trackLayer.isHidden = self.usesDownloadArrowSymbol
+        self.progressLayer.isHidden = self.usesDownloadArrowSymbol
+        let configuration = UIImage.SymbolConfiguration(pointSize: self.usesDownloadArrowSymbol ? 36 : 17, weight: .semibold)
+        self.arrowImageView.image = UIImage(systemName: self.usesDownloadArrowSymbol ? "arrow.down.circle" : "arrow.down", withConfiguration: configuration)
+        self.arrowImageView.tintColor = self.usesDownloadArrowSymbol ? self.tintColor : .secondaryLabel
     }
 
     private let trackLayer = CAShapeLayer()

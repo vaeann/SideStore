@@ -703,15 +703,44 @@ func verifyLoopback(timeout: TimeInterval = 2) async -> Bool {
     return result
 }
 
+/// First-resume-wins box for the verifyLoopback race:
+/// whichever side (real fetch vs. timeout) finishes
+/// first resumes the continuation; the loser's resume
+/// is dropped. Needs proper testing on device.
+private final class VerifyLoopbackRace: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Bool, Never>?
+
+    init(_ continuation: CheckedContinuation<Bool, Never>) {
+        self.continuation = continuation
+    }
+
+    func resume(_ value: Bool) {
+        lock.lock()
+        let continuation = self.continuation
+        self.continuation = nil
+        lock.unlock()
+        continuation?.resume(returning: value)
+    }
+}
+
 private func verifyLoopbackOnce(timeout: TimeInterval) async -> Bool {
-    await withTaskGroup(of: Bool.self) { group in
-        group.addTask { (try? await fetchUDID(forceLive: true)) != nil }
-        group.addTask {
-            try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
-            return false
+    // Ann (2026-12-12): continuation race, not a task
+    // group — withTaskGroup waits for every child even
+    // after cancelAll(), and the tunnel fetch ignores
+    // cancellation, so the 2s cap never took effect and
+    // the health spinner spun until the tunnel itself
+    // gave up (~10s early-eof). Here the timeout resumes
+    // first and we return at the cap; the slow fetch is
+    // left to finish on its own, not force-killed.
+    await withCheckedContinuation { continuation in
+        let race = VerifyLoopbackRace(continuation)
+        Task {
+            race.resume((try? await fetchUDID(forceLive: true)) != nil)
         }
-        let result = await group.next() ?? false
-        group.cancelAll()
-        return result
+        Task {
+            try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+            race.resume(false)
+        }
     }
 }

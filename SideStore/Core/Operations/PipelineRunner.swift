@@ -113,17 +113,40 @@ final class PipelineRunner: Sendable
         // shortcuts already toggle the loopback, so
         // skip the standalone loopback jumps (2 jumps
         // instead of 4). Wi-Fi keeps them.
-        let loopbackStarted = CellularRefreshManager.shared.isCellularMode
+        //
+        // Ann (2026-12-12): when every operation
+        // downloads its app first (install / update /
+        // reinstall), don't open the loopback yet —
+        // the download doesn't need it, and in China
+        // GitHub often only works through a proxy,
+        // which the loopback tunnel would take over.
+        // PipelineExecutor opens it right after the
+        // download step instead (see RefreshGroup).
+        // Operations without a download (refresh /
+        // deactivate / delete) keep the original
+        // timing, and cellular is untouched. The
+        // EMProxy-plus-cellular-refresh config error
+        // also keeps failing fast here instead of
+        // after a wasted download.
+        let deferLoopback = !CellularRefreshManager.shared.isCellularMode
+            && LocalDevVPNLoopbackManager.shared.isEnabled
+            && !(CellularRefreshManager.shared.isEnabled && UserDefaults.standard.enableEMPforWireguard)
+            && !operations.isEmpty
+            && operations.allSatisfy { operation in
+                PipelineStepDefinition.steps(for: operation).contains { $0.step == .downloadApp }
+            }
+        group.deferLoopbackUntilDownloaded = deferLoopback
+        let loopbackStarted = (CellularRefreshManager.shared.isCellularMode || deferLoopback)
             ? false
             : try await LocalDevVPNLoopbackManager.shared.beginIfNeeded()
         do {
             let result = try await performInternal(operations, handler: handler, group: group)
-            if loopbackStarted {
+            if loopbackStarted || group.loopbackStartedByPipeline {
                 await LocalDevVPNLoopbackManager.shared.endIfNeeded()
             }
             return result
         } catch {
-            if loopbackStarted {
+            if loopbackStarted || group.loopbackStartedByPipeline {
                 await LocalDevVPNLoopbackManager.shared.endIfNeeded()
             }
             throw error
@@ -175,15 +198,24 @@ final class PipelineRunner: Sendable
         }
         
         /* Minimuxer Readiness Check */
-        do {
-            try await ensureMinimuxerReady()
-        } catch let opError as OperationError {
-            group.error = opError
-            for operation in operations {
-                let elapsed = CFAbsoluteTimeGetCurrent() - group.operationStartTime
-                operation.logSummary(status: "FAILED", elapsed: elapsed, error: opError)
+        // Ann (2026-12-12): with the loopback deferred
+        // until after the download, this gate would
+        // fail before the download even starts (the
+        // tunnel isn't up yet), so it moves to right
+        // after the download step in PipelineExecutor,
+        // once the loopback is open.
+        if !group.deferLoopbackUntilDownloaded
+        {
+            do {
+                try await ensureMinimuxerReady()
+            } catch let opError as OperationError {
+                group.error = opError
+                for operation in operations {
+                    let elapsed = CFAbsoluteTimeGetCurrent() - group.operationStartTime
+                    operation.logSummary(status: "FAILED", elapsed: elapsed, error: opError)
+                }
+                throw opError
             }
-            throw opError
         }
         
         group.progress.totalUnitCount = Int64(operations.count * 100)

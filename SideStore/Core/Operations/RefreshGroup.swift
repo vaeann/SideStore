@@ -22,6 +22,32 @@ final class RefreshGroup: NSObject
     var completionHandler: (([String: Result<InstalledApp, Error>]) -> Void)?
     var beginInstallationHandler: ((InstalledApp) -> Void)?
 
+    /// Ann's fork (2026-12-12): when every operation in
+    /// the group downloads its app first (install /
+    /// update / reinstall), the LocalDevVPN loopback is
+    /// opened only after the download finishes, so the
+    /// download itself can go through the user's proxy
+    /// instead of the loopback tunnel. PipelineRunner
+    /// sets this before the pipeline starts;
+    /// PipelineExecutor opens the loopback (and runs
+    /// the readiness gate) right after the download
+    /// step, and records in loopbackStartedByPipeline
+    /// whether it actually started the tunnel so the
+    /// runner knows to close it at the end.
+    private var _deferLoopbackUntilDownloaded = false
+    var deferLoopbackUntilDownloaded: Bool
+    {
+        get { self.lock.withLock { self._deferLoopbackUntilDownloaded } }
+        set { self.lock.withLock { self._deferLoopbackUntilDownloaded = newValue } }
+    }
+
+    private var _loopbackStartedByPipeline = false
+    var loopbackStartedByPipeline: Bool
+    {
+        get { self.lock.withLock { self._loopbackStartedByPipeline } }
+        set { self.lock.withLock { self._loopbackStartedByPipeline = newValue } }
+    }
+
     /// Ann's fork (2026-12-05): the pipeline step currently
     /// executing, written by PipelineExecutor as it walks the
     /// steps. The floating install-progress card reads this to

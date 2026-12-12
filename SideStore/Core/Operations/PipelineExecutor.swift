@@ -99,6 +99,17 @@ final class PipelineExecutor: @unchecked Sendable {
                 // icon (see SharedPipelineContext).
                 context.sharedContext.pendingAppName = downloadedAppBundle.name
                 context.sharedContext.pendingAppIcon = downloadedAppBundle.icon
+                // Ann (2026-12-12): the download is done —
+                // now open the LocalDevVPN loopback that
+                // PipelineRunner deferred, then run the
+                // readiness gate it skipped, before any
+                // signing / install step needs the tunnel.
+                if group.deferLoopbackUntilDownloaded {
+                    if try await LocalDevVPNLoopbackManager.shared.beginIfNeeded() {
+                        group.loopbackStartedByPipeline = true
+                    }
+                    try await ensureMinimuxerReady()
+                }
                 result = downloadedAppBundle
                 return nil
                 

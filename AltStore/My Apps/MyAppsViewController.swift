@@ -2555,13 +2555,12 @@ private extension MyAppsViewController
 
     // MARK: - Clipboard IPA link (Ann 2026-12-12)
 
-    private static var promptedClipboardIPAURLsKey: String { "vaeann.promptedClipboardIPAURLs" }
-
     /// Entering this page (or returning to the foreground
     /// on it) checks the clipboard for an .ipa link and
-    /// offers to download and install it. A link that has
-    /// already been offered is never offered again, so
-    /// cancelling once is enough. The alert itself is
+    /// offers to download and install it. The clipboard
+    /// is cleared once the alert is shown (Ann 2026-12-12),
+    /// so the same link is not offered again on re-entry
+    /// and no prompted-link record is kept. The alert itself is
     /// the confirmation — confirming goes straight into
     /// the download-first pipeline, no second dialog.
     private func checkClipboardForIPAURL()
@@ -2591,11 +2590,6 @@ private extension MyAppsViewController
                       let url = Self.clipboardIPAURL()
                 else { return }
 
-                var prompted = UserDefaults.standard.stringArray(forKey: Self.promptedClipboardIPAURLsKey) ?? []
-                guard !prompted.contains(url.absoluteString) else { return }
-                prompted.append(url.absoluteString)
-                UserDefaults.standard.set(Array(prompted.suffix(50)), forKey: Self.promptedClipboardIPAURLsKey)
-
                 let alert = UIAlertController(
                     title: "检测到 IPA 链接",
                     message: "剪贴板里有 \(url.lastPathComponent)，要下载并安装吗？",
@@ -2606,6 +2600,11 @@ private extension MyAppsViewController
                     self?.sideloadApp(at: url) { _ in }
                 })
                 self.present(alert, animated: true)
+                // Clear the clipboard once the alert is up:
+                // re-entering this page will not offer the
+                // link again, and copying it again will.
+                UIPasteboard.general.items = []
+                UserDefaults.standard.removeObject(forKey: "vaeann.promptedClipboardIPAURLs")
             }
         }
         #endif

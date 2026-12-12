@@ -68,7 +68,8 @@ final class TabBarController: UITabBarController
         }
 
         self.applyThemeColor()
-        
+        self.installLiveContainerEntryButtons()
+
         #if !os(tvOS)
         NotificationCenter.default.addObserver(self, selector: #selector(TabBarController.themeColorDidChange(_:)), name: ThemeManager.themeDidChangeNotification, object: nil)
         #endif
@@ -77,6 +78,103 @@ final class TabBarController: UITabBarController
     @objc private func themeColorDidChange(_ notification: Notification)
     {
         self.applyThemeColor()
+    }
+
+    /// Ann's fork (2026-12-12): the mirror of LiveContainer's
+    /// top-left SideStore entry — every tab page's top-left
+    /// corner gets a LiveContainer entry that switches back
+    /// to the host UI. Combined build only; standalone has
+    /// no host to return to, so nothing is installed there
+    /// (一码归一码). The entry sits beside the existing
+    /// left button (the + on Sources / My Apps, whose
+    /// activity spinner keeps working untouched) and alone
+    /// on Settings.
+    private func installLiveContainerEntryButtons()
+    {
+        #if !os(tvOS)
+        guard Source.isCombinedBuild else { return }
+
+        for case let navigationController as UINavigationController in self.viewControllers ?? []
+        {
+            guard let rootViewController = navigationController.viewControllers.first else { continue }
+
+            let existingItems = rootViewController.navigationItem.leftBarButtonItems ?? []
+            guard !existingItems.contains(where: { $0.accessibilityIdentifier == "vaeann.liveContainerEntry" }) else { continue }
+
+            rootViewController.navigationItem.leftBarButtonItems = existingItems + [self.makeLiveContainerEntryButton()]
+        }
+        #endif
+    }
+
+    private func makeLiveContainerEntryButton() -> UIBarButtonItem
+    {
+        let button = UIButton(type: .system)
+        button.accessibilityIdentifier = "vaeann.liveContainerEntry"
+        button.accessibilityLabel = "返回 LiveContainer"
+        button.addTarget(self, action: #selector(TabBarController.liveContainerEntryTapped), for: .touchUpInside)
+
+        if let icon = Self.liveContainerHostIcon()
+        {
+            // The host's own icon, following the desktop
+            // icon choice, rounded like an app icon.
+            let resizedIcon = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24)).image { _ in
+                icon.draw(in: CGRect(x: 0, y: 0, width: 24, height: 24))
+            }
+            button.setImage(resizedIcon.withRenderingMode(.alwaysOriginal), for: .normal)
+            button.imageView?.contentMode = .scaleAspectFill
+            button.imageView?.layer.cornerRadius = 24 * 0.2237
+            button.imageView?.clipsToBounds = true
+            button.widthAnchor.constraint(equalToConstant: 24).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        }
+        else
+        {
+            button.setImage(UIImage(systemName: "app.fill"), for: .normal)
+        }
+
+        let item = UIBarButtonItem(customView: button)
+        item.accessibilityIdentifier = "vaeann.liveContainerEntry"
+        item.accessibilityLabel = "返回 LiveContainer"
+        return item
+    }
+
+    /// The host LiveContainer icon: the loose PNG bundled
+    /// for the chosen desktop icon (the same copies the
+    /// host card reads), falling back to the host bundle's
+    /// default icon file, then the grey variant.
+    private static func liveContainerHostIcon() -> UIImage?
+    {
+        #if !os(tvOS)
+        if let name = UIApplication.shared.alternateIconName,
+           let path = Bundle(for: TabBarController.self).path(forResource: name, ofType: "png")
+               ?? Bundle.main.path(forResource: name, ofType: "png"),
+           let icon = UIImage(contentsOfFile: path)
+        {
+            return icon
+        }
+        #endif
+
+        for name in ["AppIcon60x60@2x", "AppIconGrey"]
+        {
+            if let path = Bundle.main.path(forResource: name, ofType: "png")
+                ?? Bundle(for: TabBarController.self).path(forResource: name, ofType: "png"),
+               let icon = UIImage(contentsOfFile: path)
+            {
+                return icon
+            }
+        }
+
+        return nil
+    }
+
+    @objc private func liveContainerEntryTapped()
+    {
+        // bundle-name=ui is LiveContainer's own "launch to
+        // the host UI" control URL; the guest hook switches
+        // back (asking first unless the user turned the
+        // switch confirmation off in LiveContainer).
+        guard let url = URL(string: "livecontainer://livecontainer-launch?bundle-name=ui") else { return }
+        UIApplication.shared.open(url)
     }
     
     private func applyThemeColor()

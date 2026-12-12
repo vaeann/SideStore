@@ -623,7 +623,7 @@ private extension AppDelegate {
         }
     }
     
-    static func reconcileSelfReinstallationIfNeeded() {
+    static func reconcileSelfReinstallationIfNeeded() async {
         guard let appGroup = Bundle.main.altstoreAppGroup,
               let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup) else {
             debugLog("[AppDelegate] reconcileSelfReinstallation: Failed to get App Group container.")
@@ -636,13 +636,10 @@ private extension AppDelegate {
             return
         }
         
-        defer {
-            try? FileManager.default.removeItem(at: jsonURL)
-        }
-        
         guard let jsonData = try? Data(contentsOf: jsonURL),
               let stagedData = (try? JSONSerialization.jsonObject(with: jsonData, options: [])) as? [String: Any] else {
             debugLog("[AppDelegate] reconcileSelfReinstallation: Failed to read StagedSelfReinstall.json.")
+            try? FileManager.default.removeItem(at: jsonURL)
             return
         }
         
@@ -677,8 +674,44 @@ private extension AppDelegate {
                     await WidgetDataManager.publishCurrentInstalledApps(in: context)
                 }
             }
+
+            // Ann's fork (2026-12-12): the reinstall
+            // killed the old process before its pipeline
+            // could run the 关回环 shortcut, leaving the
+            // loopback it started on (and Surge, which
+            // her 关回环 branch restarts, never came
+            // back). Run that turn-off now — only when
+            // the staged metadata says the pipeline, not
+            // the user by hand, started the tunnel.
+            if stagedData["loopbackStartedByPipeline"] as? Bool == true {
+                // The flag expires after an hour: a staged
+                // file found days later (or one written by
+                // an older build, without a timestamp) must
+                // not yank the user into Shortcuts or close
+                // a tunnel they opened by hand since.
+                let stagedAt = stagedData["loopbackStagedAt"] as? TimeInterval
+                let age = stagedAt.map { Date().timeIntervalSince1970 - $0 }
+                if let age, age >= 0, age < 3600 {
+                    let handled = await LocalDevVPNLoopbackManager.shared.endAfterSelfReinstallIfNeeded()
+                    if !handled {
+                        // Deferred (operation running / app
+                        // never became active) or the shortcut
+                        // failed to open: keep the staged file
+                        // so the next launch retries, until the
+                        // expiry above drops it. Re-applying
+                        // the staged database update on that
+                        // launch is idempotent.
+                        debugLog("[AppDelegate] reconcileSelfReinstallation: Loopback turn-off deferred; keeping staged metadata for retry.")
+                        return
+                    }
+                } else {
+                    debugLog("[AppDelegate] reconcileSelfReinstallation: Loopback turn-off flag expired or undated; skipping.")
+                }
+            }
+            try? FileManager.default.removeItem(at: jsonURL)
         } else {
             debugLog("[AppDelegate] reconcileSelfReinstallation: BundlePath matched pre-installation path. Reinstallation was not completed or failed.")
+            try? FileManager.default.removeItem(at: jsonURL)
         }
     }
 }

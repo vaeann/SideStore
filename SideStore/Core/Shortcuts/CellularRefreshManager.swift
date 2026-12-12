@@ -503,7 +503,11 @@ public final class LocalDevVPNLoopbackManager: @unchecked Sendable {
 
     private let lock = NSLock()
     private var cachedDidStartLoopback = false
-    private var didStartLoopback: Bool {
+    /// Readable so a self-reinstall can record in its
+    /// staged metadata whether the pipeline (not the
+    /// user by hand) started the tunnel — see
+    /// endAfterSelfReinstallIfNeeded().
+    public private(set) var didStartLoopback: Bool {
         get { lock.withLock { cachedDidStartLoopback } }
         set { lock.withLock { cachedDidStartLoopback = newValue } }
     }
@@ -570,11 +574,77 @@ public final class LocalDevVPNLoopbackManager: @unchecked Sendable {
     public func endIfNeeded() async {
         guard didStartLoopback else { return }
         didStartLoopback = false
+        await runTurnOffShortcut()
+    }
+
+    /// Ann's fork (2026-12-12): a self-reinstall kills
+    /// this process mid-install, so the pipeline's
+    /// endIfNeeded() never runs and the loopback the
+    /// pipeline started stays on (her 关回环 branch
+    /// also restarts Surge, so Surge never came back).
+    /// The staged self-reinstall metadata records
+    /// whether the pipeline started the tunnel; on the
+    /// next launch, once the reinstall is confirmed,
+    /// AppDelegate calls this to run the turn-off
+    /// shortcut the dead process could not. Only the
+    /// self-reinstall line: every other operation
+    /// still ends through endIfNeeded() as before, and
+    /// a tunnel opened by hand is still left alone
+    /// (its staged flag is false). Needs proper
+    /// testing on device.
+    /// Returns true when the turn-off ran (or there is
+    /// nothing left to do); false when it was deferred
+    /// or failed, so the caller keeps the staged
+    /// metadata and the next launch retries — bounded
+    /// by the staged timestamp's expiry there.
+    @discardableResult
+    public func endAfterSelfReinstallIfNeeded() async -> Bool {
+        guard isEnabled else { return false }
+        // Opening a shortcuts:// URL needs the app in
+        // the foreground. Reconcile runs early in boot,
+        // possibly before the scene is active, so wait
+        // briefly for it; a purely background launch
+        // must not yank the user into Shortcuts.
+        let deadline = Date().addingTimeInterval(15)
+        while await applicationState() != .active {
+            guard Date() < deadline else {
+                debugLog("[LocalDevVPNLoopback] Self-reinstall turn-off deferred: app never became active; will retry next launch.")
+                return false
+            }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+        }
+        // A fresh operation may already be running in
+        // this process (user tapped refresh right after
+        // launch): it is using the tunnel — or started
+        // it itself (didStartLoopback) and will end it
+        // through endIfNeeded(). Turning off now would
+        // cut it mid-flight, so wait briefly for idle,
+        // then defer to the next launch if still busy.
+        let idleDeadline = Date().addingTimeInterval(60)
+        while didStartLoopback || AppManager.shared.isActivelyManagingAnyApp {
+            guard Date() < idleDeadline else {
+                debugLog("[LocalDevVPNLoopback] Self-reinstall turn-off deferred: an operation is running; will retry next launch.")
+                return false
+            }
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+        debugLog("[LocalDevVPNLoopback] Self-reinstall confirmed; running the turn-off the killed process could not.")
+        return await runTurnOffShortcut()
+    }
+
+    @MainActor
+    private func applicationState() -> UIApplication.State {
+        UIApplication.shared.applicationState
+    }
+
+    @discardableResult
+    private func runTurnOffShortcut() async -> Bool {
         let url = CellularRefreshManager.shared.shortcutURL(input: "关回环")
         debugLog("[LocalDevVPNLoopback] Executing cellular/loopback shortcut with input 关回环...")
         let opened = await openShortcut(url: url)
         if !opened {
             debugLog("[LocalDevVPNLoopback] Turn-off shortcut failed to open (app backgrounded?); loopback left on.")
         }
+        return opened
     }
 }

@@ -165,6 +165,16 @@ final class InstallAppOperation: BasePipelineOperation<InstallAppOperationContex
                     if let stagedData = installedApp.serialize(format: .json),
                        var dict = (try? JSONSerialization.jsonObject(with: stagedData, options: [])) as? [String: Any] {
                         dict["lastBundlePath"] = Bundle.main.bundlePath
+                        // Ann's fork (2026-12-12): installing
+                        // ourselves kills this process before
+                        // the pipeline can run its turn-off
+                        // shortcut, so record whether the
+                        // pipeline started the loopback; the
+                        // next launch runs 关回环 for it (see
+                        // LocalDevVPNLoopbackManager
+                        // .endAfterSelfReinstallIfNeeded).
+                        dict["loopbackStartedByPipeline"] = LocalDevVPNLoopbackManager.shared.didStartLoopback
+                        dict["loopbackStagedAt"] = Date().timeIntervalSince1970
                         
                         if let finalData = try? JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted, .sortedKeys]) {
                             try? finalData.write(to: jsonURL)

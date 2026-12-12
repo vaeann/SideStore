@@ -281,6 +281,8 @@ class MyAppsViewController: UICollectionViewController
         // (checked earlier, or a previous attempt was skipped
         // because something was busy), offer it now.
         self.presentSelfUpdateAlertIfNeeded()
+
+        self.checkClipboardForIPAURL()
     }
 
     private static let lastUpdateCheckKey = "vaeann.lastUpdateCheckDate"
@@ -516,6 +518,9 @@ class MyAppsViewController: UICollectionViewController
         // is actually on screen.
         guard self.viewIfLoaded?.window != nil else { return }
         self.refreshHealthIndicator()
+        // Copying a link in another app and coming back
+        // does not re-appear this page either.
+        self.checkClipboardForIPAURL()
     }
 
     @IBAction func showHealthCheck(_ sender: UIBarButtonItem)
@@ -1548,18 +1553,25 @@ private extension MyAppsViewController
     
     @IBAction func sideloadApp(_ sender: UIBarButtonItem)
     {
-        // Ann's fork (2026-12-06): the install-from-URL
-        // entry was removed — a remote URL's package
-        // cannot be read before downloading, so the
-        // install had to start from a bundle ID guessed
-        // from the filename, which poisoned App ID
-        // registrations and install records. The +
-        // button now always goes straight to Files.
-        #if !os(tvOS)
-        self.presentDocumentPicker()
-        #else
-        self.presentTVWebTransfer()
-        #endif
+        // Ann's fork (2026-12-12): install-from-URL is
+        // back, but download-first — the package is
+        // downloaded to a file and its real bundle ID
+        // read from Info.plist before any signing or
+        // App ID registration. No guessed identity.
+        InstallAppDialog.presentSourceSelection(
+            from: self,
+            barButtonItem: sender,
+            onChooseFiles: { [weak self] in
+                #if !os(tvOS)
+                self?.presentDocumentPicker()
+                #else
+                self?.presentTVWebTransfer()
+                #endif
+            },
+            onConfirm: { [weak self] url in
+                self?.sideloadApp(at: url) { _ in }
+            }
+        )
     }
     
     #if !os(tvOS)
@@ -1591,6 +1603,13 @@ private extension MyAppsViewController
     
     func sideloadApp(at url: URL, completion: @escaping (Result<Void, Error>) -> Void)
     {
+        // Remote link: download first, then install
+        // from the local file so the real bundle ID
+        // is read from the package (Ann 2026-12-12).
+        if !url.isFileURL {
+            self.downloadAndSideload(from: url, completion: completion)
+            return
+        }
         self.pendingImportURL = nil
         self.navigationItem.leftBarButtonItem?.isIndicatingActivity = true
         
@@ -1625,6 +1644,51 @@ private extension MyAppsViewController
         self.sideloadingProgressView.observedProgress = group.progress
     }
     
+    private func downloadAndSideload(from url: URL, completion: @escaping (Result<Void, Error>) -> Void)
+    {
+        self.pendingImportURL = nil
+        self.navigationItem.leftBarButtonItem?.isIndicatingActivity = true
+        self.sideloadingProgressView.progress = 0
+        self.sideloadingProgressView.isHidden = false
+
+        let task = URLSession.shared.downloadTask(with: url) { [weak self] tempURL, response, error in
+            Task { @MainActor in
+                guard let self else { return }
+                self.navigationItem.leftBarButtonItem?.isIndicatingActivity = false
+                self.sideloadingProgressView.observedProgress = nil
+                self.sideloadingProgressView.setHidden(true, animated: true)
+
+                if let error {
+                    ToastView(error: error, opensLog: true).show(in: self)
+                    completion(.failure(error))
+                    return
+                }
+                guard let tempURL else {
+                    let error = OperationError.invalidApp(reason: "Download failed")
+                    ToastView(error: error, opensLog: true).show(in: self)
+                    completion(.failure(error))
+                    return
+                }
+                var filename = response?.suggestedFilename ?? url.lastPathComponent
+                if !filename.lowercased().hasSuffix(".ipa") { filename += ".ipa" }
+                let destination = FileManager.default.temporaryDirectory
+                    .appendingPathComponent(UUID().uuidString)
+                    .appendingPathComponent(filename)
+                do {
+                    try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try FileManager.default.moveItem(at: tempURL, to: destination)
+                } catch {
+                    ToastView(error: error, opensLog: true).show(in: self)
+                    completion(.failure(error))
+                    return
+                }
+                self.sideloadApp(at: destination, completion: completion)
+            }
+        }
+        self.sideloadingProgressView.observedProgress = task.progress
+        task.resume()
+    }
+
     @IBAction func activateApp(_ sender: UIButton)
     {
         let point = self.collectionView.convert(sender.center, from: sender.superview)
@@ -2418,6 +2482,102 @@ private extension MyAppsViewController
             },
             onCancel: {}
         )
+    }
+
+    // MARK: - Clipboard IPA link (Ann 2026-12-12)
+
+    private static var promptedClipboardIPAURLsKey: String { "vaeann.promptedClipboardIPAURLs" }
+
+    /// Entering this page (or returning to the foreground
+    /// on it) checks the clipboard for an .ipa link and
+    /// offers to download and install it. A link that has
+    /// already been offered is never offered again, so
+    /// cancelling once is enough. The alert itself is
+    /// the confirmation — confirming goes straight into
+    /// the download-first pipeline, no second dialog.
+    private func checkClipboardForIPAURL()
+    {
+        #if !os(tvOS)
+        guard self.isViewLoaded, self.view.window != nil,
+              self.navigationController?.visibleViewController == self,
+              self.presentedViewController == nil,
+              self.pendingImportURL == nil
+        else { return }
+
+        // Privacy-preserving pattern check first: only
+        // actually read the clipboard when it likely
+        // holds a web link, so entering this page does
+        // not trigger the system paste banner every time.
+        UIPasteboard.general.detectedPatterns(for: [.probableWebURL]) { [weak self] result in
+            guard case .success(let patterns) = result,
+                  patterns.contains(.probableWebURL)
+            else { return }
+
+            DispatchQueue.main.async {
+                guard let self,
+                      self.view.window != nil,
+                      self.navigationController?.visibleViewController == self,
+                      self.presentedViewController == nil,
+                      self.pendingImportURL == nil,
+                      let url = Self.clipboardIPAURL()
+                else { return }
+
+                var prompted = UserDefaults.standard.stringArray(forKey: Self.promptedClipboardIPAURLsKey) ?? []
+                guard !prompted.contains(url.absoluteString) else { return }
+                prompted.append(url.absoluteString)
+                UserDefaults.standard.set(Array(prompted.suffix(50)), forKey: Self.promptedClipboardIPAURLsKey)
+
+                let alert = UIAlertController(
+                    title: "检测到 IPA 链接",
+                    message: "剪贴板里有 \(url.lastPathComponent)，要下载并安装吗？",
+                    preferredStyle: .alert
+                )
+                alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+                alert.addAction(UIAlertAction(title: "下载并安装", style: .default) { [weak self] _ in
+                    self?.sideloadApp(at: url) { _ in }
+                })
+                self.present(alert, animated: true)
+            }
+        }
+        #endif
+    }
+
+    /// First http(s) link in the clipboard whose path
+    /// ends in .ipa (query and fragment ignored), whether
+    /// the clipboard holds the bare link or text around it.
+    private static func clipboardIPAURL() -> URL?
+    {
+        #if !os(tvOS)
+        func isIPAURL(_ url: URL) -> Bool
+        {
+            guard let scheme = url.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https",
+                  url.host != nil
+            else { return false }
+            return url.pathExtension.lowercased() == "ipa"
+        }
+
+        if let url = UIPasteboard.general.url, isIPAURL(url)
+        {
+            return url
+        }
+
+        guard let text = UIPasteboard.general.string, !text.isEmpty,
+              let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+        else { return nil }
+
+        let range = NSRange(text.startIndex..., in: text)
+        for match in detector.matches(in: text, options: [], range: range)
+        {
+            if let url = match.url, isIPAURL(url)
+            {
+                return url
+            }
+        }
+        return nil
+        #else
+        return nil
+        #endif
     }
     
     #if !os(tvOS)

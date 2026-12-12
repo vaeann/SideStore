@@ -68,11 +68,13 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
         // (see SharedPipelineContext).
         self.context.sharedContext.downloadSourceIsLocalFile = self.sourceURL?.isFileURL ?? false
         // Fresh download state for this job's card
-        // subtitle/sector (Ann 2026-12-13).
+        // subtitle/ring (Ann 2026-12-13).
         self.context.sharedContext.downloadBytesWritten = 0
         self.context.sharedContext.downloadBytesExpected = 0
         self.context.sharedContext.downloadFinishedAt = nil
         self.context.sharedContext.downloadFailed = false
+        self.context.sharedContext.downloadPaused = false
+        self.context.sharedContext.downloadPauseHandler = nil
 
         do {
             var appVersion: AppVersion?
@@ -251,16 +253,37 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
                 let task = session.downloadTask(with: downloadURL)
                 delegate.task = task
                 self.activeDownloadTask = task
+                // Ann (2026-12-13): the card's icon tap
+                // pauses/resumes this task through the
+                // shared context. In-process only: a long
+                // pause may still lose the connection,
+                // and killing the app ends the download,
+                // same as before.
+                sharedContext.downloadPaused = false
+                sharedContext.downloadPauseHandler = { [weak self] paused in
+                    if paused
+                    {
+                        self?.activeDownloadTask?.suspend()
+                    }
+                    else
+                    {
+                        self?.activeDownloadTask?.resume()
+                    }
+                }
                 task.resume()
             }
         } catch {
+            self.context.sharedContext.downloadPauseHandler = nil
+            self.context.sharedContext.downloadPaused = false
             self.context.sharedContext.downloadFailed = true
             throw error
         }
+        self.context.sharedContext.downloadPauseHandler = nil
+        self.context.sharedContext.downloadPaused = false
         // Stamp the finish the moment the network
         // download ends — before unpacking — so the
-        // card's "下载完成" second lines up with the
-        // link-download card's (Ann 2026-12-13).
+        // card flips its ring to the checkmark then,
+        // not after the unpack (Ann 2026-12-13).
         self.context.sharedContext.downloadFinishedAt = Date()
         self.setProgress(75)
         return fileURL

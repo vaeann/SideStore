@@ -264,6 +264,8 @@ final class SharedPipelineContext: @unchecked Sendable
     private var rawDownloadBytesExpected: Int64 = 0
     private var rawDownloadFinishedAt: Date?
     private var rawDownloadFailed = false
+    private var rawDownloadPaused = false
+    private var rawDownloadPauseHandler: ((Bool) -> Void)?
 
     /// Ann's fork (2026-12-06): identity for the Apps
     /// page's temporary install card, which stands in
@@ -299,8 +301,8 @@ final class SharedPipelineContext: @unchecked Sendable
     }
 
     // Ann (2026-12-13): the app card's subtitle is the
-    // version; while downloading it shows bytes instead,
-    // then "下载完成" for a second (see MyAppsViewController).
+    // version; while downloading it shows bytes instead
+    // (see MyAppsViewController).
     var pendingAppVersion: String? {
         get { lock.withLock { rawPendingAppVersion } }
         set { lock.withLock { rawPendingAppVersion = newValue } }
@@ -327,6 +329,32 @@ final class SharedPipelineContext: @unchecked Sendable
     var downloadFailed: Bool {
         get { lock.withLock { rawDownloadFailed } }
         set { lock.withLock { rawDownloadFailed = newValue } }
+    }
+
+    /// Ann (2026-12-13): tapping the download card's
+    /// icon placeholder pauses/resumes the network
+    /// download. DownloadAppOperation registers the
+    /// handler while its task runs (suspend/resume);
+    /// the card flips the flag through
+    /// setDownloadPaused and paints gray + play symbol
+    /// while paused. Handler nil means nothing
+    /// pausable is running, so the icon is not tappable.
+    var downloadPaused: Bool {
+        get { lock.withLock { rawDownloadPaused } }
+        set { lock.withLock { rawDownloadPaused = newValue } }
+    }
+
+    var downloadPauseHandler: ((Bool) -> Void)? {
+        get { lock.withLock { rawDownloadPauseHandler } }
+        set { lock.withLock { rawDownloadPauseHandler = newValue } }
+    }
+
+    func setDownloadPaused(_ paused: Bool) {
+        let handler = lock.withLock {
+            rawDownloadPaused = paused
+            return rawDownloadPauseHandler
+        }
+        handler?(paused)
     }
 
     var appIDs: [ALTAppID]? {

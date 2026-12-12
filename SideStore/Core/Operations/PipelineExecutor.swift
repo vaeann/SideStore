@@ -100,10 +100,10 @@ final class PipelineExecutor: @unchecked Sendable {
                 context.sharedContext.pendingAppName = downloadedAppBundle.name
                 context.sharedContext.pendingAppIcon = downloadedAppBundle.icon
                 // Ann (2026-12-13): real version from the
-                // bundle for the card subtitle. The
-                // "下载完成" second is stamped when the
-                // network download ends (DownloadAppOperation),
-                // not here after unpacking.
+                // bundle for the card subtitle — it takes
+                // the place of the "下载完成 · 总大小" line
+                // the subtitle held since the network
+                // download ended (DownloadAppOperation).
                 context.sharedContext.pendingAppVersion = downloadedAppBundle.buildVersion.isEmpty || downloadedAppBundle.buildVersion == downloadedAppBundle.version
                     ? downloadedAppBundle.version
                     : "\(downloadedAppBundle.version) (\(downloadedAppBundle.buildVersion))"

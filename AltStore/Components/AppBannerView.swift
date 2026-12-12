@@ -70,11 +70,26 @@ class AppBannerView: NibView
     private var percentRollTimer: Timer?
     private var savedButtonLabelColor: UIColor?
     private(set) var isShowingRowProgress = false
+    private var isShowingRowProgressFailure = false
 
     // Pending install card's icon placeholder (Ann's
     // fork, 2026-12-06); the API lives with the row
     // progress extension below.
     private var installIconPlaceholderView: InstallIconPlaceholderView?
+    private var isRevealingInstallIcon = false
+
+    // Whole-card pause tap (Ann 2026-12-13): while a
+    // download can pause, tapping anywhere on the
+    // card/row toggles it — no aiming at the icon.
+    // The handler is the placeholder's onTap, lifted
+    // to the banner; nil (not downloading) disables
+    // the recognizer entirely, so normal row taps
+    // and scrolling are untouched.
+    private var downloadPauseTapRecognizer: UITapGestureRecognizer?
+    private var downloadPauseTapHandler: (() -> Void)?
+    {
+        didSet { self.downloadPauseTapRecognizer?.isEnabled = self.downloadPauseTapHandler != nil }
+    }
 
     @IBOutlet var titleLabel: UILabel!
     @IBOutlet var subtitleLabel: UILabel!
@@ -133,6 +148,17 @@ class AppBannerView: NibView
         
         self.stackView.isLayoutMarginsRelativeArrangement = true
         self.stackView.preservesSuperviewLayoutMargins = true
+
+        let tap = UITapGestureRecognizer(target: self, action: #selector(AppBannerView.handleDownloadPauseTap))
+        tap.delegate = self
+        tap.isEnabled = false
+        self.addGestureRecognizer(tap)
+        self.downloadPauseTapRecognizer = tap
+    }
+
+    @objc private func handleDownloadPauseTap()
+    {
+        self.downloadPauseTapHandler?()
     }
     
     override func tintColorDidChange()
@@ -145,6 +171,23 @@ class AppBannerView: NibView
         }
         
         self.update()
+    }
+}
+
+extension AppBannerView: UIGestureRecognizerDelegate
+{
+    public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool
+    {
+        // The pill button keeps its own touches; every
+        // other point on the card is the pause tap
+        // (Ann 2026-12-13).
+        var view = touch.view
+        while let current = view
+        {
+            if current === self.button { return false }
+            view = current.superview
+        }
+        return true
     }
 }
 
@@ -409,6 +452,12 @@ extension AppBannerView
         // expiry label and day pill trade for the
         // stage text and percentage.
         let entering = !self.isShowingRowProgress
+        // A new job starting on a card/row still showing
+        // the failure mark starts from zero — the fill
+        // and percentage must not roll back from the
+        // failure's full red (Ann 2026-12-13).
+        let restartingAfterFailure = self.isShowingRowProgressFailure
+        self.isShowingRowProgressFailure = false
         self.isShowingRowProgress = true
         self.progressFraction = fraction
 
@@ -422,7 +471,16 @@ extension AppBannerView
         // to the new width instead; each tick retargets
         // the glide from wherever the fill currently is.
         let targetWidth = self.bounds.width * CGFloat(fraction)
-        if entering
+        if restartingAfterFailure
+        {
+            self.progressFillWidthConstraint?.constant = 0
+            self.displayedPercent = 0
+            UIView.animate(withDuration: 0.3, delay: 0, options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {
+                self.progressFillWidthConstraint?.constant = targetWidth
+                self.layoutIfNeeded()
+            }
+        }
+        else if entering
         {
             // A card taking over mid-job (link download
             // handing to the pipeline) starts at the
@@ -495,7 +553,13 @@ extension AppBannerView
     func showRowProgressFailure(text: String)
     {
         self.isShowingRowProgress = true
+        self.isShowingRowProgressFailure = true
         self.progressFraction = 1
+        // Stop the percentage roll, or it paints over
+        // the failure mark for up to 0.3s (Ann
+        // 2026-12-13).
+        self.percentRollTimer?.invalidate()
+        self.percentRollTimer = nil
 
         let fill = self.rowProgressFillView()
         fill.backgroundColor = UIColor.systemRed.withAlphaComponent(0.16)
@@ -524,6 +588,7 @@ extension AppBannerView
     {
         let leaving = self.isShowingRowProgress
         self.isShowingRowProgress = false
+        self.isShowingRowProgressFailure = false
         if leaving
         {
             // Crossfade back to the expiry label/day
@@ -549,20 +614,31 @@ extension AppBannerView
     // The temporary install card is a real banner, but a
     // brand-new app's icon only exists once its bundle
     // has been downloaded and unpacked. Until then the
-    // icon frame carries this placeholder — a sector
-    // sweeping clockwise from the top as the download
-    // fills (Ann 2026-12-13) over the plain
-    // placeholder, no arrow symbol —
-    // pinned exactly over the icon image view, so the
-    // real icon takes its place once the download is
-    // full and the bundle is unpacked.
+    // icon frame carries this placeholder — Apple's
+    // icon-template grid drawn in code (Ann
+    // 2026-12-13: the faint theme tile sat too close to
+    // the card color), a thin theme-color progress
+    // ring around a pause symbol — pinned exactly over
+    // the icon image view. Tapping anywhere on the
+    // card pauses/resumes the download while one is
+    // running (onTap nil = not tappable); paused, ring
+    // and symbol go gray and the symbol becomes a play
+    // triangle;
+    // downloaded and unpacking, the full ring carries a
+    // checkmark; a failed card keeps just the grid
+    // tile. When the real icon is ready, it fades in
+    // from slightly small as the placeholder fades
+    // out, same frame and corner radius, so nothing
+    // jumps.
 
-    func showInstallIconPlaceholder(progress: Double, tintColor: UIColor)
+    func showInstallIconPlaceholder(progress: Double, state: InstallIconPlaceholderState, onTap: (() -> Void)? = nil)
     {
         let placeholder: InstallIconPlaceholderView
+        let wasHidden: Bool
         if let existing = self.installIconPlaceholderView
         {
             placeholder = existing
+            wasHidden = existing.isHidden
         }
         else
         {
@@ -576,16 +652,105 @@ extension AppBannerView
                 placeholder.bottomAnchor.constraint(equalTo: self.iconImageView.bottomAnchor)
             ])
             self.installIconPlaceholderView = placeholder
+            wasHidden = true
         }
-        placeholder.tintColor = tintColor
-        placeholder.progress = min(max(progress, 0), 1)
+        // A fresh show cancels any reveal still running
+        // (cell reuse mid-animation). A placeholder that
+        // was hidden positions its ring directly — a
+        // reused card must not sweep backwards from the
+        // previous job's ring (Ann 2026-12-13); the
+        // paint tick's continuous updates still glide.
+        placeholder.layer.removeAllAnimations()
+        placeholder.alpha = 1
+        self.iconImageView.layer.removeAllAnimations()
+        self.iconImageView.alpha = 1
+        self.iconImageView.transform = .identity
+        self.isRevealingInstallIcon = false
+        placeholder.state = state
+        // The tap target is the whole card (Ann
+        // 2026-12-13); the tile itself takes no touches
+        // (one recognizer, one toggle — never double),
+        // it only carries the VoiceOver element.
+        placeholder.onTap = onTap
+        self.downloadPauseTapHandler = onTap
+        placeholder.isUserInteractionEnabled = false
+        placeholder.isAccessibilityElement = onTap != nil
+        placeholder.accessibilityTraits = onTap != nil ? .button : .none
+        placeholder.setProgress(min(max(progress, 0), 1), animated: !wasHidden)
         placeholder.isHidden = false
+        // VoiceOver must reach the pause button
+        // (Ann 2026-12-13).
+        self.accessibilityElements = onTap != nil
+            ? [self.accessibilityView, placeholder, self.button].compactMap { $0 }
+            : [self.accessibilityView, self.button].compactMap { $0 }
     }
 
-    func hideInstallIconPlaceholder()
+    /// Just the grid tile, no ring or symbol — a failed
+    /// card with no icon yet, or an installed app whose
+    /// icon never loaded, instead of the icon view's
+    /// blank white (Ann 2026-12-13).
+    func showInstallIconPlaceholderBase()
     {
-        self.installIconPlaceholderView?.isHidden = true
-        self.installIconPlaceholderView?.resetProgress()
+        self.showInstallIconPlaceholder(progress: 0, state: .baseOnly)
+    }
+
+    /// Hides the placeholder. With `animated` and the
+    /// placeholder on screen, the real icon (the passed
+    /// image, or the one already underneath for rows)
+    /// fades in from 94% scale while the placeholder
+    /// fades out (Ann 2026-12-13). Callers only pass an
+    /// image once it is actually loaded, so the swap
+    /// never flashes blank; repeated calls on the paint
+    /// tick are no-ops once the reveal has run.
+    func hideInstallIconPlaceholder(revealingIcon image: UIImage? = nil, animated: Bool = false)
+    {
+        if let image
+        {
+            self.iconImageView.image = image
+        }
+        guard let placeholder = self.installIconPlaceholderView, !placeholder.isHidden else
+        {
+            self.downloadPauseTapHandler = nil
+            placeholder?.onTap = nil
+            placeholder?.isAccessibilityElement = false
+            self.iconImageView.alpha = 1
+            self.iconImageView.transform = .identity
+            self.accessibilityElements = [self.accessibilityView, self.button].compactMap { $0 }
+            return
+        }
+        self.downloadPauseTapHandler = nil
+        placeholder.onTap = nil
+        placeholder.isAccessibilityElement = false
+        self.accessibilityElements = [self.accessibilityView, self.button].compactMap { $0 }
+        guard animated, !self.isRevealingInstallIcon else
+        {
+            if !animated
+            {
+                placeholder.layer.removeAllAnimations()
+                placeholder.alpha = 1
+                placeholder.isHidden = true
+                placeholder.resetProgress()
+                self.iconImageView.layer.removeAllAnimations()
+                self.iconImageView.alpha = 1
+                self.iconImageView.transform = .identity
+                self.isRevealingInstallIcon = false
+            }
+            return
+        }
+        self.isRevealingInstallIcon = true
+        placeholder.isUserInteractionEnabled = false
+        self.iconImageView.alpha = 0
+        self.iconImageView.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+        UIView.animate(withDuration: 0.35, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+            placeholder.alpha = 0
+            self.iconImageView.alpha = 1
+            self.iconImageView.transform = .identity
+        } completion: { _ in
+            placeholder.isHidden = true
+            placeholder.alpha = 1
+            placeholder.resetProgress()
+            self.isRevealingInstallIcon = false
+        }
     }
 
     private func rowProgressFillView() -> UIView
@@ -622,7 +787,9 @@ private extension AppBannerView
         self.layer.cornerRadius = 22
         
         let tintColor = self.originalTintColor ?? self.tintColor
-        self.subtitleLabel.textColor = tintColor
+        // Lift dark tints in dark mode so the subtitle
+        // stays readable (Ann 2026-12-13).
+        self.subtitleLabel.textColor = tintColor?.adjustedForDisplay
         
         switch self.style
         {
@@ -678,68 +845,139 @@ private extension AppBannerView
 }
 
 
-/// Ann's fork (2026-12-06, sector fill 2026-12-13):
-/// the placeholder shown in a pending install card's
-/// icon frame until the real icon exists — a sector
-/// sweeping clockwise from the top, filling the
-/// rounded-square icon frame as the download
-/// progresses over the plain placeholder (no
-/// arrow symbol, Ann 2026-12-13). Full means
-/// the download is done; the real icon replaces it
-/// once the bundle is unpacked.
+/// What the placeholder tile is saying right now
+/// (Ann 2026-12-13).
+enum InstallIconPlaceholderState
+{
+    /// Download running: ring sweeps, pause symbol,
+    /// tappable.
+    case downloading
+    /// Download paused: ring and play symbol gray,
+    /// tappable.
+    case paused
+    /// Download done, unpacking/installing: full ring,
+    /// checkmark, not tappable — never a dead pause
+    /// symbol.
+    case downloaded
+    /// Ring only, no symbol (a local file unpacking:
+    /// nothing to pause, nothing downloaded yet).
+    case progressOnly
+    /// Just the grid tile (failed card / icon never
+    /// loaded), no ring or symbol.
+    case baseOnly
+}
+
+/// Ann's fork (2026-12-06): the placeholder shown in a
+/// pending install card's icon frame until the real
+/// icon exists, in the shape of an app icon. Final
+/// design (Ann 2026-12-13): Apple's icon-template
+/// grid — off-white tile, faint blue surveying lines
+/// (grid, concentric circles, diagonals) — drawn in
+/// code, dark gray with dimmed lines in dark mode.
+/// The thin progress ring and center symbol wear the
+/// theme color (Ann 2026-12-13, back from black/
+/// white); paused, they go gray. Tapping
+/// pauses/resumes the download while one is running.
 final class InstallIconPlaceholderView: UIView
 {
-    var progress: Double = 0
+    var state: InstallIconPlaceholderState = .downloading
     {
         didSet {
-            let target = min(max(self.progress, 0), 1)
-            guard self.bounds.width > 0, abs(target - self.displayedProgress) > 0.001 else
-            {
-                self.displayedProgress = target
-                self.setNeedsLayout()
-                return
-            }
-            // Glide the sweep to each new value from
-            // wherever it currently renders, instead of
-            // snapping step to step on the paint tick.
-            let fromPath = (self.sectorLayer.presentation() as? CAShapeLayer)?.path
-                ?? self.sectorPath(progress: self.displayedProgress)
-            let toPath = self.sectorPath(progress: target)
-            self.displayedProgress = target
-            self.sectorLayer.path = toPath
-            let animation = CABasicAnimation(keyPath: "path")
-            animation.fromValue = fromPath
-            animation.toValue = toPath
-            animation.duration = 0.3
-            animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            self.sectorLayer.add(animation, forKey: "sectorSweep")
+            // Every paint tick re-sets the state; the
+            // appearance cache inside decides whether
+            // anything actually changed — including a
+            // mid-download theme change, which must
+            // recolor the ring on the next tick even
+            // though the state itself did not move
+            // (Ann 2026-12-13).
+            self.updateAppearance()
         }
     }
 
-    override var tintColor: UIColor!
-    {
-        didSet { self.sectorLayer.fillColor = self.tintColor.cgColor }
-    }
+    /// Pause toggle, fired by the banner's whole-card
+    /// tap and by VoiceOver activation on this tile.
+    var onTap: (() -> Void)?
 
-    private var displayedProgress: Double = 0
+    private(set) var progress: Double = 0
+
+    func setProgress(_ progress: Double, animated: Bool)
+    {
+        self.progress = min(max(progress, 0), 1)
+        let target = CGFloat(self.progress)
+        self.progressLayer.removeAnimation(forKey: "strokeEnd")
+        guard animated else
+        {
+            // Fresh show / reuse: position directly, no
+            // sweep backwards from a previous job's ring
+            // (Ann 2026-12-13).
+            self.progressLayer.strokeEnd = target
+            return
+        }
+        // Glide the ring to each new value from wherever
+        // it currently renders, instead of snapping step
+        // to step on the paint tick. Linear timing (Ann
+        // 2026-12-13, smoother): the tick lands every
+        // 0.25s, so a constant speed retargeted from the
+        // presentation value reads as one continuous
+        // sweep, where easeOut pulsed on every tick.
+        // When paused the bytes stop, so the target
+        // stops moving and the ring settles where it is.
+        let current = (self.progressLayer.presentation() as? CAShapeLayer)?.strokeEnd ?? self.progressLayer.strokeEnd
+        self.progressLayer.strokeEnd = target
+        if abs(target - current) > 0.001
+        {
+            let animation = CABasicAnimation(keyPath: "strokeEnd")
+            animation.fromValue = current
+            animation.toValue = target
+            animation.duration = 0.3
+            animation.timingFunction = CAMediaTimingFunction(name: .linear)
+            self.progressLayer.add(animation, forKey: "strokeEnd")
+        }
+    }
 
     func resetProgress()
     {
-        self.displayedProgress = 0
-        self.sectorLayer.removeAnimation(forKey: "sectorSweep")
-        self.sectorLayer.path = CGMutablePath()
+        self.setProgress(0, animated: false)
     }
-    private let sectorLayer = CAShapeLayer()
+
+    private let gridLayer = CAShapeLayer()
+    private let trackLayer = CAShapeLayer()
+    private let progressLayer = CAShapeLayer()
+    private let symbolImageView = UIImageView()
 
     override init(frame: CGRect)
     {
         super.init(frame: frame)
 
-        self.backgroundColor = .tertiarySystemFill
         self.clipsToBounds = true
+        self.layer.cornerCurve = .continuous
+        self.isUserInteractionEnabled = false
+        self.isAccessibilityElement = false
 
-        self.sectorLayer.fillColor = self.tintColor.cgColor
-        self.layer.addSublayer(self.sectorLayer)
+        self.gridLayer.fillColor = nil
+        self.gridLayer.lineWidth = 0.75
+        self.layer.addSublayer(self.gridLayer)
+
+        for layer in [self.trackLayer, self.progressLayer]
+        {
+            layer.fillColor = nil
+            layer.lineWidth = 2
+            layer.lineCap = .round
+            self.layer.addSublayer(layer)
+        }
+        self.progressLayer.strokeEnd = 0
+        // Start the arc at the top.
+        self.progressLayer.transform = CATransform3DMakeRotation(-.pi / 2, 0, 0, 1)
+
+        self.symbolImageView.contentMode = .center
+        self.symbolImageView.translatesAutoresizingMaskIntoConstraints = false
+        self.addSubview(self.symbolImageView)
+        NSLayoutConstraint.activate([
+            self.symbolImageView.centerXAnchor.constraint(equalTo: self.centerXAnchor),
+            self.symbolImageView.centerYAnchor.constraint(equalTo: self.centerYAnchor)
+        ])
+
+        self.updateAppearance()
     }
 
     required init?(coder: NSCoder)
@@ -747,42 +985,194 @@ final class InstallIconPlaceholderView: UIView
         fatalError("init(coder:) has not been implemented")
     }
 
+    // VoiceOver double-tap toggles pause, same as
+    // tapping the card (Ann 2026-12-13).
+    override func accessibilityActivate() -> Bool
+    {
+        guard let onTap = self.onTap else { return false }
+        onTap()
+        return true
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?)
+    {
+        super.traitCollectionDidChange(previousTraitCollection)
+
+        if self.traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection)
+        {
+            // Layer colors are resolved cgColors; they do
+            // not follow the trait change on their own.
+            self.lastAppearance = nil
+            self.updateAppearance()
+        }
+    }
+
+    private var lastAppearance: (state: InstallIconPlaceholderState, style: UIUserInterfaceStyle, theme: UIColor)?
+
+    private func updateAppearance()
+    {
+        let style = self.traitCollection.userInterfaceStyle
+        let theme = UIColor.altPrimary
+        // The paint tick re-sets state every 0.25s;
+        // only rebuild on an actual change — state,
+        // light/dark, or the theme color itself.
+        if let last = self.lastAppearance, last.state == self.state, last.style == style, last.theme.isEqual(theme)
+        {
+            return
+        }
+        self.lastAppearance = (self.state, style, theme)
+        let dark = style == .dark
+
+        // Apple's icon-template tile: off-white with
+        // faint blue surveying lines; dark gray with
+        // dimmed lines in dark mode (Ann 2026-12-13).
+        self.backgroundColor = dark
+            ? UIColor(red: 44 / 255, green: 44 / 255, blue: 48 / 255, alpha: 1)
+            : UIColor(red: 252 / 255, green: 252 / 255, blue: 250 / 255, alpha: 1)
+        self.gridLayer.strokeColor = (dark
+            ? UIColor(red: 90 / 255, green: 120 / 255, blue: 160 / 255, alpha: 1)
+            : UIColor(red: 111 / 255, green: 183 / 255, blue: 245 / 255, alpha: 1)).cgColor
+
+        // Ring and symbol wear the theme color, the
+        // track a faint layer of it; gray while paused
+        // (Ann 2026-12-13). Light theme colors (teal,
+        // gold) wash out on the off-white tile and
+        // dark ones vanish on the dark tile, so the
+        // foreground is luminance-clamped against the
+        // tile; saturated mid tones (purple, red,
+        // blue, pink) pass through untouched.
+        let foreground: UIColor
+        let track: UIColor
+        switch self.state
+        {
+        case .paused:
+            foreground = .systemGray
+            track = dark
+                ? UIColor(red: 72 / 255, green: 72 / 255, blue: 78 / 255, alpha: 1)
+                : UIColor(red: 216 / 255, green: 216 / 255, blue: 222 / 255, alpha: 1)
+        case .downloading, .downloaded, .progressOnly, .baseOnly:
+            foreground = Self.contrastAdjusted(theme.resolvedColor(with: self.traitCollection), darkTile: dark)
+            track = foreground.withAlphaComponent(0.30)
+        }
+        self.trackLayer.strokeColor = track.cgColor
+        self.progressLayer.strokeColor = foreground.cgColor
+        self.symbolImageView.tintColor = foreground
+
+        let ringHidden = self.state == .baseOnly
+        self.trackLayer.isHidden = ringHidden
+        self.progressLayer.isHidden = ringHidden
+
+        switch self.state
+        {
+        case .downloading:
+            self.accessibilityLabel = "暂停下载"
+            let configuration = UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
+            self.symbolImageView.image = UIImage(systemName: "pause.fill", withConfiguration: configuration)
+            self.symbolImageView.isHidden = false
+        case .paused:
+            self.accessibilityLabel = "继续下载"
+            let configuration = UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
+            self.symbolImageView.image = UIImage(systemName: "play.fill", withConfiguration: configuration)
+            self.symbolImageView.isHidden = false
+        case .downloaded:
+            self.accessibilityLabel = nil
+            let configuration = UIImage.SymbolConfiguration(pointSize: 15, weight: .bold)
+            self.symbolImageView.image = UIImage(systemName: "checkmark", withConfiguration: configuration)
+            self.symbolImageView.isHidden = false
+        case .progressOnly, .baseOnly:
+            self.accessibilityLabel = nil
+            self.symbolImageView.image = nil
+            self.symbolImageView.isHidden = true
+        }
+    }
+
+    /// Clamps a theme color's luminance so the ring
+    /// and symbol stay readable on the tile: darken
+    /// toward black on the light tile, lift toward
+    /// white on the dark tile, only as far as needed.
+    private static func contrastAdjusted(_ color: UIColor, darkTile: Bool) -> UIColor
+    {
+        var red: CGFloat = 0
+        var green: CGFloat = 0
+        var blue: CGFloat = 0
+        var alpha: CGFloat = 0
+        guard color.getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return color }
+        func linear(_ component: CGFloat) -> CGFloat
+        {
+            return component <= 0.03928 ? component / 12.92 : pow((component + 0.055) / 1.055, 2.4)
+        }
+        let luminance = 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
+        if darkTile
+        {
+            // Below this the ring sinks into the dark
+            // tile; blend toward white to reach it.
+            let floor: CGFloat = 0.10
+            guard luminance < floor else { return color }
+            let lift = min(0.55, (floor - luminance) * 2.2)
+            return UIColor(red: red + (1 - red) * lift,
+                           green: green + (1 - green) * lift,
+                           blue: blue + (1 - blue) * lift,
+                           alpha: alpha)
+        }
+        else
+        {
+            // Above this the ring washes out on the
+            // off-white tile; scale toward black.
+            let ceiling: CGFloat = 0.34
+            guard luminance > ceiling else { return color }
+            let scale = sqrt(ceiling / luminance)
+            return UIColor(red: red * scale, green: green * scale, blue: blue * scale, alpha: alpha)
+        }
+    }
+
     override func layoutSubviews()
     {
         super.layoutSubviews()
 
-        self.layer.cornerRadius = self.bounds.width * 0.225
-        self.sectorLayer.frame = self.bounds
-        if self.sectorLayer.animation(forKey: "sectorSweep") == nil
-        {
-            self.sectorLayer.path = self.sectorPath(progress: self.displayedProgress)
-        }
-    }
+        // Same corner radius as the real icon
+        // (AppIconImageView: 16pt on a 60pt icon), so
+        // the reveal swap does not jump.
+        self.layer.cornerRadius = self.bounds.width * 16 / 60
 
-    private func sectorPath(progress: Double) -> CGPath
-    {
-        let progress = min(max(progress, 0), 1)
-        if progress <= 0
+        // Apple's icon-template surveying lines: grid,
+        // three concentric circles, both diagonals.
+        let width = self.bounds.width
+        let height = self.bounds.height
+        let grid = UIBezierPath()
+        for fraction in [0.155, 0.27, 0.385, 0.5, 0.615, 0.73, 0.845]
         {
-            return CGMutablePath()
-        }
-        if progress >= 1
-        {
-            return UIBezierPath(rect: self.bounds).cgPath
+            let x = width * CGFloat(fraction)
+            grid.move(to: CGPoint(x: x, y: 0))
+            grid.addLine(to: CGPoint(x: x, y: height))
+            let y = height * CGFloat(fraction)
+            grid.move(to: CGPoint(x: 0, y: y))
+            grid.addLine(to: CGPoint(x: width, y: y))
         }
         let center = CGPoint(x: self.bounds.midX, y: self.bounds.midY)
-        // Reach past the corners so the sweep fills
-        // the whole rounded square, not just a disc.
-        let radius = hypot(self.bounds.width, self.bounds.height) / 2
-        let startAngle = -CGFloat.pi / 2
-        let path = UIBezierPath()
-        path.move(to: center)
-        path.addArc(withCenter: center,
-                    radius: radius,
-                    startAngle: startAngle,
-                    endAngle: startAngle + CGFloat(progress) * 2 * .pi,
-                    clockwise: true)
-        path.close()
-        return path.cgPath
+        for fraction in [0.425, 0.305, 0.13]
+        {
+            let radius = width * CGFloat(fraction)
+            grid.addArc(withCenter: center, radius: radius, startAngle: 0, endAngle: 2 * .pi, clockwise: true)
+        }
+        grid.move(to: .zero)
+        grid.addLine(to: CGPoint(x: width, y: height))
+        grid.move(to: CGPoint(x: width, y: 0))
+        grid.addLine(to: CGPoint(x: 0, y: height))
+        self.gridLayer.path = grid.cgPath
+        self.gridLayer.frame = self.bounds
+
+        let inset = self.bounds.width * 0.20
+        let rect = self.bounds.insetBy(dx: inset, dy: inset)
+        let path = UIBezierPath(ovalIn: rect)
+        self.trackLayer.path = path.cgPath
+        self.progressLayer.path = path.cgPath
+        // Keep both layers centered on the view (via
+        // bounds + position, not frame — the progress
+        // layer carries a rotation transform).
+        for layer in [self.trackLayer, self.progressLayer]
+        {
+            layer.bounds = CGRect(origin: .zero, size: self.bounds.size)
+            layer.position = CGPoint(x: self.bounds.midX, y: self.bounds.midY)
+        }
     }
 }

@@ -110,7 +110,6 @@ class MyAppsViewController: UICollectionViewController
     // rest; remember each row's so progress paint can
     // restore it after a download subtitle.
     private var rowVersions = [String: String]()
-    private var linkDownloadFinished = Set<String>()
     // Subtitle a failed card/row settles on, captured
     // before its group is released: "下载失败" when the
     // network download itself failed (Ann 2026-12-13).
@@ -129,17 +128,42 @@ class MyAppsViewController: UICollectionViewController
     private var pendingCardStages = [String: Int]()
     private var pendingCardFailures = Set<String>()
     private var pendingCardIconLoads = Set<String>()
+    // Real icon kept card-side once revealed: the
+    // group (and its pendingAppIcon) is released when
+    // the job ends, and a failure card must not fall
+    // back to the grid tile over an icon it already
+    // showed (Ann 2026-12-13).
+    private var pendingCardIconArchive = [String: UIImage]()
     private weak var pendingFooterView: PendingInstallsFooterView?
 
-    // Link installs (Ann 2026-12-12): the download
-    // phase runs before the package - and so its real
-    // bundle ID - exists, so it gets the same temporary
-    // card under a synthetic local key. The key is
-    // display-only: never registered with Apple, never
-    // handed to the pipeline. Once the download lands,
-    // the card is swapped for the real install card,
-    // which reads name/icon/bundle ID from the package.
-    private var linkDownloadCards = [String: (name: String, progress: Progress)]()
+    // Link installs (Ann 2026-12-12, one card
+    // 2026-12-13): the download phase runs before the
+    // package - and so its real bundle ID - exists, so
+    // the temporary card starts under a synthetic local
+    // key. The key is display-only: never registered
+    // with Apple, never handed to the pipeline. The
+    // SAME card carries the whole job: once the
+    // download lands, the local-file pipeline's group
+    // is booked under the synthetic key
+    // (linkInstallGroups, mirrored into
+    // rowProgressGroups so the shared paint reads its
+    // name/icon/version), and the card settles in
+    // sideloadApp's completion — removed on success,
+    // kept as the failure mark on failure. No swap, no
+    // pause between download and install.
+    // The task itself is kept (not just its Progress):
+    // the subtitle/ring read real byte counts off it,
+    // and the whole-card tap suspends/resumes it
+    // (Ann 2026-12-13).
+    private var linkDownloadCards = [String: (name: String, task: URLSessionDownloadTask)]()
+    private var linkDownloadPaused = Set<String>()
+    // Finished link download's size, kept for the
+    // card subtitle: "下载完成 · 46.0MB" stays until
+    // the bundle yields the version, then the version
+    // takes its place — no timed disappearance
+    // (Ann 2026-12-13).
+    private var linkDownloadFinishedBytes = [String: Int64]()
+    private var linkInstallGroups = [String: RefreshGroup]()
 
     // Ann (2026-12-13): a link install runs as ONE
     // progress pass, like an online update — the link
@@ -148,11 +172,35 @@ class MyAppsViewController: UICollectionViewController
     // 100, bytes are 75% of that step, so 12%), and the
     // local-file pipeline that follows starts from
     // there instead of restarting at zero. The group
-    // progress object identifies the handed-over job
-    // so its paint can floor at that share until the
+    // progress object identifies the link job so its
+    // paint can floor at that share until the
     // pipeline's own fraction catches up.
     private static let linkDownloadProgressShare = 0.12
-    private var linkHandoverProgress: Progress?
+    // Per card, not one shared slot: two link installs
+    // running at once must not steal each other's
+    // progress floor (Ann 2026-12-13).
+    private var linkInstallProgresses = [String: Progress]()
+    // Link jobs in start order; the top bar belongs
+    // to the most recently started one still running,
+    // and falls back to the previous when it ends
+    // instead of vanishing mid-job (Ann 2026-12-13).
+    private var linkCardOrder = [String]()
+    private var latestLinkCardID: String? { self.linkCardOrder.last }
+
+    // Success hold (Ann 2026-12-13): a finished card
+    // sits at a full 100% for a beat before it hands
+    // its place to the real row, instead of vanishing
+    // from the low nineties.
+    private var completingCardIDs = Set<String>()
+    private var completingRowStageTexts = [String: String]()
+    // Rows a link card currently covers (overwrite
+    // install): the row stays still, the card paints.
+    private var linkCoveredBundleIDs = Set<String>()
+
+    // Icon URL loads that failed, with the last try,
+    // so the paint tick retries on a delay instead of
+    // never (or every tick) (Ann 2026-12-13).
+    private var pendingCardIconRetryDates = [String: Date]()
 
     private var _imagePickerInstalledApp: InstalledApp?
     private var _viewDidAppear = false
@@ -647,6 +695,23 @@ class MyAppsViewController: UICollectionViewController
             self.rowProgressStages[bundleID] = 0
             self.rowProgressFailures[bundleID] = nil
             self.failureSubtitles[bundleID] = nil
+            self.completingRowStageTexts[bundleID] = nil
+            self.pendingCardIconArchive[bundleID] = nil
+            // A link install covering this row is marked
+            // covered the moment its bundle ID is known
+            // (here, at booking), not when the row first
+            // paints — an off-screen row must not earn
+            // its own completion hold later
+            // (Ann 2026-12-13).
+            if let group = manager.activeGroups[bundleID],
+               self.linkInstallGroups.values.contains(where: { $0 === group })
+            {
+                self.linkCoveredBundleIDs.insert(bundleID)
+            }
+            else
+            {
+                self.linkCoveredBundleIDs.remove(bundleID)
+            }
         }
 
         self.syncPendingCards()
@@ -704,21 +769,64 @@ class MyAppsViewController: UICollectionViewController
 
         for bundleID in runningInstalls where !installedIDs.contains(bundleID) && !self.pendingCardIDs.contains(bundleID)
         {
+            // A link install already has its card under
+            // the synthetic key; the pipeline job must
+            // not book a second one under the real
+            // bundle ID. Identity, not name: the two
+            // registration channels (progress dictionary,
+            // active groups) can cross, so check both
+            // (Ann 2026-12-13, one card).
+            if let progress = manager.installationProgress[bundleID],
+               self.linkInstallGroups.values.contains(where: { $0.progress === progress })
+            {
+                continue
+            }
+            if let group = manager.activeGroups[bundleID],
+               self.linkInstallGroups.values.contains(where: { $0 === group })
+            {
+                continue
+            }
             self.pendingCardIDs.append(bundleID)
             self.pendingCardStages[bundleID] = 0
             self.pendingCardFailures.remove(bundleID)
+            self.completingCardIDs.remove(bundleID)
+            self.pendingCardIconArchive[bundleID] = nil
             changed = true
         }
 
-        for bundleID in self.pendingCardIDs where !runningInstalls.contains(bundleID) && self.linkDownloadCards[bundleID] == nil
+        for bundleID in self.pendingCardIDs where !runningInstalls.contains(bundleID) && self.linkDownloadCards[bundleID] == nil && self.linkInstallGroups[bundleID] == nil
         {
             if installedIDs.contains(bundleID)
             {
-                // The app landed; its real row takes over.
-                self.pendingCardIDs.removeAll { $0 == bundleID }
-                self.pendingCardStages[bundleID] = nil
-                self.pendingCardFailures.remove(bundleID)
-                changed = true
+                // The app landed. Hold the card at a
+                // full 100% for a beat, then its real
+                // row takes over (Ann 2026-12-13).
+                if self.completingCardIDs.contains(bundleID)
+                {
+                    continue
+                }
+                self.completingCardIDs.insert(bundleID)
+                self.refreshPendingCards()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                    guard let self, self.completingCardIDs.contains(bundleID) else { return }
+                    self.completingCardIDs.remove(bundleID)
+                    // A new job for the same app may have
+                    // started during the hold; its card is
+                    // the same ID and must stay.
+                    let manager = AppManager.shared
+                    guard manager.installationProgress[bundleID] == nil,
+                          manager.activeGroups[bundleID]?.sharedContext.pendingAppName == nil
+                    else { return }
+                    self.pendingCardIDs.removeAll { $0 == bundleID }
+                    self.pendingCardStages[bundleID] = nil
+                    self.pendingCardFailures.remove(bundleID)
+                    self.pendingCardIconLoads.remove(bundleID)
+                    self.pendingCardIconRetryDates[bundleID] = nil
+                    self.pendingCardIconArchive[bundleID] = nil
+                    self.failureSubtitles[bundleID] = nil
+                    self.collectionView.collectionViewLayout.invalidateLayout()
+                    self.refreshPendingCards()
+                }
             }
             else if !self.pendingCardFailures.contains(bundleID)
             {
@@ -749,6 +857,10 @@ class MyAppsViewController: UICollectionViewController
                 {
                     self.pendingCardIDs.removeAll { $0 == bundleID }
                     self.pendingCardStages[bundleID] = nil
+                    self.pendingCardIconLoads.remove(bundleID)
+                    self.pendingCardIconRetryDates[bundleID] = nil
+                    self.pendingCardIconArchive[bundleID] = nil
+                    self.failureSubtitles[bundleID] = nil
                     changed = true
                 }
             }
@@ -779,10 +891,19 @@ class MyAppsViewController: UICollectionViewController
         let kind = self.rowProgressKinds[bundleID]
         self.rowProgressKinds[bundleID] = nil
         self.rowProgressStages[bundleID] = nil
+        let wasLinkCovered = self.linkCoveredBundleIDs.remove(bundleID) != nil
 
+        var failed = false
         if let group = self.rowProgressGroups[bundleID]
         {
-            let failed: Bool
+            // Keep the revealed icon card-side before
+            // the group goes away, so a failure card
+            // never regresses to the grid tile
+            // (Ann 2026-12-13).
+            if let icon = group.sharedContext.pendingAppIcon
+            {
+                self.pendingCardIconArchive[bundleID] = icon
+            }
             if let result = group.results[bundleID], case .failure = result
             {
                 failed = true
@@ -790,10 +911,6 @@ class MyAppsViewController: UICollectionViewController
             else if group.results[bundleID] == nil, group.error != nil
             {
                 failed = true
-            }
-            else
-            {
-                failed = false
             }
             if failed
             {
@@ -806,6 +923,27 @@ class MyAppsViewController: UICollectionViewController
             self.rowProgressGroups[bundleID] = nil
         }
 
+        // Success hold (Ann 2026-12-13): sit at a full
+        // 100% for a beat before the reload hands the
+        // row back to its countdown. A link-covered row
+        // skips it — its card is holding instead, and
+        // two full progresses is the double display
+        // being removed. Failure never waits.
+        if !failed, !wasLinkCovered, kind != nil
+        {
+            self.completingRowStageTexts[bundleID] = Self.rowStageNames(kind: kind ?? .install).last
+            self.refreshVisibleRowProgress()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                guard let self, self.completingRowStageTexts[bundleID] != nil else { return }
+                self.completingRowStageTexts[bundleID] = nil
+                // A new job may have started during the
+                // hold; it owns the row now.
+                guard self.rowProgressKinds[bundleID] == nil else { return }
+                self.collectionView.reloadData()
+            }
+            return
+        }
+
         // Reconfiguring hands finished rows back to their
         // countdown (or to the failure mark) in one pass.
         self.collectionView.reloadData()
@@ -813,19 +951,31 @@ class MyAppsViewController: UICollectionViewController
 
     private func refreshVisibleRowProgress()
     {
-        // Handed-over link install: the top bar is not
+        // Link install: the top bar is not
         // observed (observing would snap it back below
         // the download's share); the tick paints it
-        // floored instead (Ann 2026-12-13).
-        if let handover = self.linkHandoverProgress, self.sideloadingProgress === handover
+        // floored instead (Ann 2026-12-13). It paints
+        // whichever link job currently owns the bar —
+        // download phase included, so ownership falling
+        // back to an earlier job keeps painting.
+        if let ownerID = self.latestLinkCardID
         {
-            self.sideloadingProgressView.progress = Float(self.flooredFraction(handover))
+            if let download = self.linkDownloadCards[ownerID]
+            {
+                let fraction = Self.downloadFraction(completed: download.task.countOfBytesReceived,
+                                                     total: download.task.countOfBytesExpectedToReceive)
+                self.sideloadingProgressView.progress = Float(fraction * Self.linkDownloadProgressShare)
+            }
+            else if let progress = self.linkInstallProgresses[ownerID]
+            {
+                self.sideloadingProgressView.progress = Float(self.flooredFraction(progress))
+            }
         }
         for cell in self.collectionView.visibleCells
         {
             guard let cell = cell as? InstalledAppCollectionViewCell,
                   let bundleID = cell.bundleIdentifier else { continue }
-            let paints = self.rowProgressKinds[bundleID] != nil || self.rowProgressFailures[bundleID] != nil
+            let paints = self.rowProgressKinds[bundleID] != nil || self.rowProgressFailures[bundleID] != nil || self.completingRowStageTexts[bundleID] != nil
             guard paints else { continue }
             self.updateRowProgress(for: cell, bundleID: bundleID)
         }
@@ -845,37 +995,104 @@ class MyAppsViewController: UICollectionViewController
             value /= 1024
             unit += 1
         }
-        let text = value >= 100 || unit == 0 ? String(format: "%.0f", value) : String(format: "%.1f", value)
+        // Rounding must not strand the value at the
+        // unit boundary: 1023.6KB is 1.0MB, 999.95MB
+        // is 1.0GB, never "1024KB" / "1000MB"
+        // (Ann 2026-12-13).
+        while unit < units.count - 1
+        {
+            let decimals = value >= 100 || unit == 0 ? 0 : 1
+            let factor = pow(10.0, Double(decimals))
+            let rounded = (value * factor).rounded() / factor
+            guard rounded >= 1000 else { break }
+            value /= 1024
+            unit += 1
+        }
+        let text: String
+        if value >= 100 || unit == 0
+        {
+            text = String(format: "%.0f", value)
+        }
+        else if (value * 10).rounded() / 10 >= 100
+        {
+            text = String(format: "%.0f", value)
+        }
+        else
+        {
+            text = String(format: "%.1f", value)
+        }
         return text + units[unit]
+    }
+
+    /// Download subtitle bytes, one format for the link
+    /// card and the pipeline alike (Ann 2026-12-13):
+    /// received clamped to the total (a lying
+    /// Content-Length must not print "50MB/46MB"),
+    /// zero bytes still prints ("正在下载 · 0B", never a
+    /// blank line), and while paused the stage word
+    /// already says 已暂停, so the subtitle is bytes
+    /// only.
+    private static func downloadSubtitle(received: Int64, expected: Int64, paused: Bool) -> String
+    {
+        let clamped = expected > 0 ? min(max(received, 0), expected) : max(received, 0)
+        let bytes = expected > 0
+            ? "\(Self.byteText(clamped))/\(Self.byteText(expected))"
+            : Self.byteText(clamped)
+        return paused ? bytes : "正在下载 · \(bytes)"
     }
 
     /// Ann (2026-12-13): what the card subtitle shows
     /// while a job runs — download bytes while
-    /// downloading, "下载完成" for a second after, then
-    /// the version. Nil leaves the label as it is.
+    /// downloading (zero bytes included, never blank);
+    /// once the download lands, "下载完成 · 总大小"
+    /// stays put until the version is known, then the
+    /// version takes its place. No timed
+    /// disappearance. A version already in hand (the
+    /// store's, or the installed row's) shows right
+    /// away instead — no "下载完成" flash in front of
+    /// it. Nil leaves the label as it is.
     private func jobSubtitle(shared: SharedPipelineContext?, stage: Int, localFile: Bool, fallbackVersion: String?) -> String?
     {
         guard let shared else { return fallbackVersion }
-        if stage == 1, !localFile, shared.downloadBytesWritten > 0, shared.downloadFinishedAt == nil
+        if stage == 1, !localFile, shared.downloadFinishedAt == nil
         {
-            let written = Self.byteText(shared.downloadBytesWritten)
-            if shared.downloadBytesExpected > 0
-            {
-                return "正在下载 · \(written)/\(Self.byteText(shared.downloadBytesExpected))"
-            }
-            return "正在下载 · \(written)"
+            return Self.downloadSubtitle(received: shared.downloadBytesWritten,
+                                         expected: shared.downloadBytesExpected,
+                                         paused: shared.downloadPaused)
         }
-        if let finishedAt = shared.downloadFinishedAt, Date().timeIntervalSince(finishedAt) < 1
+        if let version = shared.pendingAppVersion ?? fallbackVersion
         {
-            return "下载完成"
+            return version
         }
-        return shared.pendingAppVersion ?? fallbackVersion
+        if shared.downloadFinishedAt != nil
+        {
+            // The byte counts outlive the download in
+            // the shared context; an unknown total
+            // falls back to what actually arrived.
+            let total = shared.downloadBytesExpected > 0
+                ? shared.downloadBytesExpected
+                : shared.downloadBytesWritten
+            return "下载完成 · \(Self.byteText(total))"
+        }
+        return nil
+    }
+
+    /// The link card's half of the same rule: its
+    /// download ran outside the pipeline, so the
+    /// finished size is kept per card and shown until
+    /// the bundle yields the version (which
+    /// jobSubtitle then returns instead).
+    private func linkDownloadFinishedSubtitle(bundleID: String) -> String?
+    {
+        guard let bytes = self.linkDownloadFinishedBytes[bundleID] else { return nil }
+        return "下载完成 · \(Self.byteText(bytes))"
     }
 
     /// Ann (2026-12-13): download fraction for the
-    /// sector-fill icon placeholder. Unknown totals
-    /// estimate the same way DownloadAppOperation
-    /// does, so the sweep never sits at zero.
+    /// icon placeholder ring. Unknown totals estimate
+    /// the same way DownloadAppOperation does
+    /// (received / 100MB, capped at 0.95), so the
+    /// ring never sits at zero.
     private static func downloadFraction(completed: Int64, total: Int64) -> Double
     {
         if total > 0
@@ -885,14 +1102,70 @@ class MyAppsViewController: UICollectionViewController
         return min(0.95, Double(max(0, completed)) / (100 * 1024 * 1024))
     }
 
-    /// One-pass floor for a handed-over link install
+    /// One-pass floor for a link install
     /// (see linkDownloadProgressShare).
     private func flooredFraction(_ progress: Progress) -> Double
     {
         let fraction = progress.fractionCompleted
-        return progress === self.linkHandoverProgress
+        return self.isLinkInstallProgress(progress)
             ? max(Self.linkDownloadProgressShare, fraction)
             : fraction
+    }
+
+    private func isLinkInstallProgress(_ progress: Progress) -> Bool
+    {
+        return self.linkInstallProgresses.values.contains { $0 === progress }
+    }
+
+    /// Ann (2026-12-13): tapping anywhere on a
+    /// downloading card/row pauses/resumes it —
+    /// the link task directly, the pipeline task
+    /// through its shared context. Only the download
+    /// phase is pausable; once it lands, the icon is
+    /// the real one and carries no button.
+    private func toggleDownloadPause(bundleID: String)
+    {
+        if let download = self.linkDownloadCards[bundleID]
+        {
+            if self.linkDownloadPaused.contains(bundleID)
+            {
+                self.linkDownloadPaused.remove(bundleID)
+                download.task.resume()
+            }
+            else
+            {
+                self.linkDownloadPaused.insert(bundleID)
+                download.task.suspend()
+            }
+        }
+        else if let shared = self.rowProgressGroups[bundleID]?.sharedContext,
+                shared.downloadPauseHandler != nil,
+                shared.downloadFinishedAt == nil,
+                !shared.downloadSourceIsLocalFile
+        {
+            shared.setDownloadPaused(!shared.downloadPaused)
+        }
+        else
+        {
+            return
+        }
+        self.refreshVisibleRowProgress()
+    }
+
+    /// Link jobs stack for top-bar ownership: the most
+    /// recently started paints the bar, and when it
+    /// ends ownership falls back to the previous one
+    /// still running instead of the bar vanishing
+    /// mid-job (Ann 2026-12-13).
+    private func noteLinkCardStarted(_ cardID: String)
+    {
+        self.linkCardOrder.removeAll { $0 == cardID }
+        self.linkCardOrder.append(cardID)
+    }
+
+    private func noteLinkCardFinished(_ cardID: String)
+    {
+        self.linkCardOrder.removeAll { $0 == cardID }
     }
 
     /// Builds one temporary install card, configured
@@ -912,15 +1185,54 @@ class MyAppsViewController: UICollectionViewController
 
         let app = AnyApp(name: shared?.pendingAppName ?? self.linkDownloadCards[bundleID]?.name ?? "", bundleIdentifier: bundleID, url: nil, storeApp: nil)
         card.bannerView.configure(for: app, action: .custom(""))
-        card.bannerView.subtitleLabel.text = shared?.pendingAppVersion ?? ""
+        // A long filename truncates in the middle so
+        // the version at its tail survives; only the
+        // temporary card, never the real rows
+        // (Ann 2026-12-13).
+        card.bannerView.titleLabel.lineBreakMode = .byTruncatingMiddle
+        card.bannerView.subtitleLabel.text = shared?.pendingAppVersion
+            ?? self.linkDownloadFinishedSubtitle(bundleID: bundleID)
+            ?? ""
+        if self.pendingCardFailures.contains(bundleID)
+        {
+            // Failed card rebuilt (footer re-vend): the
+            // paint tick settles text and pill; the icon
+            // frame is the real icon if known, else the
+            // bare grid tile — never blank white.
+            if let icon = shared?.pendingAppIcon ?? self.pendingCardIconArchive[bundleID]
+            {
+                card.bannerView.iconImageView.image = icon
+                card.bannerView.hideInstallIconPlaceholder()
+            }
+            else
+            {
+                card.bannerView.showInstallIconPlaceholderBase()
+            }
+            return card
+        }
+        // Rebuilt mid-job (footer re-vend, theme-change
+        // reload) with the real icon already revealed:
+        // show it directly — the placeholder must not
+        // cover it and replay the fade (Ann
+        // 2026-12-13). Unpacked is the gate: a seeded
+        // store icon during download still waits
+        // behind the ring.
+        let unpackDone = (self.pendingCardStages[bundleID] ?? 0) > 1
+            || shared?.pendingAppVersion != nil
+            || self.completingCardIDs.contains(bundleID)
+        if let icon = shared?.pendingAppIcon ?? self.pendingCardIconArchive[bundleID], unpackDone
+        {
+            self.pendingCardIconArchive[bundleID] = icon
+            card.bannerView.iconImageView.image = icon
+            card.bannerView.hideInstallIconPlaceholder()
+            return card
+        }
         let initialSector: Double
         if let download = self.linkDownloadCards[bundleID]
         {
-            initialSector = self.linkDownloadFinished.contains(bundleID)
-                ? 1
-                : Self.downloadFraction(completed: download.progress.completedUnitCount, total: download.progress.totalUnitCount)
+            initialSector = Self.downloadFraction(completed: download.task.countOfBytesReceived, total: download.task.countOfBytesExpectedToReceive)
         }
-        else if self.linkHandoverProgress != nil, shared?.pendingAppIcon == nil
+        else if self.linkInstallGroups[bundleID] != nil, shared?.pendingAppIcon == nil
         {
             initialSector = 1
         }
@@ -932,7 +1244,17 @@ class MyAppsViewController: UICollectionViewController
         {
             initialSector = 0
         }
-        card.bannerView.showInstallIconPlaceholder(progress: initialSector, tintColor: tintColor)
+        // Grid tile, theme-color ring, pause symbol;
+        // tapping the icon pauses (Ann 2026-12-13).
+        let isPaused = self.linkDownloadPaused.contains(bundleID) || (shared?.downloadPaused ?? false)
+        let canPause = self.linkDownloadCards[bundleID] != nil
+            || (shared?.downloadPauseHandler != nil && shared?.downloadFinishedAt == nil && !(shared?.downloadSourceIsLocalFile ?? false))
+        let downloadDone = self.linkInstallGroups[bundleID] != nil || shared?.downloadFinishedAt != nil
+        let state: InstallIconPlaceholderState = isPaused ? .paused
+            : canPause ? .downloading
+            : downloadDone ? .downloaded
+            : .progressOnly
+        card.bannerView.showInstallIconPlaceholder(progress: initialSector, state: state, onTap: canPause ? { [weak self] in self?.toggleDownloadPause(bundleID: bundleID) } : nil)
         return card
     }
 
@@ -1022,6 +1344,15 @@ class MyAppsViewController: UICollectionViewController
             guard let card = footerView.cardViews[bundleID] else { continue }
             let shared = self.rowProgressGroups[bundleID]?.sharedContext
             let tintColor = shared?.pendingAppTintColor ?? .altPrimary
+            // Card base/subtitle colors follow the theme
+            // on the tick: a mid-download theme change
+            // must not leave the card two-toned, base in
+            // the old theme, fill in the new
+            // (Ann 2026-12-13).
+            if card.tintColor != tintColor
+            {
+                card.tintColor = tintColor
+            }
 
             // Keep the name current: a bundle landing
             // (or an ID correction) can replace the
@@ -1031,20 +1362,48 @@ class MyAppsViewController: UICollectionViewController
                 card.bannerView.titleLabel.text = name
             }
 
-            if self.pendingCardFailures.contains(bundleID)
+            if self.completingCardIDs.contains(bundleID)
             {
-                card.bannerView.showRowProgressFailure(text: NSLocalizedString("Install Failed", comment: ""))
-                // No frozen sector or byte count on a
-                // failed card: placeholder off, subtitle
-                // settles on "下载失败" for a download
-                // failure, else the version if known
-                // (Ann 2026-12-13).
-                card.bannerView.hideInstallIconPlaceholder()
-                if let icon = shared?.pendingAppIcon
+                // Success hold: full 100% for a beat
+                // before the card hands over (Ann
+                // 2026-12-13). A card rebuilt during the
+                // hold shows the real icon, not the
+                // placeholder (Ann 2026-12-13).
+                if let icon = shared?.pendingAppIcon ?? self.pendingCardIconArchive[bundleID]
                 {
                     card.bannerView.iconImageView.image = icon
+                    card.bannerView.hideInstallIconPlaceholder()
                 }
-                card.bannerView.subtitleLabel.text = self.failureSubtitles[bundleID]
+                card.bannerView.showRowProgress(fraction: 1, stageText: "正在安装", tintColor: tintColor)
+                continue
+            }
+
+            if self.pendingCardFailures.contains(bundleID)
+            {
+                // The subtitle already says the specific
+                // failure ("下载失败"); the stage word
+                // does not repeat it (Ann 2026-12-13).
+                let failureSubtitle = self.failureSubtitles[bundleID]
+                card.bannerView.showRowProgressFailure(text: failureSubtitle == nil
+                    ? NSLocalizedString("Install Failed", comment: "")
+                    : "")
+                // No frozen sector or byte count on a
+                // failed card: subtitle settles on
+                // "下载失败" for a download failure, else
+                // the version if known. The icon frame
+                // is the real icon if known, else the
+                // bare grid tile — never blank white
+                // (Ann 2026-12-13).
+                if let icon = shared?.pendingAppIcon ?? self.pendingCardIconArchive[bundleID]
+                {
+                    card.bannerView.iconImageView.image = icon
+                    card.bannerView.hideInstallIconPlaceholder()
+                }
+                else
+                {
+                    card.bannerView.showInstallIconPlaceholderBase()
+                }
+                card.bannerView.subtitleLabel.text = failureSubtitle
                     ?? shared?.pendingAppVersion
                     ?? ""
                 continue
@@ -1055,27 +1414,26 @@ class MyAppsViewController: UICollectionViewController
                 // Download phase of the one pass: the
                 // card fraction is the download's share
                 // of the whole install (12%, as in an
-                // online update), while the icon sector
-                // sweeps the download itself. Stage word
-                // fixed at downloading.
-                let downloadFraction = self.linkDownloadFinished.contains(bundleID)
-                    ? 1
-                    : Self.downloadFraction(completed: download.progress.completedUnitCount, total: download.progress.totalUnitCount)
+                // online update), while the icon ring
+                // sweeps the download itself. Bytes come
+                // off the task itself: its Progress
+                // reports nominal 0-100 units when the
+                // server gives no total, which froze the
+                // subtitle at "5B/100B" (Ann 2026-12-13).
+                // Unknown totals estimate in
+                // downloadFraction, same as the pipeline.
+                let paused = self.linkDownloadPaused.contains(bundleID)
+                let received = download.task.countOfBytesReceived
+                let expected = download.task.countOfBytesExpectedToReceive
+                let downloadFraction = Self.downloadFraction(completed: received, total: expected)
                 let fraction = downloadFraction * Self.linkDownloadProgressShare
-                card.bannerView.showRowProgress(fraction: fraction, stageText: "正在下载", tintColor: tintColor)
-                self.sideloadingProgressView.progress = Float(fraction)
-                if self.linkDownloadFinished.contains(bundleID)
+                card.bannerView.showRowProgress(fraction: fraction, stageText: paused ? "已暂停" : "正在下载", tintColor: tintColor)
+                if self.latestLinkCardID == bundleID
                 {
-                    card.bannerView.subtitleLabel.text = "下载完成"
+                    self.sideloadingProgressView.progress = Float(fraction)
                 }
-                else if download.progress.completedUnitCount > 0
-                {
-                    let written = Self.byteText(download.progress.completedUnitCount)
-                    card.bannerView.subtitleLabel.text = download.progress.totalUnitCount > 0
-                        ? "正在下载 · \(written)/\(Self.byteText(download.progress.totalUnitCount))"
-                        : "正在下载 · \(written)"
-                }
-                card.bannerView.showInstallIconPlaceholder(progress: downloadFraction, tintColor: tintColor)
+                card.bannerView.subtitleLabel.text = Self.downloadSubtitle(received: received, expected: expected, paused: paused)
+                card.bannerView.showInstallIconPlaceholder(progress: downloadFraction, state: paused ? .paused : .downloading, onTap: { [weak self] in self?.toggleDownloadPause(bundleID: bundleID) })
                 continue
             }
 
@@ -1083,22 +1441,26 @@ class MyAppsViewController: UICollectionViewController
             // fallback as the rows - a card booked
             // through its group paints from the group's
             // own progress while its dictionary entry
-            // is missing.
-            guard let progress = manager.installationProgress[bundleID] ?? manager.activeGroups[bundleID]?.progress else { continue }
+            // is missing. A link card's group is booked
+            // under its synthetic key, so the last
+            // fallback is what paints its install phase
+            // on the same card (Ann 2026-12-13).
+            guard let progress = manager.installationProgress[bundleID] ?? manager.activeGroups[bundleID]?.progress ?? self.rowProgressGroups[bundleID]?.progress else { continue }
             let group = self.rowProgressGroups[bundleID]
             let stage = max(self.pendingCardStages[bundleID] ?? 0,
                             Self.rowStageIndex(for: group?.currentStep, kind: .install))
             self.pendingCardStages[bundleID] = stage
-            let stageText = Self.rowStageNames(kind: .install, localFile: shared?.downloadSourceIsLocalFile ?? false)[stage]
+            let paused = shared?.downloadPaused ?? false
+            let stageText = (paused && stage == 1)
+                ? "已暂停"
+                : Self.rowStageNames(kind: .install, localFile: shared?.downloadSourceIsLocalFile ?? false)[stage]
             let fraction = self.flooredFraction(progress)
             card.bannerView.showRowProgress(fraction: fraction, stageText: stageText, tintColor: tintColor)
-            // "下载完成" lasts its one second (stamped at
-            // network completion / before handover);
-            // after that the version, blank until the
-            // bundle yields it (Ann 2026-12-13).
-            card.bannerView.subtitleLabel.text = self.jobSubtitle(shared: shared, stage: stage, localFile: shared?.downloadSourceIsLocalFile ?? false, fallbackVersion: nil) ?? ""
+            card.bannerView.subtitleLabel.text = self.jobSubtitle(shared: shared, stage: stage, localFile: shared?.downloadSourceIsLocalFile ?? false, fallbackVersion: nil)
+                ?? self.linkDownloadFinishedSubtitle(bundleID: bundleID)
+                ?? ""
 
-            // Sector placeholder while downloading (or
+            // Ring placeholder while downloading (or
             // unpacking a local file); the real icon
             // takes over once the download is full and
             // the bundle is unpacked (Ann 2026-12-13).
@@ -1107,13 +1469,18 @@ class MyAppsViewController: UICollectionViewController
             let downloadDone = unpackDone || shared?.downloadFinishedAt != nil
             if let icon = shared?.pendingAppIcon, unpackDone
             {
-                card.bannerView.iconImageView.image = icon
-                card.bannerView.hideInstallIconPlaceholder()
+                // Icon image is in hand before the swap,
+                // so the reveal never flashes blank.
+                // Archive it card-side: the group is
+                // released at job end, and a later
+                // failure must not regress to the tile.
+                self.pendingCardIconArchive[bundleID] = icon
+                card.bannerView.hideInstallIconPlaceholder(revealingIcon: icon, animated: true)
             }
             else
             {
                 let sector: Double
-                if progress === self.linkHandoverProgress || downloadDone
+                if self.isLinkInstallProgress(progress) || downloadDone
                 {
                     sector = 1
                 }
@@ -1129,16 +1496,38 @@ class MyAppsViewController: UICollectionViewController
                 {
                     sector = min(0.95, fraction / Self.linkDownloadProgressShare)
                 }
-                card.bannerView.showInstallIconPlaceholder(progress: sector, tintColor: tintColor)
-                if shared?.pendingAppIcon == nil, let iconURL = shared?.pendingAppIconURL, !self.pendingCardIconLoads.contains(bundleID)
+                let canPause = shared?.downloadPauseHandler != nil && !downloadDone && !localFile
+                // Downloaded and unpacking: full ring,
+                // checkmark — never a dead pause symbol
+                // (Ann 2026-12-13). A local file still
+                // unpacking shows the ring alone.
+                let state: InstallIconPlaceholderState = paused ? .paused
+                    : canPause ? .downloading
+                    : downloadDone || self.isLinkInstallProgress(progress) ? .downloaded
+                    : .progressOnly
+                card.bannerView.showInstallIconPlaceholder(progress: sector, state: state, onTap: canPause ? { [weak self] in self?.toggleDownloadPause(bundleID: bundleID) } : nil)
+                if shared?.pendingAppIcon == nil, let iconURL = shared?.pendingAppIconURL, !self.pendingCardIconLoads.contains(bundleID),
+                   Date().timeIntervalSince(self.pendingCardIconRetryDates[bundleID] ?? .distantPast) >= 5
                 {
                     self.pendingCardIconLoads.insert(bundleID)
                     Task { [weak self] in
                         let image = try? await ImagePipeline.shared.image(for: iconURL)
-                        guard let self, self.pendingCardIDs.contains(bundleID) else { return }
+                        guard let self else { return }
+                        self.pendingCardIconLoads.remove(bundleID)
+                        guard self.pendingCardIDs.contains(bundleID) else { return }
                         if let image
                         {
                             self.rowProgressGroups[bundleID]?.sharedContext.pendingAppIcon = image
+                            self.pendingCardIconArchive[bundleID] = image
+                            self.pendingCardIconRetryDates[bundleID] = nil
+                        }
+                        else
+                        {
+                            // Failed loads retry on a delay
+                            // instead of never; the grid
+                            // tile stands in meanwhile
+                            // (Ann 2026-12-13).
+                            self.pendingCardIconRetryDates[bundleID] = Date()
                         }
                         self.refreshPendingCards()
                     }
@@ -1161,6 +1550,33 @@ class MyAppsViewController: UICollectionViewController
     private func updateRowProgress(for cell: InstalledAppCollectionViewCell, bundleID: String)
     {
         guard let banner = cell.bannerView else { return }
+
+        // Success hold (Ann 2026-12-13): the row sits
+        // at a full 100% for a beat before the reload
+        // hands it back to its countdown.
+        if let stageText = self.completingRowStageTexts[bundleID]
+        {
+            banner.showRowProgress(fraction: 1, stageText: stageText, tintColor: self.rowProgressTints[bundleID] ?? .altPrimary)
+            banner.subtitleLabel.text = self.rowVersions[bundleID]
+            banner.hideInstallIconPlaceholder(animated: true)
+            return
+        }
+
+        // A link install covering this app paints on
+        // its temporary card alone; the real row stays
+        // still instead of running a second copy of
+        // the same progress (Ann 2026-12-13). Source
+        // installs have no card and paint here as
+        // before.
+        if let group = AppManager.shared.activeGroups[bundleID],
+           self.linkInstallGroups.values.contains(where: { $0 === group })
+        {
+            self.linkCoveredBundleIDs.insert(bundleID)
+            banner.resetRowProgress()
+            banner.subtitleLabel.text = self.rowVersions[bundleID]
+            return
+        }
+
         // Ann's fork (2026-12-07): the fraction falls
         // back to the live group's own progress when the
         // dictionary entry is missing - the group carries
@@ -1177,25 +1593,27 @@ class MyAppsViewController: UICollectionViewController
             self.rowProgressStages[bundleID] = stage
             let fraction = self.flooredFraction(progress)
             let tintColor = self.rowProgressTints[bundleID] ?? .altPrimary
+            let paused = group?.sharedContext.downloadPaused ?? false
             banner.showRowProgress(fraction: fraction,
-                                   stageText: Self.rowStageNames(kind: kind,
-                                                                 localFile: group?.sharedContext.downloadSourceIsLocalFile ?? false)[stage],
+                                   stageText: (paused && kind == .install && stage == 1)
+                                       ? "已暂停"
+                                       : Self.rowStageNames(kind: kind,
+                                                            localFile: group?.sharedContext.downloadSourceIsLocalFile ?? false)[stage],
                                    tintColor: tintColor)
             if let subtitle = self.jobSubtitle(shared: group?.sharedContext, stage: stage, localFile: group?.sharedContext.downloadSourceIsLocalFile ?? false, fallbackVersion: self.rowVersions[bundleID])
             {
                 banner.subtitleLabel.text = subtitle
             }
             // Online update (Ann 2026-12-13): the icon
-            // frame carries the sector sweep while
+            // frame carries the progress ring while
             // downloading; full and unpacked, the real
-            // icon underneath shows again. A handed-over
-            // link install stays full while it unpacks.
+            // icon underneath shows again.
             let shared = group?.sharedContext
-            if kind == .install, stage == 1,
-               progress === self.linkHandoverProgress || !(shared?.downloadSourceIsLocalFile ?? false)
+            if kind == .install, stage == 1, !(shared?.downloadSourceIsLocalFile ?? false)
             {
+                let downloadDone = shared?.downloadFinishedAt != nil
                 let sector: Double
-                if progress === self.linkHandoverProgress || shared?.downloadFinishedAt != nil
+                if downloadDone
                 {
                     sector = 1
                 }
@@ -1207,17 +1625,29 @@ class MyAppsViewController: UICollectionViewController
                 {
                     sector = min(0.95, fraction / Self.linkDownloadProgressShare)
                 }
-                banner.showInstallIconPlaceholder(progress: sector, tintColor: tintColor)
+                let canPause = shared?.downloadPauseHandler != nil && !downloadDone
+                // Downloaded and unpacking: checkmark,
+                // never a dead pause symbol.
+                let state: InstallIconPlaceholderState = paused ? .paused
+                    : canPause ? .downloading
+                    : .downloaded
+                banner.showInstallIconPlaceholder(progress: sector, state: state, onTap: canPause ? { [weak self] in self?.toggleDownloadPause(bundleID: bundleID) } : nil)
             }
             else
             {
-                banner.hideInstallIconPlaceholder()
+                // Download over: the real icon was under
+                // the placeholder all along; reveal it
+                // with the same fade/scale as the cards.
+                banner.hideInstallIconPlaceholder(animated: true)
             }
         }
         else if let failureText = self.rowProgressFailures[bundleID]
         {
             banner.hideInstallIconPlaceholder()
-            banner.showRowProgressFailure(text: failureText)
+            // The subtitle already says the specific
+            // failure; the stage word does not repeat
+            // it (Ann 2026-12-13).
+            banner.showRowProgressFailure(text: self.failureSubtitles[bundleID] == nil ? failureText : "")
             banner.subtitleLabel.text = self.failureSubtitles[bundleID] ?? self.rowVersions[bundleID]
         }
         else
@@ -1299,12 +1729,41 @@ class MyAppsViewController: UICollectionViewController
     
     override func shouldPerformSegue(withIdentifier identifier: String, sender: Any?) -> Bool
     {
-        guard identifier == "showApp" else { return true }
-        
+        guard identifier == "showApp" || identifier == "showUpdate" else { return true }
+
         guard let cell = sender as? UICollectionViewCell, let indexPath = self.collectionView.indexPath(for: cell) else { return true }
-        
+
         let installedApp = self.dataSource.item(at: indexPath)
+        // No detail page while a download/update/
+        // install is running on this row (or its
+        // failure mark is still up): the whole card
+        // is the pause tap during download, and the
+        // page only opens once the job settles
+        // (Ann 2026-12-13).
+        guard !self.hasActiveJob(for: installedApp.bundleIdentifier) else { return false }
         return !installedApp.isSideloaded
+    }
+
+    /// Whether this app has a job running (or an
+    /// unsettled failure mark) that owns its row/card.
+    private func hasActiveJob(for bundleID: String) -> Bool
+    {
+        if self.rowProgressKinds[bundleID] != nil
+            || self.rowProgressFailures[bundleID] != nil
+            || self.completingRowStageTexts[bundleID] != nil
+            || self.pendingCardFailures.contains(bundleID)
+            || self.linkCoveredBundleIDs.contains(bundleID)
+        {
+            return true
+        }
+        let manager = AppManager.shared
+        if manager.installationProgress[bundleID] != nil
+            || manager.refreshProgress[bundleID] != nil
+            || manager.activeGroups[bundleID] != nil
+        {
+            return true
+        }
+        return false
     }
     
     @IBAction func unwindToMyAppsViewController(_ segue: UIStoryboardSegue)
@@ -1832,28 +2291,48 @@ private extension MyAppsViewController
     }
     #endif
     
-    func sideloadApp(at url: URL, continuingLinkDownload: Bool = false, completion: @escaping (Result<Void, Error>) -> Void)
+    /// Installs a local package, or downloads a remote
+    /// link first. With `linkCardID` set, this is the
+    /// install phase of a link download and the same
+    /// temporary card carries it to the end: the group
+    /// is returned so the caller can book it under the
+    /// card's synthetic key, and the completion settles
+    /// that card (Ann 2026-12-13, one card).
+    @discardableResult
+    func sideloadApp(at url: URL, linkCardID: String? = nil, completion: @escaping (Result<Void, Error>) -> Void) -> RefreshGroup?
     {
         // Remote link: download first, then install
         // from the local file so the real bundle ID
         // is read from the package (Ann 2026-12-12).
         if !url.isFileURL {
             self.downloadAndSideload(from: url, completion: completion)
-            return
+            return nil
         }
         self.pendingImportURL = nil
         self.navigationItem.leftBarButtonItem?.isIndicatingActivity = true
-        
+
         let group = AppManager.shared.install(.url(url), presentingViewController: self) { [weak self] result in
             Task { @MainActor in
-                self?.navigationItem.leftBarButtonItem?.isIndicatingActivity = false
-                self?.sideloadingProgressView.observedProgress = nil
-                self?.sideloadingProgressView.setHidden(true, animated: true)
-                if continuingLinkDownload
+                // Another link job still running keeps
+                // the top bar (and spinner); ownership
+                // falls back to it in settleLinkCard
+                // (Ann 2026-12-13).
+                let otherLinkRunning = self.map { !$0.linkCardOrder.filter { $0 != linkCardID }.isEmpty } ?? false
+                if !otherLinkRunning
                 {
-                    self?.linkHandoverProgress = nil
+                    self?.navigationItem.leftBarButtonItem?.isIndicatingActivity = false
+                    self?.sideloadingProgressView.observedProgress = nil
+                    self?.sideloadingProgressView.setHidden(true, animated: true)
                 }
-                
+                if let linkCardID
+                {
+                    self?.linkInstallProgresses[linkCardID] = nil
+                    if let self
+                    {
+                        self.settleLinkCard(linkCardID, result: result)
+                    }
+                }
+
                 switch result {
                 case .success(let installedApp):
                     completion(.success(()))
@@ -1874,22 +2353,71 @@ private extension MyAppsViewController
         }
         
         self.sideloadingProgress = group.progress
-        if continuingLinkDownload
+        if let linkCardID
         {
             // One pass: the pipeline picks up where the
             // link download left off (see
             // linkDownloadProgressShare), top bar and
             // card alike.
-            self.linkHandoverProgress = group.progress
+            self.linkInstallProgresses[linkCardID] = group.progress
+            self.noteLinkCardStarted(linkCardID)
         }
-        self.sideloadingProgressView.progress = continuingLinkDownload ? Float(Self.linkDownloadProgressShare) : 0
+        self.sideloadingProgressView.progress = linkCardID != nil ? Float(Self.linkDownloadProgressShare) : 0
         self.sideloadingProgressView.isHidden = false
-        // On handover the bar is painted by the tick,
-        // floored at the download's share; observing
-        // the pipeline would snap it back below that
-        // share until the pipeline catches up
-        // (Ann 2026-12-13).
-        self.sideloadingProgressView.observedProgress = continuingLinkDownload ? nil : group.progress
+        // For a link install the bar is painted by the
+        // tick, floored at the download's share;
+        // observing the pipeline would snap it back
+        // below that share until the pipeline catches
+        // up (Ann 2026-12-13).
+        self.sideloadingProgressView.observedProgress = linkCardID != nil ? nil : group.progress
+        return group
+    }
+
+    /// Ends a link install's card (Ann 2026-12-13, one
+    /// card): success hands its place to the real row;
+    /// failure keeps the same card as the failure mark,
+    /// group entry retained so the paint can still read
+    /// the real icon/version off it.
+    private func settleLinkCard(_ cardID: String, result: Result<InstalledApp, Error>)
+    {
+        self.linkInstallGroups[cardID] = nil
+        self.noteLinkCardFinished(cardID)
+        switch result
+        {
+        case .success:
+            // Hold at a full 100% for a beat, then the
+            // real row takes the card's place
+            // (Ann 2026-12-13).
+            self.completingCardIDs.insert(cardID)
+            self.refreshPendingCards()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                guard let self, self.completingCardIDs.contains(cardID) else { return }
+                self.completingCardIDs.remove(cardID)
+                self.pendingCardIDs.removeAll { $0 == cardID }
+                self.pendingCardStages[cardID] = nil
+                self.pendingCardFailures.remove(cardID)
+                self.pendingCardIconLoads.remove(cardID)
+                self.pendingCardIconRetryDates[cardID] = nil
+                self.pendingCardIconArchive[cardID] = nil
+                self.failureSubtitles[cardID] = nil
+                self.linkDownloadFinishedBytes[cardID] = nil
+                self.rowProgressGroups[cardID] = nil
+                self.collectionView.collectionViewLayout.invalidateLayout()
+                self.refreshPendingCards()
+            }
+            return
+        case .failure:
+            self.linkDownloadFinishedBytes[cardID] = nil
+            if self.rowProgressGroups[cardID]?.sharedContext.downloadFailed == true
+            {
+                self.failureSubtitles[cardID] = "下载失败"
+            }
+            if self.pendingCardIDs.contains(cardID)
+            {
+                self.pendingCardFailures.insert(cardID)
+            }
+        }
+        self.refreshPendingCards()
     }
     
     private func downloadAndSideload(from url: URL, completion: @escaping (Result<Void, Error>) -> Void)
@@ -1899,10 +2427,10 @@ private extension MyAppsViewController
         self.sideloadingProgressView.progress = 0
         self.sideloadingProgressView.isHidden = false
 
-        // Same temporary card as a local .ipa install,
-        // with a download stage in front (Ann
-        // 2026-12-12). Filename is display-only; the
-        // synthetic key never reaches Apple or the
+        // One temporary card for the whole job, with a
+        // download stage in front (Ann 2026-12-12, one
+        // card 2026-12-13). Filename is display-only;
+        // the synthetic key never reaches Apple or the
         // pipeline.
         let cardID = "link-download-" + UUID().uuidString
         let displayName = url.deletingPathExtension().lastPathComponent.removingPercentEncoding ?? url.deletingPathExtension().lastPathComponent
@@ -1913,7 +2441,15 @@ private extension MyAppsViewController
             self.pendingCardIDs.removeAll { $0 == oldID }
             self.pendingCardStages[oldID] = nil
             self.pendingCardFailures.remove(oldID)
+            self.pendingCardIconLoads.remove(oldID)
+            self.pendingCardIconRetryDates[oldID] = nil
+            self.completingCardIDs.remove(oldID)
+            self.pendingCardIconArchive[oldID] = nil
             self.failureSubtitles[oldID] = nil
+            self.linkDownloadFinishedBytes[oldID] = nil
+            self.rowProgressGroups[oldID] = nil
+            self.linkInstallGroups[oldID] = nil
+            self.linkInstallProgresses[oldID] = nil
         }
 
         let task = URLSession.shared.downloadTask(with: url) { [weak self] tempURL, response, error in
@@ -1927,10 +2463,15 @@ private extension MyAppsViewController
                 // install pipeline — one progress pass.
                 func markDownloadFailed()
                 {
-                    self.navigationItem.leftBarButtonItem?.isIndicatingActivity = false
-                    self.sideloadingProgressView.observedProgress = nil
-                    self.sideloadingProgressView.setHidden(true, animated: true)
+                    self.noteLinkCardFinished(cardID)
+                    if self.linkCardOrder.isEmpty
+                    {
+                        self.navigationItem.leftBarButtonItem?.isIndicatingActivity = false
+                        self.sideloadingProgressView.observedProgress = nil
+                        self.sideloadingProgressView.setHidden(true, animated: true)
+                    }
                     self.linkDownloadCards[cardID] = nil
+                    self.linkDownloadPaused.remove(cardID)
                     if self.pendingCardIDs.contains(cardID)
                     {
                         self.pendingCardFailures.insert(cardID)
@@ -1966,23 +2507,31 @@ private extension MyAppsViewController
                     completion(.failure(error))
                     return
                 }
-                // Ann (2026-12-13): "下载完成" shows for a
-                // second, then hand over to the real
-                // install card (which reads the true
-                // bundle ID, name, icon and version from
-                // the downloaded package).
-                self.linkDownloadFinished.insert(cardID)
-                self.refreshPendingCards()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-                    guard let self else { return }
-                    self.linkDownloadFinished.remove(cardID)
-                    self.linkDownloadCards[cardID] = nil
-                    self.pendingCardIDs.removeAll { $0 == cardID }
-                    self.pendingCardStages[cardID] = nil
-                    self.pendingCardFailures.remove(cardID)
-                    self.collectionView.collectionViewLayout.invalidateLayout()
-                    self.sideloadApp(at: destination, continuingLinkDownload: true, completion: completion)
+                // Ann (2026-12-13): one card — no stop,
+                // no swap. The download entry goes away
+                // and the install pipeline's group is
+                // booked under the same synthetic key, so
+                // the next paint reads the true name from
+                // the package, the ring sits full while
+                // it unpacks, and the real icon reveals
+                // on this card.
+                self.linkDownloadCards[cardID] = nil
+                self.linkDownloadPaused.remove(cardID)
+                // Keep the finished size for the
+                // subtitle ("下载完成 · 46.0MB") until
+                // the bundle yields the version
+                // (Ann 2026-12-13). The file on disk is
+                // what actually arrived, whatever the
+                // server claimed.
+                let fileSize = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? NSNumber)?.int64Value
+                self.linkDownloadFinishedBytes[cardID] = fileSize
+                    ?? max(response?.expectedContentLength ?? 0, 0)
+                if let group = self.sideloadApp(at: destination, linkCardID: cardID, completion: completion)
+                {
+                    self.rowProgressGroups[cardID] = group
+                    self.linkInstallGroups[cardID] = group
                 }
+                self.refreshPendingCards()
             }
         }
         // Not observed directly: the paint tick sets
@@ -1990,7 +2539,8 @@ private extension MyAppsViewController
         // whole install, so it never runs a separate
         // 0-100% pass ahead of the pipeline.
         self.sideloadingProgressView.observedProgress = nil
-        self.linkDownloadCards[cardID] = (name: displayName, progress: task.progress)
+        self.linkDownloadCards[cardID] = (name: displayName, task: task)
+        self.noteLinkCardStarted(cardID)
         self.pendingCardIDs.append(cardID)
         self.pendingCardStages[cardID] = 1
         self.collectionView.collectionViewLayout.invalidateLayout()

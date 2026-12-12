@@ -259,6 +259,11 @@ final class SharedPipelineContext: @unchecked Sendable
     private var rawPendingAppTintColor: UIColor?
     private var rawPendingAppIconURL: URL?
     private var rawPendingAppIcon: UIImage?
+    private var rawPendingAppVersion: String?
+    private var rawDownloadBytesWritten: Int64 = 0
+    private var rawDownloadBytesExpected: Int64 = 0
+    private var rawDownloadFinishedAt: Date?
+    private var rawDownloadFailed = false
 
     /// Ann's fork (2026-12-06): identity for the Apps
     /// page's temporary install card, which stands in
@@ -291,6 +296,37 @@ final class SharedPipelineContext: @unchecked Sendable
     var pendingAppIcon: UIImage? {
         get { lock.withLock { rawPendingAppIcon } }
         set { lock.withLock { rawPendingAppIcon = newValue } }
+    }
+
+    // Ann (2026-12-13): the app card's subtitle is the
+    // version; while downloading it shows bytes instead,
+    // then "下载完成" for a second (see MyAppsViewController).
+    var pendingAppVersion: String? {
+        get { lock.withLock { rawPendingAppVersion } }
+        set { lock.withLock { rawPendingAppVersion = newValue } }
+    }
+
+    var downloadBytesWritten: Int64 {
+        get { lock.withLock { rawDownloadBytesWritten } }
+        set { lock.withLock { rawDownloadBytesWritten = newValue } }
+    }
+
+    var downloadBytesExpected: Int64 {
+        get { lock.withLock { rawDownloadBytesExpected } }
+        set { lock.withLock { rawDownloadBytesExpected = newValue } }
+    }
+
+    var downloadFinishedAt: Date? {
+        get { lock.withLock { rawDownloadFinishedAt } }
+        set { lock.withLock { rawDownloadFinishedAt = newValue } }
+    }
+
+    /// The network download itself failed, so the card
+    /// subtitle can say "下载失败" instead of freezing
+    /// on the last byte count (Ann 2026-12-13).
+    var downloadFailed: Bool {
+        get { lock.withLock { rawDownloadFailed } }
+        set { lock.withLock { rawDownloadFailed = newValue } }
     }
 
     var appIDs: [ALTAppID]? {

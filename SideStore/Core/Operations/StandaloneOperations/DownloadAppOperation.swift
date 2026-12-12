@@ -67,6 +67,12 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
         // progress UI labels the step truthfully
         // (see SharedPipelineContext).
         self.context.sharedContext.downloadSourceIsLocalFile = self.sourceURL?.isFileURL ?? false
+        // Fresh download state for this job's card
+        // subtitle/sector (Ann 2026-12-13).
+        self.context.sharedContext.downloadBytesWritten = 0
+        self.context.sharedContext.downloadBytesExpected = 0
+        self.context.sharedContext.downloadFinishedAt = nil
+        self.context.sharedContext.downloadFailed = false
 
         do {
             var appVersion: AppVersion?
@@ -231,16 +237,31 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
     
     func downloadFile(from downloadURL: URL) async throws -> URL {
         debugLog("[DownloadAppOperation] download started: \(downloadURL)")
-        let fileURL: URL = try await withCheckedThrowingContinuation { continuation in
-            let delegate = DownloadProgressDelegate(progress: self.progress) { result in
-                continuation.resume(with: result)
+        let fileURL: URL
+        do {
+            fileURL = try await withCheckedThrowingContinuation { continuation in
+                let sharedContext = self.context.sharedContext
+                let delegate = DownloadProgressDelegate(progress: self.progress, onBytes: { written, expected in
+                    sharedContext.downloadBytesWritten = written
+                    sharedContext.downloadBytesExpected = expected
+                }) { result in
+                    continuation.resume(with: result)
+                }
+                let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
+                let task = session.downloadTask(with: downloadURL)
+                delegate.task = task
+                self.activeDownloadTask = task
+                task.resume()
             }
-            let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
-            let task = session.downloadTask(with: downloadURL)
-            delegate.task = task
-            self.activeDownloadTask = task
-            task.resume()
+        } catch {
+            self.context.sharedContext.downloadFailed = true
+            throw error
         }
+        // Stamp the finish the moment the network
+        // download ends — before unpacking — so the
+        // card's "下载完成" second lines up with the
+        // link-download card's (Ann 2026-12-13).
+        self.context.sharedContext.downloadFinishedAt = Date()
         self.setProgress(75)
         return fileURL
     }
@@ -328,6 +349,7 @@ extension DownloadAppOperation {
 
 private final class DownloadProgressDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     let progress: Progress
+    private let onBytes: ((Int64, Int64) -> Void)?
     weak var task: URLSessionDownloadTask?
     private var lastLoggedPercent: Int = -1
     private var lastLogTime: CFAbsoluteTime = 0
@@ -335,13 +357,15 @@ private final class DownloadProgressDelegate: NSObject, URLSessionDownloadDelega
     private var hasResumed = false
     private let lock = NSLock()
     
-    init(progress: Progress, completion: @escaping (Result<URL, Error>) -> Void) {
+    init(progress: Progress, onBytes: ((Int64, Int64) -> Void)? = nil, completion: @escaping (Result<URL, Error>) -> Void) {
         self.progress = progress
+        self.onBytes = onBytes
         self.continuation = completion
         super.init()
     }
     
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+        self.onBytes?(totalBytesWritten, totalBytesExpectedToWrite)
         if totalBytesExpectedToWrite > 0 {
             let fraction = Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
             self.progress.completedUnitCount = Int64(fraction * 75.0)

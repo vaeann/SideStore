@@ -502,6 +502,7 @@ final class AppManager: ObservableObject, @unchecked Sendable
             group.sharedContext.pendingAppDeveloperName = storeApp.developerName
             group.sharedContext.pendingAppTintColor = storeApp.tintColor
             group.sharedContext.pendingAppIconURL = storeApp.iconURL
+            group.sharedContext.pendingAppVersion = storeApp.latestSupportedVersion?.localizedVersion
         }
         return group
     }

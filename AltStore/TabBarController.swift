@@ -112,10 +112,11 @@ final class TabBarController: UITabBarController
 
     private func makeLiveContainerEntryButton() -> UIBarButtonItem
     {
-        // Same return-arrow-in-circle glyph as the host's
-        // injected return button on My Apps (Ann 2026-12-12).
+        // The exact same "escape" symbol the host injects
+        // as the return button on My Apps (SideStoreHooks
+        // in LiveContainer; Ann 2026-12-12).
         let item = UIBarButtonItem(
-            image: UIImage(systemName: "arrow.uturn.backward.circle"),
+            image: UIImage(systemName: "escape"),
             style: .plain,
             target: self,
             action: #selector(TabBarController.liveContainerEntryTapped)

@@ -189,6 +189,7 @@ extension AppBannerView
         }
         
         self.style = .app
+        self.hideInstallIconPlaceholder()
 
         let values = AppValues(app: app)
         self.titleLabel.text = app.name // Don't use values.name since that already includes "beta".
@@ -360,6 +361,7 @@ extension AppBannerView
     func configure(for source: Source)
     {
         self.style = .source
+        self.hideInstallIconPlaceholder()
         
         let subtitle: String
         if let text = source.subtitle
@@ -420,7 +422,15 @@ extension AppBannerView
         // to the new width instead; each tick retargets
         // the glide from wherever the fill currently is.
         let targetWidth = self.bounds.width * CGFloat(fraction)
-        if abs(targetWidth - (self.progressFillWidthConstraint?.constant ?? 0)) < 0.5
+        if entering
+        {
+            // A card taking over mid-job (link download
+            // handing to the pipeline) starts at the
+            // current fraction, not back at zero.
+            self.progressFillWidthConstraint?.constant = targetWidth
+            self.displayedPercent = fraction * 100
+        }
+        else if abs(targetWidth - (self.progressFillWidthConstraint?.constant ?? 0)) < 0.5
         {
             self.progressFillWidthConstraint?.constant = targetWidth
         }
@@ -527,6 +537,7 @@ extension AppBannerView
         self.percentRollTimer = nil
         self.progressFillView?.layer.removeAllAnimations()
         self.progressFillView?.isHidden = true
+        self.hideInstallIconPlaceholder()
         if let savedButtonLabelColor = self.savedButtonLabelColor
         {
             self.buttonLabel.textColor = savedButtonLabelColor
@@ -538,13 +549,15 @@ extension AppBannerView
     // The temporary install card is a real banner, but a
     // brand-new app's icon only exists once its bundle
     // has been downloaded and unpacked. Until then the
-    // icon frame carries this placeholder — an
-    // App Store-style progress ring with a download
-    // arrow — pinned exactly over the icon image view,
-    // so the real icon later fades in without anything
-    // moving.
+    // icon frame carries this placeholder — a sector
+    // sweeping clockwise from the top as the download
+    // fills (Ann 2026-12-13) over the plain
+    // placeholder, no arrow symbol —
+    // pinned exactly over the icon image view, so the
+    // real icon takes its place once the download is
+    // full and the bundle is unpacked.
 
-    func showInstallIconPlaceholder(progress: Double, tintColor: UIColor, usesDownloadArrowSymbol: Bool = false)
+    func showInstallIconPlaceholder(progress: Double, tintColor: UIColor)
     {
         let placeholder: InstallIconPlaceholderView
         if let existing = self.installIconPlaceholderView
@@ -565,7 +578,6 @@ extension AppBannerView
             self.installIconPlaceholderView = placeholder
         }
         placeholder.tintColor = tintColor
-        placeholder.usesDownloadArrowSymbol = usesDownloadArrowSymbol
         placeholder.progress = min(max(progress, 0), 1)
         placeholder.isHidden = false
     }
@@ -573,6 +585,7 @@ extension AppBannerView
     func hideInstallIconPlaceholder()
     {
         self.installIconPlaceholderView?.isHidden = true
+        self.installIconPlaceholderView?.resetProgress()
     }
 
     private func rowProgressFillView() -> UIView
@@ -665,60 +678,58 @@ private extension AppBannerView
 }
 
 
-/// Ann's fork (2026-12-06): the placeholder shown in a
-/// pending install card's icon frame until the real
-/// icon exists — a circular progress ring around a
-/// download arrow, in the shape of an app icon.
+/// Ann's fork (2026-12-06, sector fill 2026-12-13):
+/// the placeholder shown in a pending install card's
+/// icon frame until the real icon exists — a sector
+/// sweeping clockwise from the top, filling the
+/// rounded-square icon frame as the download
+/// progresses over the plain placeholder (no
+/// arrow symbol, Ann 2026-12-13). Full means
+/// the download is done; the real icon replaces it
+/// once the bundle is unpacked.
 final class InstallIconPlaceholderView: UIView
 {
     var progress: Double = 0
     {
         didSet {
-            // Ann's fork (2026-12-06): glide the ring to
-            // each new value from wherever it currently
-            // renders, instead of snapping step to step.
-            let target = CGFloat(max(0, min(1, self.progress)))
-            let current = (self.progressLayer.presentation() as? CAShapeLayer)?.strokeEnd ?? self.progressLayer.strokeEnd
-            self.progressLayer.strokeEnd = target
-            if abs(target - current) > 0.001
+            let target = min(max(self.progress, 0), 1)
+            guard self.bounds.width > 0, abs(target - self.displayedProgress) > 0.001 else
             {
-                let animation = CABasicAnimation(keyPath: "strokeEnd")
-                animation.fromValue = current
-                animation.toValue = target
-                animation.duration = 0.3
-                animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                self.progressLayer.add(animation, forKey: "strokeEnd")
+                self.displayedProgress = target
+                self.setNeedsLayout()
+                return
             }
+            // Glide the sweep to each new value from
+            // wherever it currently renders, instead of
+            // snapping step to step on the paint tick.
+            let fromPath = (self.sectorLayer.presentation() as? CAShapeLayer)?.path
+                ?? self.sectorPath(progress: self.displayedProgress)
+            let toPath = self.sectorPath(progress: target)
+            self.displayedProgress = target
+            self.sectorLayer.path = toPath
+            let animation = CABasicAnimation(keyPath: "path")
+            animation.fromValue = fromPath
+            animation.toValue = toPath
+            animation.duration = 0.3
+            animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            self.sectorLayer.add(animation, forKey: "sectorSweep")
         }
     }
 
     override var tintColor: UIColor!
     {
-        didSet { self.progressLayer.strokeColor = self.tintColor.cgColor }
+        didSet { self.sectorLayer.fillColor = self.tintColor.cgColor }
     }
 
-    /// Link downloads (Ann 2026-12-12): the whole
-    /// placeholder is one download-arrow symbol
-    /// (arrow.down.circle) instead of the progress
-    /// ring — the card's fill and percent already
-    /// carry the download progress.
-    var usesDownloadArrowSymbol = false
+    private var displayedProgress: Double = 0
+
+    func resetProgress()
     {
-        didSet { self.updateArrowStyle() }
+        self.displayedProgress = 0
+        self.sectorLayer.removeAnimation(forKey: "sectorSweep")
+        self.sectorLayer.path = CGMutablePath()
     }
-
-    private func updateArrowStyle()
-    {
-        self.trackLayer.isHidden = self.usesDownloadArrowSymbol
-        self.progressLayer.isHidden = self.usesDownloadArrowSymbol
-        let configuration = UIImage.SymbolConfiguration(pointSize: self.usesDownloadArrowSymbol ? 36 : 17, weight: .semibold)
-        self.arrowImageView.image = UIImage(systemName: self.usesDownloadArrowSymbol ? "arrow.down.circle" : "arrow.down", withConfiguration: configuration)
-        self.arrowImageView.tintColor = self.usesDownloadArrowSymbol ? self.tintColor : .secondaryLabel
-    }
-
-    private let trackLayer = CAShapeLayer()
-    private let progressLayer = CAShapeLayer()
-    private let arrowImageView = UIImageView()
+    private let sectorLayer = CAShapeLayer()
 
     override init(frame: CGRect)
     {
@@ -727,29 +738,8 @@ final class InstallIconPlaceholderView: UIView
         self.backgroundColor = .tertiarySystemFill
         self.clipsToBounds = true
 
-        for layer in [self.trackLayer, self.progressLayer]
-        {
-            layer.fillColor = nil
-            layer.lineWidth = 3
-            layer.lineCap = .round
-            self.layer.addSublayer(layer)
-        }
-        self.trackLayer.strokeColor = UIColor.systemGray4.cgColor
-        self.progressLayer.strokeColor = self.tintColor.cgColor
-        self.progressLayer.strokeEnd = 0
-        // Start the arc at the top.
-        self.progressLayer.transform = CATransform3DMakeRotation(-.pi / 2, 0, 0, 1)
-
-        let configuration = UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold)
-        self.arrowImageView.image = UIImage(systemName: "arrow.down", withConfiguration: configuration)
-        self.arrowImageView.tintColor = .secondaryLabel
-        self.arrowImageView.contentMode = .center
-        self.arrowImageView.translatesAutoresizingMaskIntoConstraints = false
-        self.addSubview(self.arrowImageView)
-        NSLayoutConstraint.activate([
-            self.arrowImageView.centerXAnchor.constraint(equalTo: self.centerXAnchor),
-            self.arrowImageView.centerYAnchor.constraint(equalTo: self.centerYAnchor)
-        ])
+        self.sectorLayer.fillColor = self.tintColor.cgColor
+        self.layer.addSublayer(self.sectorLayer)
     }
 
     required init?(coder: NSCoder)
@@ -762,18 +752,37 @@ final class InstallIconPlaceholderView: UIView
         super.layoutSubviews()
 
         self.layer.cornerRadius = self.bounds.width * 0.225
-        let inset = self.bounds.width * 0.17
-        let rect = self.bounds.insetBy(dx: inset, dy: inset)
-        let path = UIBezierPath(ovalIn: rect)
-        self.trackLayer.path = path.cgPath
-        self.progressLayer.path = path.cgPath
-        // Keep both layers centered on the view (via
-        // bounds + position, not frame — the progress
-        // layer carries a rotation transform).
-        for layer in [self.trackLayer, self.progressLayer]
+        self.sectorLayer.frame = self.bounds
+        if self.sectorLayer.animation(forKey: "sectorSweep") == nil
         {
-            layer.bounds = CGRect(origin: .zero, size: self.bounds.size)
-            layer.position = CGPoint(x: self.bounds.midX, y: self.bounds.midY)
+            self.sectorLayer.path = self.sectorPath(progress: self.displayedProgress)
         }
+    }
+
+    private func sectorPath(progress: Double) -> CGPath
+    {
+        let progress = min(max(progress, 0), 1)
+        if progress <= 0
+        {
+            return CGMutablePath()
+        }
+        if progress >= 1
+        {
+            return UIBezierPath(rect: self.bounds).cgPath
+        }
+        let center = CGPoint(x: self.bounds.midX, y: self.bounds.midY)
+        // Reach past the corners so the sweep fills
+        // the whole rounded square, not just a disc.
+        let radius = hypot(self.bounds.width, self.bounds.height) / 2
+        let startAngle = -CGFloat.pi / 2
+        let path = UIBezierPath()
+        path.move(to: center)
+        path.addArc(withCenter: center,
+                    radius: radius,
+                    startAngle: startAngle,
+                    endAngle: startAngle + CGFloat(progress) * 2 * .pi,
+                    clockwise: true)
+        path.close()
+        return path.cgPath
     }
 }

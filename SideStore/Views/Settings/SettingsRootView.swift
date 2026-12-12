@@ -813,6 +813,7 @@ struct SettingsRootView: View
                         self.appBackupsSizeText = sizeString
                     }
                 }
+            }
             SwiftUI.Button
             {
                 self.coordinator.clearCache()
@@ -834,7 +835,6 @@ struct SettingsRootView: View
                         self.cacheSizeText = sizeString
                     }
                 }
-            }
             }
         } header: {
             Text(NSLocalizedString("TECHY THINGS", comment: ""))

@@ -2508,7 +2508,7 @@ private extension MyAppsViewController
         // actually read the clipboard when it likely
         // holds a web link, so entering this page does
         // not trigger the system paste banner every time.
-        UIPasteboard.general.detectedPatterns(for: [.probableWebURL]) { [weak self] result in
+        UIPasteboard.general.detectPatterns(for: [.probableWebURL]) { [weak self] result in
             guard case .success(let patterns) = result,
                   patterns.contains(.probableWebURL)
             else { return }

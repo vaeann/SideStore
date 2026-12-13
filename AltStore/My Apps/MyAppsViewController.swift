@@ -714,6 +714,24 @@ class MyAppsViewController: UICollectionViewController
             }
         }
 
+        // Ann's fork (2026-12-13): a kind booked from
+        // the group alone can be wrong — an update
+        // whose pending-app name was missing booked as
+        // refresh and stayed that way (no download
+        // ring, no "正在下载"). The installation
+        // dictionary is authoritative once it lands:
+        // correct refresh to install. The recorded
+        // stage needs no reset: painting takes
+        // max(recorded, install-mapped current step),
+        // and a refresh-mapped stage never exceeds the
+        // install-mapped index for the same step, so
+        // the stage only moves forward. Failure wording
+        // reads the kind at finish, so it follows.
+        for bundleID in manager.installationProgress.keys where self.rowProgressKinds[bundleID] == .refresh
+        {
+            self.rowProgressKinds[bundleID] = .install
+        }
+
         self.syncPendingCards()
 
         let hasRunningCards = self.pendingCardIDs.contains { !self.pendingCardFailures.contains($0) }
@@ -1606,8 +1624,9 @@ class MyAppsViewController: UICollectionViewController
             }
             // Online update (Ann 2026-12-13): the icon
             // frame carries the progress ring while
-            // downloading; full and unpacked, the real
-            // icon underneath shows again.
+            // downloading, over the real icon the app
+            // already has — no white tile covering it;
+            // full and unpacked, the dim fades off.
             let shared = group?.sharedContext
             if kind == .install, stage == 1, !(shared?.downloadSourceIsLocalFile ?? false)
             {
@@ -1631,13 +1650,12 @@ class MyAppsViewController: UICollectionViewController
                 let state: InstallIconPlaceholderState = paused ? .paused
                     : canPause ? .downloading
                     : .downloaded
-                banner.showInstallIconPlaceholder(progress: sector, state: state, onTap: canPause ? { [weak self] in self?.toggleDownloadPause(bundleID: bundleID) } : nil)
+                banner.showInstallIconPlaceholder(progress: sector, state: state, overIcon: true, onTap: canPause ? { [weak self] in self?.toggleDownloadPause(bundleID: bundleID) } : nil)
             }
             else
             {
-                // Download over: the real icon was under
-                // the placeholder all along; reveal it
-                // with the same fade/scale as the cards.
+                // Download over: the icon stayed visible
+                // under the dim; just fade the dim off.
                 banner.hideInstallIconPlaceholder(animated: true)
             }
         }

@@ -497,6 +497,17 @@ final class AppManager: ObservableObject, @unchecked Sendable
         // SharedPipelineContext). The real name and
         // icon replace these when the bundle lands.
         group.sharedContext.pendingAppName = app.name
+        // Ann's fork (2026-12-14): a link download hands
+        // the pipeline a local file, and the card
+        // repaints the moment the handoff registers —
+        // before DownloadAppOperation runs and publishes
+        // this itself. Seeding it here keeps that first
+        // repaint from reading the defaults (not local,
+        // zero bytes) and printing "正在下载 · 0B" over
+        // the finished download's checkmark. A source
+        // install's URL is remote, so it seeds false,
+        // exactly as before.
+        group.sharedContext.downloadSourceIsLocalFile = app.url?.isFileURL ?? false
         if let storeApp = app.storeApp
         {
             group.sharedContext.pendingAppDeveloperName = storeApp.developerName
@@ -581,6 +592,18 @@ final class AppManager: ObservableObject, @unchecked Sendable
             completionHandler: completionHandler
         )
         self.registerActiveGroup(group, bundleIdentifier: installedApp.bundleIdentifier)
+
+        // Ann's fork (2026-12-13): seed the pending-app
+        // identity like install() does. The Apps page
+        // books a job's kind from this name when the
+        // group arrives before the progress dictionary
+        // entry; without it an update was booked as a
+        // refresh for its whole run — no download ring,
+        // no "正在下载", subtitle stuck on the old
+        // version. No temporary card appears: those are
+        // only booked for bundle IDs not yet installed.
+        group.sharedContext.pendingAppName = installedApp.name
+        group.sharedContext.pendingAppVersion = appVersion.localizedVersion
         return group.progress
     }
     
@@ -652,6 +675,11 @@ final class AppManager: ObservableObject, @unchecked Sendable
         let dbContext = self.getValidDbContext()
         let group = self.pipelineRunner.performSingleOperation(.reinstall(installedApp), handler: pipelineHandler, dbContext: dbContext, completionHandler: completionHandler)
         self.registerActiveGroup(group, bundleIdentifier: installedApp.bundleIdentifier)
+
+        // Ann's fork (2026-12-13): same seeding as
+        // update() — a reinstall is an install-kind job
+        // on the Apps page, not a refresh.
+        group.sharedContext.pendingAppName = installedApp.name
         return group
     }
     

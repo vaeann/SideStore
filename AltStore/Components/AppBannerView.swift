@@ -631,7 +631,12 @@ extension AppBannerView
     // out, same frame and corner radius, so nothing
     // jumps.
 
-    func showInstallIconPlaceholder(progress: Double, state: InstallIconPlaceholderState, onTap: (() -> Void)? = nil)
+    /// `overIcon` (Ann 2026-12-13): an update already
+    /// has a real icon underneath, so no surveying
+    /// tile covers it — just a light dim with the
+    /// ring and symbol over the icon itself. The
+    /// temporary cards (no icon yet) keep the tile.
+    func showInstallIconPlaceholder(progress: Double, state: InstallIconPlaceholderState, overIcon: Bool = false, onTap: (() -> Void)? = nil)
     {
         let placeholder: InstallIconPlaceholderView
         let wasHidden: Bool
@@ -666,6 +671,7 @@ extension AppBannerView
         self.iconImageView.alpha = 1
         self.iconImageView.transform = .identity
         self.isRevealingInstallIcon = false
+        placeholder.isOverIcon = overIcon
         placeholder.state = state
         // The tap target is the whole card (Ann
         // 2026-12-13); the tile itself takes no touches
@@ -739,6 +745,22 @@ extension AppBannerView
         }
         self.isRevealingInstallIcon = true
         placeholder.isUserInteractionEnabled = false
+        if placeholder.isOverIcon, image == nil
+        {
+            // The real icon was visible under the dim
+            // all along (update row): only the dim,
+            // ring and symbol fade out — no icon
+            // fade/scale, nothing flashes.
+            UIView.animate(withDuration: 0.35, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                placeholder.alpha = 0
+            } completion: { _ in
+                placeholder.isHidden = true
+                placeholder.alpha = 1
+                placeholder.resetProgress()
+                self.isRevealingInstallIcon = false
+            }
+            return
+        }
         self.iconImageView.alpha = 0
         self.iconImageView.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
         UIView.animate(withDuration: 0.35, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
@@ -894,6 +916,19 @@ final class InstallIconPlaceholderView: UIView
         }
     }
 
+    /// Over-icon mode (Ann 2026-12-13): no surveying
+    /// tile, just a light dim plus ring and symbol
+    /// over the real icon an update already has.
+    var isOverIcon = false
+    {
+        didSet {
+            if self.isOverIcon != oldValue
+            {
+                self.updateAppearance()
+            }
+        }
+    }
+
     /// Pause toggle, fired by the banner's whole-card
     /// tap and by VoiceOver activation on this tile.
     var onTap: (() -> Void)?
@@ -961,7 +996,9 @@ final class InstallIconPlaceholderView: UIView
         for layer in [self.trackLayer, self.progressLayer]
         {
             layer.fillColor = nil
-            layer.lineWidth = 2
+            // Ann (2026-12-14): 2pt read too thin; track
+            // and progress ring widen together to 3pt.
+            layer.lineWidth = 3
             layer.lineCap = .round
             self.layer.addSublayer(layer)
         }
@@ -1007,7 +1044,7 @@ final class InstallIconPlaceholderView: UIView
         }
     }
 
-    private var lastAppearance: (state: InstallIconPlaceholderState, style: UIUserInterfaceStyle, theme: UIColor)?
+    private var lastAppearance: (state: InstallIconPlaceholderState, style: UIUserInterfaceStyle, theme: UIColor, overIcon: Bool)?
 
     private func updateAppearance()
     {
@@ -1015,23 +1052,36 @@ final class InstallIconPlaceholderView: UIView
         let theme = UIColor.altPrimary
         // The paint tick re-sets state every 0.25s;
         // only rebuild on an actual change — state,
-        // light/dark, or the theme color itself.
-        if let last = self.lastAppearance, last.state == self.state, last.style == style, last.theme.isEqual(theme)
+        // light/dark, the theme color itself, or the
+        // over-icon mode (cell reuse across modes).
+        if let last = self.lastAppearance, last.state == self.state, last.style == style, last.theme.isEqual(theme), last.overIcon == self.isOverIcon
         {
             return
         }
-        self.lastAppearance = (self.state, style, theme)
+        self.lastAppearance = (self.state, style, theme, self.isOverIcon)
         let dark = style == .dark
 
-        // Apple's icon-template tile: off-white with
-        // faint blue surveying lines; dark gray with
-        // dimmed lines in dark mode (Ann 2026-12-13).
-        self.backgroundColor = dark
-            ? UIColor(red: 44 / 255, green: 44 / 255, blue: 48 / 255, alpha: 1)
-            : UIColor(red: 252 / 255, green: 252 / 255, blue: 250 / 255, alpha: 1)
-        self.gridLayer.strokeColor = (dark
-            ? UIColor(red: 90 / 255, green: 120 / 255, blue: 160 / 255, alpha: 1)
-            : UIColor(red: 111 / 255, green: 183 / 255, blue: 245 / 255, alpha: 1)).cgColor
+        if self.isOverIcon
+        {
+            // No tile over a real icon: a light dim
+            // only, so the ring and symbol read on a
+            // busy icon while the icon stays itself.
+            self.backgroundColor = UIColor.black.withAlphaComponent(0.35)
+            self.gridLayer.isHidden = true
+        }
+        else
+        {
+            // Apple's icon-template tile: off-white with
+            // faint blue surveying lines; dark gray with
+            // dimmed lines in dark mode (Ann 2026-12-13).
+            self.backgroundColor = dark
+                ? UIColor(red: 44 / 255, green: 44 / 255, blue: 48 / 255, alpha: 1)
+                : UIColor(red: 252 / 255, green: 252 / 255, blue: 250 / 255, alpha: 1)
+            self.gridLayer.isHidden = false
+            self.gridLayer.strokeColor = (dark
+                ? UIColor(red: 90 / 255, green: 120 / 255, blue: 160 / 255, alpha: 1)
+                : UIColor(red: 111 / 255, green: 183 / 255, blue: 245 / 255, alpha: 1)).cgColor
+        }
 
         // Ring and symbol wear the theme color, the
         // track a faint layer of it; gray while paused
@@ -1047,11 +1097,16 @@ final class InstallIconPlaceholderView: UIView
         {
         case .paused:
             foreground = .systemGray
-            track = dark
+            // Over a dimmed icon the track needs the
+            // dark-tile weight in either appearance.
+            track = (dark || self.isOverIcon)
                 ? UIColor(red: 72 / 255, green: 72 / 255, blue: 78 / 255, alpha: 1)
                 : UIColor(red: 216 / 255, green: 216 / 255, blue: 222 / 255, alpha: 1)
         case .downloading, .downloaded, .progressOnly, .baseOnly:
-            foreground = Self.contrastAdjusted(theme.resolvedColor(with: self.traitCollection), darkTile: dark)
+            // Over-icon sits on a dimmed icon, so the
+            // theme color is clamped as on the dark
+            // tile — lifted, never darkened into it.
+            foreground = Self.contrastAdjusted(theme.resolvedColor(with: self.traitCollection), darkTile: dark || self.isOverIcon)
             track = foreground.withAlphaComponent(0.30)
         }
         self.trackLayer.strokeColor = track.cgColor

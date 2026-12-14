@@ -58,9 +58,27 @@ class URLHandler {
         case "install":
             let queryItems = components.queryItems?.reduce(into: [String: String]()) { $0[$1.name.lowercased()] = $1.value } ?? [:]
             guard let downloadURLString = queryItems["url"], let downloadURL = URL(string: downloadURLString) else { return false }
-            
+
+            // Ann's fork (2026-12-14): LiveContainer hands
+            // over the app's identity with the link so an
+            // overwrite install paints on the installed
+            // app's row from the first download byte.
+            var userInfo: [String: Any] = [AppDelegate.importAppDeepLinkURLKey: downloadURL]
+            if let bundleID = queryItems["bundleid"], !bundleID.isEmpty
+            {
+                userInfo[AppDelegate.importAppDeepLinkBundleIDKey] = bundleID
+            }
+            if let name = queryItems["name"], !name.isEmpty
+            {
+                userInfo[AppDelegate.importAppDeepLinkNameKey] = name
+            }
+            if let version = queryItems["version"], !version.isEmpty
+            {
+                userInfo[AppDelegate.importAppDeepLinkVersionKey] = version
+            }
+
             Task {
-                NotificationCenter.default.post(name: AppDelegate.importAppDeepLinkNotification, object: nil, userInfo: [AppDelegate.importAppDeepLinkURLKey: downloadURL])
+                NotificationCenter.default.post(name: AppDelegate.importAppDeepLinkNotification, object: nil, userInfo: userInfo)
             }
             return true
             

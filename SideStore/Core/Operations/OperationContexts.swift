@@ -260,6 +260,8 @@ final class SharedPipelineContext: @unchecked Sendable
     private var rawPendingAppIconURL: URL?
     private var rawPendingAppIcon: UIImage?
     private var rawPendingAppVersion: String?
+    private var rawPendingAppBundleID: String?
+    private var rawPendingFinalBundleID: String?
     private var rawDownloadBytesWritten: Int64 = 0
     private var rawDownloadBytesExpected: Int64 = 0
     private var rawDownloadFinishedAt: Date?
@@ -306,6 +308,24 @@ final class SharedPipelineContext: @unchecked Sendable
     var pendingAppVersion: String? {
         get { lock.withLock { rawPendingAppVersion } }
         set { lock.withLock { rawPendingAppVersion = newValue } }
+    }
+
+    // Ann's fork (2026-12-14): which installed row a
+    // link install's progress belongs on. The real
+    // bundle ID is published once the downloaded
+    // bundle is in hand; the final ID after the
+    // customization step (the user may have changed
+    // the bundle ID there, which retargets the
+    // install at a different app). Display matching
+    // only — pipeline identity is untouched.
+    var pendingAppBundleID: String? {
+        get { lock.withLock { rawPendingAppBundleID } }
+        set { lock.withLock { rawPendingAppBundleID = newValue } }
+    }
+
+    var pendingFinalBundleID: String? {
+        get { lock.withLock { rawPendingFinalBundleID } }
+        set { lock.withLock { rawPendingFinalBundleID = newValue } }
     }
 
     var downloadBytesWritten: Int64 {

@@ -72,6 +72,17 @@ class AppBannerView: NibView
     private(set) var isShowingRowProgress = false
     private var isShowingRowProgressFailure = false
 
+    // Failure card actions (Ann 2026-12-14): the red
+    // pill becomes a retry button and a gray x badge
+    // rides the card's top-right corner to dismiss
+    // the failure mark. Handlers are set by the
+    // failure paint and cleared by every other
+    // paint, so a reused banner never retries or
+    // dismisses a stale job.
+    private var failureRetryHandler: (() -> Void)?
+    private var failureCloseHandler: (() -> Void)?
+    private var failureCloseButton: UIButton?
+
     // Pending install card's icon placeholder (Ann's
     // fork, 2026-12-06); the API lives with the row
     // progress extension below.
@@ -139,6 +150,13 @@ class AppBannerView: NibView
         self.accessibilityElements = [self.accessibilityView, self.button].compactMap { $0 }
         
         self.betaBadgeView.isHidden = true
+
+        // "version · bundleID" subtitles (Ann
+        // 2026-12-14): a long bundle ID truncates in
+        // the middle, so the version at the head and
+        // the bundle tail both survive and the pill
+        // button is never crowded out.
+        self.subtitleLabel.lineBreakMode = .byTruncatingMiddle
         
         self.sourceIconImageView.style = .circular
         self.sourceIconImageView.isHidden = true
@@ -154,6 +172,64 @@ class AppBannerView: NibView
         tap.isEnabled = false
         self.addGestureRecognizer(tap)
         self.downloadPauseTapRecognizer = tap
+
+        // Failure retry rides the pill itself; the
+        // handler is nil outside the failure paint, so
+        // the pill's normal targets are untouched
+        // (the row's refresh/activate targets check
+        // the failure mark and stand down).
+        self.button.addTarget(self, action: #selector(AppBannerView.handleFailureRetryTap), for: .primaryActionTriggered)
+    }
+
+    @objc private func handleFailureRetryTap()
+    {
+        self.failureRetryHandler?()
+    }
+
+    @objc private func handleFailureCloseTap()
+    {
+        self.failureCloseHandler?()
+    }
+
+    private func failureCloseBadge() -> UIButton
+    {
+        if let button = self.failureCloseButton
+        {
+            return button
+        }
+        let button = UIButton(type: .custom)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.backgroundColor = UIColor.systemGray.withAlphaComponent(0.9)
+        button.layer.cornerRadius = 12
+        button.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .bold)), for: .normal)
+        button.tintColor = .white
+        button.accessibilityLabel = "关闭失败提示"
+        button.addTarget(self, action: #selector(AppBannerView.handleFailureCloseTap), for: .primaryActionTriggered)
+        button.isHidden = true
+        self.addSubview(button)
+        // Pressed into the top-right corner, inside
+        // the banner's clip (the banner clips to its
+        // corner radius, so a badge centered exactly
+        // on the corner would lose its outer half).
+        NSLayoutConstraint.activate([
+            button.widthAnchor.constraint(equalToConstant: 24),
+            button.heightAnchor.constraint(equalToConstant: 24),
+            button.topAnchor.constraint(equalTo: self.topAnchor, constant: 6),
+            button.trailingAnchor.constraint(equalTo: self.trailingAnchor, constant: -6)
+        ])
+        self.failureCloseButton = button
+        return button
+    }
+
+    private func clearFailureActions()
+    {
+        if self.failureRetryHandler != nil
+        {
+            self.button.accessibilityLabel = nil
+        }
+        self.failureRetryHandler = nil
+        self.failureCloseHandler = nil
+        self.failureCloseButton?.isHidden = true
     }
 
     @objc private func handleDownloadPauseTap()
@@ -184,7 +260,7 @@ extension AppBannerView: UIGestureRecognizerDelegate
         var view = touch.view
         while let current = view
         {
-            if current === self.button { return false }
+            if current === self.button || current === self.failureCloseButton { return false }
             view = current.superview
         }
         return true
@@ -445,6 +521,7 @@ extension AppBannerView
 
     func showRowProgress(fraction: Double, stageText: String, tintColor: UIColor)
     {
+        self.clearFailureActions()
         // Clamp so a weight-sum slip can never display over 100%.
         let fraction = min(max(fraction, 0), 1)
         // Crossfade the label/pill on entry (Ann
@@ -550,8 +627,15 @@ extension AppBannerView
         }
     }
 
-    func showRowProgressFailure(text: String)
+    func showRowProgressFailure(text: String, onRetry: (() -> Void)? = nil, onClose: (() -> Void)? = nil)
     {
+        self.failureRetryHandler = onRetry
+        self.failureCloseHandler = onClose
+        self.failureCloseBadge().isHidden = onClose == nil
+        if onClose != nil
+        {
+            self.bringSubviewToFront(self.failureCloseBadge())
+        }
         self.isShowingRowProgress = true
         self.isShowingRowProgressFailure = true
         self.progressFraction = 1
@@ -578,7 +662,12 @@ extension AppBannerView
         self.button.isIndicatingActivity = false
         self.button.progress = nil
         self.button.tintColor = .systemRed
-        self.button.setTitle("✗", for: .normal)
+        // The red pill is the retry button when the
+        // job can be retried (Ann 2026-12-14); a
+        // failure with nothing left to retry keeps
+        // the plain failure mark.
+        self.button.setTitle(onRetry != nil ? "重试" : "✗", for: .normal)
+        self.button.accessibilityLabel = onRetry != nil ? "重试" : nil
     }
 
     /// Hides the fill and hands the label/pill back to the
@@ -586,6 +675,7 @@ extension AppBannerView
     /// colors on the next cell configuration.
     func resetRowProgress()
     {
+        self.clearFailureActions()
         let leaving = self.isShowingRowProgress
         self.isShowingRowProgress = false
         self.isShowingRowProgressFailure = false

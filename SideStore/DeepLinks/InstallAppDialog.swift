@@ -128,12 +128,21 @@ public enum InstallAppDialog {
     
     public static func present(
         ipaURL: URL,
+        expectedName: String? = nil,
+        expectedVersion: String? = nil,
         from presentingViewController: UIViewController? = nil,
         onConfirm: @escaping () -> Void,
         onCancel: @escaping () -> Void = {}
     ) {
         let message: String
-        if ipaURL.isFileURL {
+        if let expectedName, !ipaURL.isFileURL {
+            // Ann's fork (2026-12-14): the identity came
+            // with the link (LiveContainer handoff), so
+            // the prompt names the app instead of
+            // printing the raw download URL.
+            let versionText = expectedVersion.map { " \($0)" } ?? ""
+            message = "要下载并安装「\(expectedName)」\(versionText)吗？"
+        } else if ipaURL.isFileURL {
             let appName = ipaURL.deletingPathExtension().lastPathComponent
             message = String(format: NSLocalizedString("Do you want to continue? This will install \"%@\".", comment: ""), appName)
         } else {

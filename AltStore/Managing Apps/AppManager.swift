@@ -68,6 +68,26 @@ final class AppManager: ObservableObject, @unchecked Sendable
     private var cancellables: Set<AnyCancellable> = []
     
     private let progressLock = NSLock()
+
+    // The real operation kind behind each active job
+    // (Ann's fork, 2026-12-14): the progress
+    // dictionaries alone cannot tell a refresh from
+    // an activate/deactivate/backup/restore/resign
+    // (all ride refreshProgress), nor a source
+    // install/update from a reinstall (all ride
+    // installationProgress) — and the Apps page's
+    // failure retry must re-run the job that
+    // actually failed, not a guess from the channel.
+    // Written in set(_:for:) under progressLock,
+    // alongside the progress entry itself.
+    private var activeOperationKinds = [String: String]()
+
+    func activeOperationKind(forBundleID bundleID: String) -> String?
+    {
+        return self.progressLock.withLock {
+            self.activeOperationKinds[bundleID]
+        }
+    }
     
     private init() {
         /// Every time refreshProgress is changed, update all InstalledApps in memory
@@ -887,6 +907,17 @@ extension AppManager: PipelineProgress, PipelineExecutionContext, PipelineErrorL
                 self.installationProgress[bundleID] = progress
             case .refresh, .activate, .deactivate, .deleteApp, .backup, .restore, .resign, .removeApp, .removeDeactivatedApp: 
                 self.refreshProgress[bundleID] = progress
+            }
+            if progress != nil
+            {
+                self.activeOperationKinds[bundleID] = operation.rawValue
+            }
+            else if self.activeOperationKinds[bundleID] == operation.rawValue
+            {
+                // Only the job that recorded the kind
+                // clears it; a newer job for the same
+                // app may already have overwritten it.
+                self.activeOperationKinds[bundleID] = nil
             }
             debugLog("[AppManager] setProgress: \(progress.map { "\($0)" } ?? "nil") for operation: .\(operationName), totalUnitCount: \(progress?.totalUnitCount ?? 0)")
         }

@@ -83,6 +83,12 @@ final class PipelineExecutor: @unchecked Sendable {
                 loggerType = UserCustomizationOperation.self
                 let step = try UserCustomizationOperation(context: context)
                 result = try await step.execute(parentProgress: progress)
+                // Ann's fork (2026-12-14): customization
+                // may have changed the bundle ID; publish
+                // the final target so the Apps page can
+                // move the progress to the row actually
+                // being overwritten (or off it).
+                context.sharedContext.pendingFinalBundleID = context.targetBundleIdentifier
                 return nil
                 
             case .downloadApp:
@@ -98,6 +104,7 @@ final class PipelineExecutor: @unchecked Sendable {
                 // can now show the app's real name and
                 // icon (see SharedPipelineContext).
                 context.sharedContext.pendingAppName = downloadedAppBundle.name
+                context.sharedContext.pendingAppBundleID = downloadedAppBundle.bundleIdentifier
                 context.sharedContext.pendingAppIcon = downloadedAppBundle.icon
                 // Ann (2026-12-13): real version from the
                 // bundle for the card subtitle — it takes

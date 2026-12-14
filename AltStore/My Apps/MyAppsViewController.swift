@@ -116,6 +116,25 @@ class MyAppsViewController: UICollectionViewController
     // network download itself failed (Ann 2026-12-13).
     private var failureSubtitles = [String: String]()
 
+    // Failure retry (Ann 2026-12-14): what a failed
+    // card/row re-runs when its red pill — now a
+    // retry button — is tapped. Captured when the
+    // job starts (link/local file) or is booked
+    // (source install/update, refresh), keyed like
+    // the failure mark it belongs to, and cleared
+    // when the mark is dismissed, the job succeeds,
+    // or a new job takes the card/row over. A
+    // failure with no entry (task info gone) shows
+    // only the close badge.
+    private enum FailureRetry
+    {
+        case link(URL, LinkExpectedIdentity?)
+        case localFile(URL)
+        case storeInstall
+        case refresh
+    }
+    private var failureRetries = [String: FailureRetry]()
+
     // Temporary install cards (Ann's fork, 2026-12-06):
     // a brand-new app has no row while it installs, so
     // a real cell stands in for it at the foot of the
@@ -166,6 +185,42 @@ class MyAppsViewController: UICollectionViewController
     private var linkDownloadFinishedBytes = [String: Int64]()
     private var linkInstallGroups = [String: RefreshGroup]()
 
+    // Ann's fork (2026-12-14): identity handed over
+    // with an install deep link (LiveContainer's
+    // source-card handoff). Matching/display only —
+    // the pipeline still reads the real bundle ID
+    // from the package and registers nothing from
+    // this.
+    struct LinkExpectedIdentity
+    {
+        var bundleID: String
+        var name: String?
+        var version: String?
+    }
+
+    // One link job's bookkeeping, keyed by the same
+    // key as its card/row entries. rowBundleID is
+    // set while the job paints on an installed app's
+    // own row (overwrite style, no temporary card);
+    // nil means the temporary card carries it. The
+    // job can move between the two — and between
+    // rows — when the package's real bundle ID, or
+    // the final ID after customization, turns out
+    // to target a different app than expected
+    // (reconcileLinkJobs).
+    private struct LinkJob
+    {
+        // Stable across rekeys: the pipeline
+        // completion captures the key the job started
+        // under, which may no longer be its key when
+        // it settles.
+        var token: String
+        var expected: LinkExpectedIdentity?
+        var rowBundleID: String?
+        var lastReconciledTargetID: String? = nil
+    }
+    private var linkJobs = [String: LinkJob]()
+
     // Ann (2026-12-13): a link install runs as ONE
     // progress pass, like an online update — the link
     // download fills the same share of the total that
@@ -206,6 +261,7 @@ class MyAppsViewController: UICollectionViewController
     private var _imagePickerInstalledApp: InstalledApp?
     private var _viewDidAppear = false
     private var pendingImportURL: URL?
+    private var pendingImportExpected: LinkExpectedIdentity?
     
     private var activeTeam: ALTTeam?
     
@@ -342,7 +398,9 @@ class MyAppsViewController: UICollectionViewController
 
         if let pendingURL = self.pendingImportURL {
             self.pendingImportURL = nil
-            self.presentImportDialog(for: pendingURL)
+            let expected = self.pendingImportExpected
+            self.pendingImportExpected = nil
+            self.presentImportDialog(for: pendingURL, expected: expected)
         }
 
         self.autoCheckForUpdatesIfNeeded()
@@ -651,6 +709,46 @@ class MyAppsViewController: UICollectionViewController
             .store(in: &self.rowProgressCancellables)
     }
 
+    /// Captures what a failure of the job now running
+    /// on this row/card re-runs (Ann 2026-12-14),
+    /// from the job's real operation kind — the
+    /// progress channel alone guesses wrong: the
+    /// refresh channel also carries activate /
+    /// deactivate / delete / backup / restore /
+    /// resign, and the install channel also carries
+    /// reinstall and local-file installs. Only a
+    /// true refresh and a source install/update earn
+    /// a retry here; link and local-file jobs
+    /// register their own, everything else gets the
+    /// close badge only. No kind recorded yet (group
+    /// booked ahead of the pipeline) captures
+    /// nothing; a later sync retries.
+    private func captureFailureRetry(bundleID: String, kind: RowProgressKind)
+    {
+        let manager = AppManager.shared
+        switch manager.activeOperationKind(forBundleID: bundleID)
+        {
+        case "refresh" where kind == .refresh:
+            self.failureRetries[bundleID] = .refresh
+        case "install", "update":
+            // A local-file install re-runs from its
+            // file, registered on failure — never
+            // from the store, which would install a
+            // different package (and, for a
+            // custom-bundle-ID clone, a second app).
+            if manager.activeGroups[bundleID]?.sharedContext.downloadSourceIsLocalFile == true
+            {
+                return
+            }
+            if self.storeApp(matching: bundleID) != nil
+            {
+                self.failureRetries[bundleID] = .storeInstall
+            }
+        default:
+            break
+        }
+    }
+
     private func syncRowProgress()
     {
         let manager = AppManager.shared
@@ -686,8 +784,18 @@ class MyAppsViewController: UICollectionViewController
 
 
         // Jobs that vanished have finished; settle their rows.
+        // A link job painting on an installed row is
+        // booked by hand during its download phase,
+        // before AppManager knows it exists — it is
+        // not finished just because the dictionaries
+        // lack it (Ann 2026-12-14).
         for bundleID in Set(self.rowProgressKinds.keys).subtracting(activeKinds.keys)
         {
+            if self.linkJobs[bundleID]?.rowBundleID == bundleID,
+               self.linkDownloadCards[bundleID] != nil || self.linkInstallGroups[bundleID] != nil
+            {
+                continue
+            }
             self.finishRowProgress(for: bundleID)
         }
         for (bundleID, kind) in activeKinds where self.rowProgressKinds[bundleID] == nil
@@ -696,6 +804,19 @@ class MyAppsViewController: UICollectionViewController
             self.rowProgressStages[bundleID] = 0
             self.rowProgressFailures[bundleID] = nil
             self.failureSubtitles[bundleID] = nil
+            // Capture the retry for a failure of this
+            // job (Ann 2026-12-14). A link job already
+            // registered its own (URL + expected
+            // identity); a local-file job registers on
+            // failure, when its bundle ID is known.
+            // A new job supersedes any previous
+            // failure's retry on this row.
+            if self.linkJobs[bundleID] == nil,
+               !(manager.activeGroups[bundleID].map { group in self.linkInstallGroups.values.contains(where: { $0 === group }) } ?? false)
+            {
+                self.failureRetries[bundleID] = nil
+                self.captureFailureRetry(bundleID: bundleID, kind: kind)
+            }
             self.completingRowStageTexts[bundleID] = nil
             self.pendingCardIconArchive[bundleID] = nil
             // A link install covering this row is marked
@@ -705,7 +826,8 @@ class MyAppsViewController: UICollectionViewController
             // its own completion hold later
             // (Ann 2026-12-13).
             if let group = manager.activeGroups[bundleID],
-               self.linkInstallGroups.values.contains(where: { $0 === group })
+               self.linkInstallGroups.values.contains(where: { $0 === group }),
+               self.linkJobs[bundleID]?.rowBundleID != bundleID
             {
                 self.linkCoveredBundleIDs.insert(bundleID)
             }
@@ -713,6 +835,24 @@ class MyAppsViewController: UICollectionViewController
             {
                 self.linkCoveredBundleIDs.remove(bundleID)
             }
+        }
+
+        // A job booked from its group alone may not
+        // have recorded its operation kind yet (the
+        // pipeline sets progress after the group
+        // registers), so its retry capture above found
+        // nothing to go on. Retry the capture on
+        // later syncs while the job runs; a job whose
+        // kind earns no retry (activate, reinstall,
+        // ...) simply never captures.
+        for (bundleID, kind) in activeKinds where self.failureRetries[bundleID] == nil && self.linkJobs[bundleID] == nil
+        {
+            if let group = manager.activeGroups[bundleID],
+               self.linkInstallGroups.values.contains(where: { $0 === group })
+            {
+                continue
+            }
+            self.captureFailureRetry(bundleID: bundleID, kind: kind)
         }
 
         // Ann's fork (2026-12-13): a kind booked from
@@ -736,7 +876,7 @@ class MyAppsViewController: UICollectionViewController
         self.syncPendingCards()
 
         let hasRunningCards = self.pendingCardIDs.contains { !self.pendingCardFailures.contains($0) }
-        if activeKinds.isEmpty && !hasRunningCards
+        if activeKinds.isEmpty && !hasRunningCards && self.linkCardOrder.isEmpty
         {
             if self.rowProgressTimer != nil
             {
@@ -807,10 +947,27 @@ class MyAppsViewController: UICollectionViewController
             }
             self.pendingCardIDs.append(bundleID)
             self.pendingCardStages[bundleID] = 0
+            // Source install of a not-yet-installed
+            // app: retry re-installs from the store
+            // app (Ann 2026-12-14), captured from the
+            // real operation kind like the rows. A
+            // local-file card's retry registers on
+            // failure instead, even when a source
+            // carries the same bundle ID.
+            self.captureFailureRetry(bundleID: bundleID, kind: .install)
             self.pendingCardFailures.remove(bundleID)
             self.completingCardIDs.remove(bundleID)
             self.pendingCardIconArchive[bundleID] = nil
             changed = true
+        }
+
+        // Same late capture as the rows: a card booked
+        // before its operation kind was recorded picks
+        // its retry up on a later sync.
+        for bundleID in self.pendingCardIDs where runningInstalls.contains(bundleID)
+            && self.failureRetries[bundleID] == nil && self.linkJobs[bundleID] == nil
+        {
+            self.captureFailureRetry(bundleID: bundleID, kind: .install)
         }
 
         for bundleID in self.pendingCardIDs where !runningInstalls.contains(bundleID) && self.linkDownloadCards[bundleID] == nil && self.linkInstallGroups[bundleID] == nil
@@ -843,6 +1000,7 @@ class MyAppsViewController: UICollectionViewController
                     self.pendingCardIconRetryDates[bundleID] = nil
                     self.pendingCardIconArchive[bundleID] = nil
                     self.failureSubtitles[bundleID] = nil
+                    self.failureRetries[bundleID] = nil
                     self.collectionView.collectionViewLayout.invalidateLayout()
                     self.refreshPendingCards()
                 }
@@ -880,6 +1038,7 @@ class MyAppsViewController: UICollectionViewController
                     self.pendingCardIconRetryDates[bundleID] = nil
                     self.pendingCardIconArchive[bundleID] = nil
                     self.failureSubtitles[bundleID] = nil
+                    self.failureRetries[bundleID] = nil
                     changed = true
                 }
             }
@@ -931,7 +1090,12 @@ class MyAppsViewController: UICollectionViewController
             {
                 failed = true
             }
-            if failed
+            // A link-covered row's failure mark is the
+            // temporary card's, retry included; writing
+            // the row's own mark too left two marks to
+            // dismiss, the row's without a retry
+            // (Ann 2026-12-14).
+            if failed, !wasLinkCovered
             {
                 self.rowProgressFailures[bundleID] = (kind == .refresh) ? "续签失败" : "安装失败"
                 if group.sharedContext.downloadFailed
@@ -940,6 +1104,11 @@ class MyAppsViewController: UICollectionViewController
                 }
             }
             self.rowProgressGroups[bundleID] = nil
+        }
+
+        if !failed
+        {
+            self.failureRetries[bundleID] = nil
         }
 
         // Success hold (Ann 2026-12-13): sit at a full
@@ -970,6 +1139,11 @@ class MyAppsViewController: UICollectionViewController
 
     private func refreshVisibleRowProgress()
     {
+        // A link job may need to move cards/rows once
+        // the package's real (or post-customization
+        // final) bundle ID is known (Ann 2026-12-14).
+        self.reconcileLinkJobs()
+
         // Link install: the top bar is not
         // observed (observing would snap it back below
         // the download's share); the tick paints it
@@ -1070,7 +1244,23 @@ class MyAppsViewController: UICollectionViewController
     /// store's, or the installed row's) shows right
     /// away instead — no "下载完成" flash in front of
     /// it. Nil leaves the label as it is.
-    private func jobSubtitle(shared: SharedPipelineContext?, stage: Int, localFile: Bool, fallbackVersion: String?) -> String?
+    /// "version · bundleID" everywhere (Ann
+    /// 2026-12-14): the resting row already reads that
+    /// way, so progress/failure subtitles match instead
+    /// of dropping the bundle ID mid-job. A synthetic
+    /// link key never prints; the expected/real bundle
+    /// ID stands in when known.
+    private func versionSubtitle(version: String?, bundleID: String, shared: SharedPipelineContext?) -> String?
+    {
+        guard let version else { return nil }
+        let realID = shared?.pendingFinalBundleID ?? shared?.pendingAppBundleID
+            ?? self.linkJobs[bundleID]?.expected?.bundleID
+            ?? (bundleID.hasPrefix("link-download-") ? nil : bundleID)
+        guard let realID, !realID.isEmpty else { return version }
+        return "\(version) · \(realID)"
+    }
+
+    private func jobSubtitle(shared: SharedPipelineContext?, stage: Int, localFile: Bool, fallbackVersion: String?, bundleID: String = "") -> String?
     {
         guard let shared else { return fallbackVersion }
         if stage == 1, !localFile, shared.downloadFinishedAt == nil
@@ -1081,7 +1271,7 @@ class MyAppsViewController: UICollectionViewController
         }
         if let version = shared.pendingAppVersion ?? fallbackVersion
         {
-            return version
+            return self.versionSubtitle(version: version, bundleID: bundleID, shared: shared)
         }
         if shared.downloadFinishedAt != nil
         {
@@ -1171,6 +1361,109 @@ class MyAppsViewController: UICollectionViewController
         self.refreshVisibleRowProgress()
     }
 
+    /// Clears a failure mark and every piece of its
+    /// bookkeeping (Ann 2026-12-14): the temporary
+    /// card goes away, an installed row returns to
+    /// its countdown and detail entry. The app and
+    /// its data are untouched.
+    private func dismissFailure(bundleID: String)
+    {
+        self.pendingCardIDs.removeAll { $0 == bundleID }
+        self.pendingCardStages[bundleID] = nil
+        self.pendingCardFailures.remove(bundleID)
+        self.pendingCardIconLoads.remove(bundleID)
+        self.pendingCardIconRetryDates[bundleID] = nil
+        self.pendingCardIconArchive[bundleID] = nil
+        self.completingCardIDs.remove(bundleID)
+        self.rowProgressFailures[bundleID] = nil
+        self.failureSubtitles[bundleID] = nil
+        self.failureRetries[bundleID] = nil
+        self.linkDownloadFinishedBytes[bundleID] = nil
+        self.rowProgressGroups[bundleID] = nil
+        self.linkJobs[bundleID] = nil
+        self.collectionView.collectionViewLayout.invalidateLayout()
+        self.collectionView.reloadData()
+        self.refreshPendingCards()
+    }
+
+    /// The failure pill's tap (Ann 2026-12-14):
+    /// re-runs the failed job from the information
+    /// captured when it started. The mark clears
+    /// first, so the card/row paints the new job
+    /// from zero. When the retry target is gone
+    /// (local file deleted, store app removed) the
+    /// mark stays and a toast says why.
+    private func retryFailure(bundleID: String)
+    {
+        guard let retry = self.failureRetries[bundleID] else { return }
+        switch retry
+        {
+        case .link(let url, let expected):
+            self.dismissFailure(bundleID: bundleID)
+            self.downloadAndSideload(from: url, expected: expected) { _ in }
+        case .localFile(let url):
+            guard FileManager.default.fileExists(atPath: url.path) else
+            {
+                ToastView(text: "原安装包已不在，无法重试", detailText: nil).show(in: self)
+                return
+            }
+            self.dismissFailure(bundleID: bundleID)
+            self.sideloadApp(at: url) { _ in }
+        case .storeInstall:
+            guard let storeApp = self.storeApp(matching: bundleID) else
+            {
+                ToastView(text: "源里已找不到这个应用，无法重试", detailText: nil).show(in: self)
+                return
+            }
+            // An installed row with an update pending
+            // retries through the update path, which
+            // preserves its custom bundle ID; anything
+            // else re-installs from the store app.
+            if let installedApp = self.installedApp(matching: bundleID), installedApp.hasUpdate
+            {
+                self.dismissFailure(bundleID: bundleID)
+                _ = AppManager.shared.update(installedApp, presentingViewController: self) { [weak self] result in
+                    Task { @MainActor in
+                        if case .failure(let error) = result, !(error is CancellationError), let self
+                        {
+                            ToastView(error: error, opensLog: true).show(in: self)
+                        }
+                        self?.reconfigureVisibleCells()
+                    }
+                }
+                self.reconfigureVisibleCells()
+                return
+            }
+            self.dismissFailure(bundleID: bundleID)
+            _ = AppManager.shared.install(.app(storeApp), presentingViewController: self) { [weak self] result in
+                Task { @MainActor in
+                    switch result
+                    {
+                    case .failure(let error) where error is CancellationError:
+                        self?.reconfigureVisibleCells()
+                    case .failure(let error):
+                        if let self
+                        {
+                            ToastView(error: error, opensLog: true).show(in: self)
+                        }
+                        self?.reconfigureVisibleCells()
+                    case .success:
+                        self?.reconfigureVisibleCells()
+                    }
+                }
+            }
+            self.reconfigureVisibleCells()
+        case .refresh:
+            guard let installedApp = self.installedApp(matching: bundleID) else
+            {
+                self.dismissFailure(bundleID: bundleID)
+                return
+            }
+            self.dismissFailure(bundleID: bundleID)
+            self.refresh(installedApp)
+        }
+    }
+
     /// Link jobs stack for top-bar ownership: the most
     /// recently started paints the bar, and when it
     /// ends ownership falls back to the previous one
@@ -1185,6 +1478,194 @@ class MyAppsViewController: UICollectionViewController
     private func noteLinkCardFinished(_ cardID: String)
     {
         self.linkCardOrder.removeAll { $0 == cardID }
+    }
+
+    /// The installed app a bundle ID belongs to,
+    /// matching the original, customized or resigned
+    /// ID — an app installed under a changed bundle
+    /// ID is still the same row (Ann 2026-12-14).
+    /// Exact original-ID matches win over alias
+    /// matches. Matching only; never identity for
+    /// the pipeline.
+    private func installedApp(matching bundleID: String) -> InstalledApp?
+    {
+        let apps = (try? DatabaseManager.shared.viewContext.fetch(InstalledApp.fetchRequest())) ?? []
+        if let exact = apps.first(where: { $0.bundleIdentifier == bundleID })
+        {
+            return exact
+        }
+        return apps.first(where: { $0.customBundleIdentifier == bundleID || $0.resignedBundleIdentifier == bundleID })
+    }
+
+    /// The store app for a bundle ID, if a source
+    /// carries it — a source install/update retry
+    /// re-installs from this (Ann 2026-12-14).
+    private func storeApp(matching bundleID: String) -> StoreApp?
+    {
+        if let storeApp = self.installedApp(matching: bundleID)?.storeApp
+        {
+            return storeApp
+        }
+        let request = StoreApp.fetchRequest()
+        request.predicate = NSPredicate(format: "%K == %@", #keyPath(StoreApp.bundleIdentifier), bundleID)
+        request.fetchLimit = 1
+        return (try? DatabaseManager.shared.viewContext.fetch(request))?.first
+    }
+
+    /// Whether an installed row is already owned by
+    /// a job other than the given link job
+    /// (Ann 2026-12-14): another link job painting
+    /// on it, a booked row job whose group is not
+    /// this job's, or an AppManager job registered
+    /// under the row whose group/progress is not
+    /// this job's. Anything unidentified counts as
+    /// another job — waiting a tick is safe, stealing
+    /// the row is not.
+    private func rowIsOwnedByAnotherJob(_ row: String, thanLinkCard cardID: String) -> Bool
+    {
+        if cardID != row, self.linkJobs[row] != nil
+        {
+            return true
+        }
+        let ownGroup = self.linkInstallGroups[cardID]
+        let manager = AppManager.shared
+        if let group = manager.activeGroups[row], group !== ownGroup
+        {
+            return true
+        }
+        if self.rowProgressKinds[row] != nil, self.rowProgressGroups[row] !== ownGroup
+        {
+            return true
+        }
+        if let progress = manager.installationProgress[row],
+           progress !== self.linkInstallProgresses[cardID]
+        {
+            return true
+        }
+        if manager.refreshProgress[row] != nil
+        {
+            return true
+        }
+        return false
+    }
+
+    /// Moves a link job's progress to the card/row
+    /// its real target belongs on (Ann 2026-12-14).
+    /// Runs on the paint tick: once the downloaded
+    /// bundle yields the real bundle ID — and again
+    /// once customization settles the final ID — the
+    /// job paints on that app's installed row if
+    /// there is one, else on its temporary card. A
+    /// job already in the right place is untouched,
+    /// so the common overwrite never flickers.
+    private func reconcileLinkJobs()
+    {
+        for cardID in Array(self.linkInstallGroups.keys)
+        {
+            guard var job = self.linkJobs[cardID],
+                  let shared = self.linkInstallGroups[cardID]?.sharedContext,
+                  let targetID = shared.pendingFinalBundleID ?? shared.pendingAppBundleID,
+                  job.lastReconciledTargetID != targetID
+            else { continue }
+            let desiredRow = self.installedApp(matching: targetID)?.bundleIdentifier
+            if desiredRow == job.rowBundleID
+            {
+                job.lastReconciledTargetID = targetID
+                self.linkJobs[cardID] = job
+                continue
+            }
+            // Another job owns the desired row; keep
+            // the temporary card rather than steal it
+            // and overwrite that job's bookkeeping.
+            // Not marked reconciled: a later tick
+            // retries once the row frees up. The row
+            // this job booked itself through AppManager
+            // (its group registered under the real
+            // bundle ID while the card still carries
+            // the synthetic key) is its own, not
+            // another job's — group/progress identity
+            // tells them apart.
+            if let desiredRow, self.rowIsOwnedByAnotherJob(desiredRow, thanLinkCard: cardID)
+            {
+                continue
+            }
+            job.lastReconciledTargetID = targetID
+            self.linkJobs[cardID] = job
+            self.rekeyLinkJob(from: cardID, to: desiredRow ?? ("link-download-" + UUID().uuidString), rowBundleID: desiredRow)
+        }
+    }
+
+    /// Rekeys every piece of a link job's bookkeeping
+    /// from its old card/row key to the new one,
+    /// restoring the old row and booking the new
+    /// row (or temporary card) in its place.
+    private func rekeyLinkJob(from oldID: String, to newID: String, rowBundleID: String?)
+    {
+        guard oldID != newID, var job = self.linkJobs[oldID] else { return }
+        let wasRow = job.rowBundleID == oldID
+        job.rowBundleID = rowBundleID
+        self.linkJobs[oldID] = nil
+        self.linkJobs[newID] = job
+
+        func move<Value>(_ dict: inout [String: Value])
+        {
+            if let value = dict[oldID]
+            {
+                dict[oldID] = nil
+                dict[newID] = value
+            }
+        }
+        move(&self.linkDownloadCards)
+        move(&self.linkDownloadFinishedBytes)
+        move(&self.linkInstallGroups)
+        move(&self.linkInstallProgresses)
+        move(&self.rowProgressGroups)
+        move(&self.pendingCardIconArchive)
+        move(&self.pendingCardIconRetryDates)
+        move(&self.failureSubtitles)
+        move(&self.failureRetries)
+        if self.linkDownloadPaused.remove(oldID) != nil
+        {
+            self.linkDownloadPaused.insert(newID)
+        }
+        if let index = self.linkCardOrder.firstIndex(of: oldID)
+        {
+            self.linkCardOrder[index] = newID
+        }
+        let stage = self.pendingCardStages[oldID] ?? self.rowProgressStages[oldID] ?? 1
+        self.pendingCardStages[oldID] = nil
+        self.pendingCardFailures.remove(oldID)
+        self.pendingCardIconLoads.remove(oldID)
+        self.completingCardIDs.remove(oldID)
+        self.pendingCardIDs.removeAll { $0 == oldID }
+        self.linkCoveredBundleIDs.remove(oldID)
+
+        if wasRow
+        {
+            // The old row is no longer being
+            // overwritten: hand it back to its
+            // countdown.
+            self.rowProgressKinds[oldID] = nil
+            self.rowProgressStages[oldID] = nil
+            self.completingRowStageTexts[oldID] = nil
+        }
+        if let rowBundleID
+        {
+            self.rowProgressKinds[rowBundleID] = .install
+            self.rowProgressStages[rowBundleID] = stage
+            self.rowProgressFailures[rowBundleID] = nil
+            self.failureSubtitles[rowBundleID] = nil
+            self.completingRowStageTexts[rowBundleID] = nil
+            self.linkCoveredBundleIDs.remove(rowBundleID)
+        }
+        else
+        {
+            self.pendingCardIDs.append(newID)
+            self.pendingCardStages[newID] = stage
+        }
+        self.collectionView.collectionViewLayout.invalidateLayout()
+        self.collectionView.reloadData()
+        self.refreshPendingCards()
     }
 
     /// Builds one temporary install card, configured
@@ -1209,7 +1690,7 @@ class MyAppsViewController: UICollectionViewController
         // temporary card, never the real rows
         // (Ann 2026-12-13).
         card.bannerView.titleLabel.lineBreakMode = .byTruncatingMiddle
-        card.bannerView.subtitleLabel.text = shared?.pendingAppVersion
+        card.bannerView.subtitleLabel.text = self.versionSubtitle(version: shared?.pendingAppVersion ?? self.linkJobs[bundleID]?.expected?.version, bundleID: bundleID, shared: shared)
             ?? self.linkDownloadFinishedSubtitle(bundleID: bundleID)
             ?? ""
         if self.pendingCardFailures.contains(bundleID)
@@ -1405,7 +1886,9 @@ class MyAppsViewController: UICollectionViewController
                 let failureSubtitle = self.failureSubtitles[bundleID]
                 card.bannerView.showRowProgressFailure(text: failureSubtitle == nil
                     ? NSLocalizedString("Install Failed", comment: "")
-                    : "")
+                    : "",
+                    onRetry: self.failureRetries[bundleID] != nil ? { [weak self] in self?.retryFailure(bundleID: bundleID) } : nil,
+                    onClose: { [weak self] in self?.dismissFailure(bundleID: bundleID) })
                 // No frozen sector or byte count on a
                 // failed card: subtitle settles on
                 // "下载失败" for a download failure, else
@@ -1423,7 +1906,7 @@ class MyAppsViewController: UICollectionViewController
                     card.bannerView.showInstallIconPlaceholderBase()
                 }
                 card.bannerView.subtitleLabel.text = failureSubtitle
-                    ?? shared?.pendingAppVersion
+                    ?? self.versionSubtitle(version: shared?.pendingAppVersion, bundleID: bundleID, shared: shared)
                     ?? ""
                 continue
             }
@@ -1475,7 +1958,7 @@ class MyAppsViewController: UICollectionViewController
                 : Self.rowStageNames(kind: .install, localFile: shared?.downloadSourceIsLocalFile ?? false)[stage]
             let fraction = self.flooredFraction(progress)
             card.bannerView.showRowProgress(fraction: fraction, stageText: stageText, tintColor: tintColor)
-            card.bannerView.subtitleLabel.text = self.jobSubtitle(shared: shared, stage: stage, localFile: shared?.downloadSourceIsLocalFile ?? false, fallbackVersion: nil)
+            card.bannerView.subtitleLabel.text = self.jobSubtitle(shared: shared, stage: stage, localFile: shared?.downloadSourceIsLocalFile ?? false, fallbackVersion: nil, bundleID: bundleID)
                 ?? self.linkDownloadFinishedSubtitle(bundleID: bundleID)
                 ?? ""
 
@@ -1598,11 +2081,36 @@ class MyAppsViewController: UICollectionViewController
         // installs have no card and paint here as
         // before.
         if let group = AppManager.shared.activeGroups[bundleID],
-           self.linkInstallGroups.values.contains(where: { $0 === group })
+           self.linkInstallGroups.values.contains(where: { $0 === group }),
+           self.linkJobs[bundleID]?.rowBundleID != bundleID
         {
             self.linkCoveredBundleIDs.insert(bundleID)
             banner.resetRowProgress()
             banner.subtitleLabel.text = self.rowVersions[bundleID]
+            return
+        }
+
+        // Link download painting on the installed row
+        // itself (Ann 2026-12-14): identity came with
+        // the link, so the download phase already
+        // belongs to this row — same fraction share,
+        // bytes and ring the temporary card would
+        // show, over the app's real icon.
+        if self.linkJobs[bundleID]?.rowBundleID == bundleID,
+           let download = self.linkDownloadCards[bundleID]
+        {
+            let paused = self.linkDownloadPaused.contains(bundleID)
+            let received = download.task.countOfBytesReceived
+            let expected = download.task.countOfBytesExpectedToReceive
+            let downloadFraction = Self.downloadFraction(completed: received, total: expected)
+            banner.showRowProgress(fraction: downloadFraction * Self.linkDownloadProgressShare,
+                                   stageText: paused ? "已暂停" : "正在下载",
+                                   tintColor: self.rowProgressTints[bundleID] ?? .altPrimary)
+            banner.subtitleLabel.text = Self.downloadSubtitle(received: received, expected: expected, paused: paused)
+            banner.showInstallIconPlaceholder(progress: downloadFraction,
+                                              state: paused ? .paused : .downloading,
+                                              overIcon: true,
+                                              onTap: { [weak self] in self?.toggleDownloadPause(bundleID: bundleID) })
             return
         }
 
@@ -1614,7 +2122,7 @@ class MyAppsViewController: UICollectionViewController
         // syncRowProgress) paints even while its
         // dictionary delivery is crossed.
         if let kind = self.rowProgressKinds[bundleID],
-           let progress = AppManager.shared.installationProgress[bundleID] ?? AppManager.shared.refreshProgress[bundleID] ?? AppManager.shared.activeGroups[bundleID]?.progress
+           let progress = AppManager.shared.installationProgress[bundleID] ?? AppManager.shared.refreshProgress[bundleID] ?? AppManager.shared.activeGroups[bundleID]?.progress ?? self.rowProgressGroups[bundleID]?.progress
         {
             let group = AppManager.shared.activeGroups[bundleID] ?? self.rowProgressGroups[bundleID]
             let stage = max(self.rowProgressStages[bundleID] ?? 0,
@@ -1629,7 +2137,9 @@ class MyAppsViewController: UICollectionViewController
                                        : Self.rowStageNames(kind: kind,
                                                             localFile: group?.sharedContext.downloadSourceIsLocalFile ?? false)[stage],
                                    tintColor: tintColor)
-            if let subtitle = self.jobSubtitle(shared: group?.sharedContext, stage: stage, localFile: group?.sharedContext.downloadSourceIsLocalFile ?? false, fallbackVersion: self.rowVersions[bundleID])
+            if let subtitle = self.jobSubtitle(shared: group?.sharedContext, stage: stage, localFile: group?.sharedContext.downloadSourceIsLocalFile ?? false, fallbackVersion: nil, bundleID: bundleID)
+                ?? self.linkDownloadFinishedSubtitle(bundleID: bundleID)
+                ?? self.rowVersions[bundleID]
             {
                 banner.subtitleLabel.text = subtitle
             }
@@ -1676,7 +2186,9 @@ class MyAppsViewController: UICollectionViewController
             // The subtitle already says the specific
             // failure; the stage word does not repeat
             // it (Ann 2026-12-13).
-            banner.showRowProgressFailure(text: self.failureSubtitles[bundleID] == nil ? failureText : "")
+            banner.showRowProgressFailure(text: self.failureSubtitles[bundleID] == nil ? failureText : "",
+                                          onRetry: self.failureRetries[bundleID] != nil ? { [weak self] in self?.retryFailure(bundleID: bundleID) } : nil,
+                                          onClose: { [weak self] in self?.dismissFailure(bundleID: bundleID) })
             banner.subtitleLabel.text = self.failureSubtitles[bundleID] ?? self.rowVersions[bundleID]
         }
         else
@@ -1782,6 +2294,7 @@ class MyAppsViewController: UICollectionViewController
             || self.completingRowStageTexts[bundleID] != nil
             || self.pendingCardFailures.contains(bundleID)
             || self.linkCoveredBundleIDs.contains(bundleID)
+            || self.linkJobs[bundleID]?.rowBundleID == bundleID
         {
             return true
         }
@@ -2214,6 +2727,9 @@ private extension MyAppsViewController
         guard let indexPath = self.collectionView.indexPathForItem(at: point) else { return }
         
         let installedApp = self.dataSource.item(at: indexPath)
+        // The pill is the failure retry button while
+        // the mark is up; the banner handles that tap.
+        guard self.rowProgressFailures[installedApp.bundleIdentifier] == nil else { return }
         self.refresh(installedApp)
     }
     
@@ -2328,16 +2844,17 @@ private extension MyAppsViewController
     /// card's synthetic key, and the completion settles
     /// that card (Ann 2026-12-13, one card).
     @discardableResult
-    func sideloadApp(at url: URL, linkCardID: String? = nil, completion: @escaping (Result<Void, Error>) -> Void) -> RefreshGroup?
+    func sideloadApp(at url: URL, expected: LinkExpectedIdentity? = nil, linkCardID: String? = nil, linkJobToken: String? = nil, completion: @escaping (Result<Void, Error>) -> Void) -> RefreshGroup?
     {
         // Remote link: download first, then install
         // from the local file so the real bundle ID
         // is read from the package (Ann 2026-12-12).
         if !url.isFileURL {
-            self.downloadAndSideload(from: url, completion: completion)
+            self.downloadAndSideload(from: url, expected: expected, completion: completion)
             return nil
         }
         self.pendingImportURL = nil
+        self.pendingImportExpected = nil
         self.navigationItem.leftBarButtonItem?.isIndicatingActivity = true
 
         let group = AppManager.shared.install(.url(url), presentingViewController: self) { [weak self] result in
@@ -2346,32 +2863,67 @@ private extension MyAppsViewController
                 // the top bar (and spinner); ownership
                 // falls back to it in settleLinkCard
                 // (Ann 2026-12-13).
-                let otherLinkRunning = self.map { !$0.linkCardOrder.filter { $0 != linkCardID }.isEmpty } ?? false
+                let settledCardID = linkJobToken.flatMap { token in
+                    self?.linkJobs.first(where: { $0.value.token == token })?.key
+                } ?? linkCardID
+                let otherLinkRunning = self.map { !$0.linkCardOrder.filter { $0 != settledCardID }.isEmpty } ?? false
                 if !otherLinkRunning
                 {
                     self?.navigationItem.leftBarButtonItem?.isIndicatingActivity = false
                     self?.sideloadingProgressView.observedProgress = nil
                     self?.sideloadingProgressView.setHidden(true, animated: true)
                 }
-                if let linkCardID
+                if let settledCardID
                 {
-                    self?.linkInstallProgresses[linkCardID] = nil
+                    self?.linkInstallProgresses[settledCardID] = nil
                     if let self
                     {
-                        self.settleLinkCard(linkCardID, result: result)
+                        self.settleLinkCard(settledCardID, result: result)
                     }
                 }
 
                 switch result {
                 case .success(let installedApp):
+                    if linkCardID == nil, let doneID = group.results.keys.first
+                    {
+                        self?.failureRetries[doneID] = nil
+                    }
                     completion(.success(()))
                     installedApp.managedObjectContext?.perform {
                         debugLog("Successfully installed app: \(installedApp.bundleIdentifier)")
                     }
                 case .failure(let error):
                     if error is CancellationError {
+                        // A cancelled local-file install
+                        // (the customization dialog, say)
+                        // registers no local-file retry
+                        // below; clear any store retry
+                        // captured tentatively at booking,
+                        // or the failure card would
+                        // re-install from the source
+                        // instead of this file
+                        // (Ann 2026-12-14).
+                        if linkCardID == nil, let self,
+                           let failedID = group.results.keys.first ?? group.sharedContext.pendingAppBundleID
+                        {
+                            self.failureRetries[failedID] = nil
+                        }
                         completion(.failure(OperationError.cancelled))
                     } else {
+                        // Local-file install (not a link
+                        // job, which retries by
+                        // re-downloading): keep the file
+                        // URL for the failure card's
+                        // retry, keyed by the bundle ID
+                        // the pipeline read from the
+                        // package (Ann 2026-12-14). The
+                        // file may be gone by retry time;
+                        // the tap checks and says so.
+                        if linkCardID == nil, let self,
+                           let failedID = group.results.keys.first ?? group.sharedContext.pendingAppBundleID
+                        {
+                            self.failureRetries[failedID] = .localFile(url)
+                        }
                         if let self {
                             ToastView(error: error, opensLog: true).show(in: self)
                         }
@@ -2411,9 +2963,55 @@ private extension MyAppsViewController
     {
         self.linkInstallGroups[cardID] = nil
         self.noteLinkCardFinished(cardID)
+        let job = self.linkJobs[cardID]
+        self.linkJobs[cardID] = nil
+
+        // Painting on the installed row itself
+        // (Ann 2026-12-14): no temporary card to hold
+        // or keep — the row settles like any
+        // overwrite install. finishRowProgress may
+        // race this from the sync channel; both write
+        // the same outcome, and the hold guard keeps
+        // whichever landed first.
+        if job?.rowBundleID == cardID
+        {
+            self.linkDownloadFinishedBytes[cardID] = nil
+            switch result
+            {
+            case .success:
+                self.failureRetries[cardID] = nil
+                self.rowProgressGroups[cardID] = nil
+                if self.completingRowStageTexts[cardID] == nil
+                {
+                    self.rowProgressKinds[cardID] = nil
+                    self.rowProgressStages[cardID] = nil
+                    self.completingRowStageTexts[cardID] = Self.rowStageNames(kind: .install).last
+                    self.refreshVisibleRowProgress()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                        guard let self, self.completingRowStageTexts[cardID] != nil else { return }
+                        self.completingRowStageTexts[cardID] = nil
+                        guard self.rowProgressKinds[cardID] == nil else { return }
+                        self.collectionView.reloadData()
+                    }
+                }
+            case .failure:
+                if self.rowProgressGroups[cardID]?.sharedContext.downloadFailed == true
+                {
+                    self.failureSubtitles[cardID] = "下载失败"
+                }
+                self.rowProgressGroups[cardID] = nil
+                self.rowProgressKinds[cardID] = nil
+                self.rowProgressStages[cardID] = nil
+                self.rowProgressFailures[cardID] = "安装失败"
+                self.collectionView.reloadData()
+            }
+            return
+        }
+
         switch result
         {
         case .success:
+            self.failureRetries[cardID] = nil
             // Hold at a full 100% for a beat, then the
             // real row takes the card's place
             // (Ann 2026-12-13).
@@ -2449,20 +3047,49 @@ private extension MyAppsViewController
         self.refreshPendingCards()
     }
     
-    private func downloadAndSideload(from url: URL, completion: @escaping (Result<Void, Error>) -> Void)
+    private func downloadAndSideload(from url: URL, expected: LinkExpectedIdentity? = nil, completion: @escaping (Result<Void, Error>) -> Void)
     {
         self.pendingImportURL = nil
+        self.pendingImportExpected = nil
         self.navigationItem.leftBarButtonItem?.isIndicatingActivity = true
         self.sideloadingProgressView.progress = 0
         self.sideloadingProgressView.isHidden = false
 
-        // One temporary card for the whole job, with a
-        // download stage in front (Ann 2026-12-12, one
-        // card 2026-12-13). Filename is display-only;
-        // the synthetic key never reaches Apple or the
-        // pipeline.
-        let cardID = "link-download-" + UUID().uuidString
-        let displayName = url.deletingPathExtension().lastPathComponent.removingPercentEncoding ?? url.deletingPathExtension().lastPathComponent
+        // One card for the whole job, with a download
+        // stage in front (Ann 2026-12-12, one card
+        // 2026-12-13). When the identity came with
+        // the link and that app is already installed,
+        // the installed row itself is the card —
+        // overwrite style from the first byte
+        // (Ann 2026-12-14). Otherwise a temporary
+        // card under a synthetic key; the key is
+        // display-only and never reaches Apple or
+        // the pipeline. A row already busy with
+        // another job keeps its job; this one starts
+        // on a temporary card and reconcileLinkJobs
+        // moves it if the row frees up in time.
+        let matchedRow = expected.flatMap { self.installedApp(matching: $0.bundleID) }?.bundleIdentifier
+        // Every channel a running job can be visible
+        // on: AppManager registration and the progress
+        // dictionaries land asynchronously, so checking
+        // only the booked rows let a just-started
+        // update/refresh be stolen from (Ann 2026-12-14).
+        let manager = AppManager.shared
+        let rowBundleID = matchedRow.flatMap { row in
+            (self.linkJobs[row] == nil && self.rowProgressKinds[row] == nil
+             && manager.activeGroups[row] == nil
+             && manager.installationProgress[row] == nil
+             && manager.refreshProgress[row] == nil) ? row : nil
+        }
+        let cardID = rowBundleID ?? ("link-download-" + UUID().uuidString)
+        let jobToken = UUID().uuidString
+        self.linkJobs[cardID] = LinkJob(token: jobToken, expected: expected, rowBundleID: rowBundleID)
+        // Retry re-downloads from the same link with
+        // the same expected identity (Ann 2026-12-14).
+        self.failureRetries[cardID] = .link(url, expected)
+        let displayName = expected?.name
+            ?? url.deletingPathExtension().lastPathComponent.removingPercentEncoding
+            ?? url.deletingPathExtension().lastPathComponent
         // A previous link download's failure card gives
         // way to the new attempt.
         for oldID in self.pendingCardIDs where oldID.hasPrefix("link-download-") && self.pendingCardFailures.contains(oldID)
@@ -2479,6 +3106,8 @@ private extension MyAppsViewController
             self.rowProgressGroups[oldID] = nil
             self.linkInstallGroups[oldID] = nil
             self.linkInstallProgresses[oldID] = nil
+            self.linkJobs[oldID] = nil
+            self.failureRetries[oldID] = nil
         }
 
         let task = URLSession.shared.downloadTask(with: url) { [weak self] tempURL, response, error in
@@ -2501,7 +3130,20 @@ private extension MyAppsViewController
                     }
                     self.linkDownloadCards[cardID] = nil
                     self.linkDownloadPaused.remove(cardID)
-                    if self.pendingCardIDs.contains(cardID)
+                    if self.linkJobs[cardID]?.rowBundleID == cardID
+                    {
+                        // The download failed on the
+                        // installed row: failure mark
+                        // there, like an update whose
+                        // download died.
+                        self.linkJobs[cardID] = nil
+                        self.rowProgressKinds[cardID] = nil
+                        self.rowProgressStages[cardID] = nil
+                        self.rowProgressFailures[cardID] = "安装失败"
+                        self.failureSubtitles[cardID] = "下载失败"
+                        self.collectionView.reloadData()
+                    }
+                    else if self.pendingCardIDs.contains(cardID)
                     {
                         self.pendingCardFailures.insert(cardID)
                         self.failureSubtitles[cardID] = "下载失败"
@@ -2555,7 +3197,7 @@ private extension MyAppsViewController
                 let fileSize = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? NSNumber)?.int64Value
                 self.linkDownloadFinishedBytes[cardID] = fileSize
                     ?? max(response?.expectedContentLength ?? 0, 0)
-                if let group = self.sideloadApp(at: destination, linkCardID: cardID, completion: completion)
+                if let group = self.sideloadApp(at: destination, linkCardID: cardID, linkJobToken: jobToken, completion: completion)
                 {
                     self.rowProgressGroups[cardID] = group
                     self.linkInstallGroups[cardID] = group
@@ -2570,8 +3212,19 @@ private extension MyAppsViewController
         self.sideloadingProgressView.observedProgress = nil
         self.linkDownloadCards[cardID] = (name: displayName, task: task)
         self.noteLinkCardStarted(cardID)
-        self.pendingCardIDs.append(cardID)
-        self.pendingCardStages[cardID] = 1
+        if rowBundleID != nil
+        {
+            self.rowProgressKinds[cardID] = .install
+            self.rowProgressStages[cardID] = 1
+            self.rowProgressFailures[cardID] = nil
+            self.failureSubtitles[cardID] = nil
+            self.completingRowStageTexts[cardID] = nil
+        }
+        else
+        {
+            self.pendingCardIDs.append(cardID)
+            self.pendingCardStages[cardID] = 1
+        }
         self.collectionView.collectionViewLayout.invalidateLayout()
         // Starts the paint tick (a running card keeps it
         // alive) and paints the card right away.
@@ -2585,6 +3238,7 @@ private extension MyAppsViewController
         guard let indexPath = self.collectionView.indexPathForItem(at: point) else { return }
         
         let installedApp = self.dataSource.item(at: indexPath)
+        guard self.rowProgressFailures[installedApp.bundleIdentifier] == nil else { return }
         self.activate(installedApp)
     }
     
@@ -3350,25 +4004,40 @@ private extension MyAppsViewController
     {
         // Make sure left UIBarButtonItem has been set.
         self.loadViewIfNeeded()
-        
+
         guard let url = notification.userInfo?[AppDelegate.importAppDeepLinkURLKey] as? URL else { return }
-        
+
+        // Identity handed over with the link
+        // (Ann 2026-12-14), when the sender knew it.
+        var expected: LinkExpectedIdentity?
+        if let bundleID = notification.userInfo?[AppDelegate.importAppDeepLinkBundleIDKey] as? String, !bundleID.isEmpty
+        {
+            expected = LinkExpectedIdentity(
+                bundleID: bundleID,
+                name: notification.userInfo?[AppDelegate.importAppDeepLinkNameKey] as? String,
+                version: notification.userInfo?[AppDelegate.importAppDeepLinkVersionKey] as? String
+            )
+        }
+
         // If view is not yet attached to the active window hierarchy, queue it for viewDidAppear
         guard self.view.window != nil && self._viewDidAppear else {
             self.pendingImportURL = url
+            self.pendingImportExpected = expected
             return
         }
-        
-        self.presentImportDialog(for: url)
+
+        self.presentImportDialog(for: url, expected: expected)
     }
 
-    private func presentImportDialog(for url: URL)
+    private func presentImportDialog(for url: URL, expected: LinkExpectedIdentity? = nil)
     {
         InstallAppDialog.present(
             ipaURL: url,
+            expectedName: expected?.name,
+            expectedVersion: expected?.version,
             from: self,
             onConfirm: { [weak self] in
-                self?.sideloadApp(at: url) { _ in }
+                self?.sideloadApp(at: url, expected: expected) { _ in }
             },
             onCancel: {}
         )

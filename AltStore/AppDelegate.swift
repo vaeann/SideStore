@@ -22,6 +22,16 @@ extension AppDelegate
     nonisolated static let appBackupDidFinish = Notification.Name(Bundle.Info.appbundleIdentifier + ".AppBackupDidFinish")
     
     nonisolated static let importAppDeepLinkURLKey = "fileURL"
+    // Ann's fork (2026-12-14): identity handed over with
+    // an install deep link (LiveContainer's source-card
+    // "SideStore 签名安装") so the Apps page can paint
+    // progress on the already-installed app's row.
+    // Display/matching only — never an identity the
+    // pipeline registers; that still comes from the
+    // package itself.
+    nonisolated static let importAppDeepLinkBundleIDKey = "expectedBundleID"
+    nonisolated static let importAppDeepLinkNameKey = "expectedName"
+    nonisolated static let importAppDeepLinkVersionKey = "expectedVersion"
     nonisolated static let appBackupResultKey = "result"
     nonisolated static let addSourceDeepLinkURLKey = "sourceURL"
     

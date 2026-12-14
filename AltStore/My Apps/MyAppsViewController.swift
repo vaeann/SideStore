@@ -2857,7 +2857,12 @@ private extension MyAppsViewController
         self.pendingImportExpected = nil
         self.navigationItem.leftBarButtonItem?.isIndicatingActivity = true
 
-        let group = AppManager.shared.install(.url(url), presentingViewController: self) { [weak self] result in
+        // Declared before the call: the completion
+        // reads group.results, and referencing a `let`
+        // inside its own initializer's closure does
+        // not compile (SS 122 build error).
+        var group: RefreshGroup!
+        group = AppManager.shared.install(.url(url), presentingViewController: self) { [weak self] result in
             Task { @MainActor in
                 // Another link job still running keeps
                 // the top bar (and spinner); ownership

@@ -107,8 +107,9 @@ class MyAppsViewController: UICollectionViewController
     private var rowProgressGroups = [String: RefreshGroup]()
     private var rowProgressFailures = [String: String]()
     // Ann (2026-12-13): card subtitle is the version at
-    // rest; remember each row's so progress paint can
-    // restore it after a download subtitle.
+    // rest (2026-12-14: "version · bundleID"); remember
+    // each row's so progress paint can restore it after
+    // a download subtitle.
     private var rowVersions = [String: String]()
     // Subtitle a failed card/row settles on, captured
     // before its group is released: "下载失败" when the
@@ -1554,6 +1555,16 @@ class MyAppsViewController: UICollectionViewController
         }
     }
 
+    /// Resting card subtitle (Ann 2026-12-14):
+    /// "version · bundleID", e.g.
+    /// "3.8.15.421 · com.kdt.livecontainer". The label
+    /// tail-truncates, so a long bundle ID never
+    /// squeezes the pill.
+    private static func restingSubtitle(for installedApp: InstalledApp) -> String
+    {
+        return "\(installedApp.localizedVersion) · \(installedApp.bundleIdentifier)"
+    }
+
     /// Called at the end of both cell configuration handlers:
     /// records the app's tint and puts the row into whichever
     /// of the three states (running, failed, idle) applies.
@@ -1561,7 +1572,7 @@ class MyAppsViewController: UICollectionViewController
     {
         let bundleID = installedApp.bundleIdentifier
         self.rowProgressTints[bundleID] = installedApp.storeApp?.tintColor ?? .altPrimary
-        self.rowVersions[bundleID] = installedApp.localizedVersion
+        self.rowVersions[bundleID] = Self.restingSubtitle(for: installedApp)
         self.updateRowProgress(for: cell, bundleID: bundleID)
     }
 
@@ -1878,7 +1889,7 @@ private extension MyAppsViewController
             cell.bannerView.button.configure(for: installedApp)
             cell.bannerView.button.isIndicatingActivity = false
             cell.bannerView.configure(for: installedApp, action: .custom(cell.bannerView.button.title(for: .normal) ?? ""))
-            cell.bannerView.subtitleLabel.text = installedApp.localizedVersion
+            cell.bannerView.subtitleLabel.text = Self.restingSubtitle(for: installedApp)
 
 
             if cell.bundleIdentifier != installedApp.bundleIdentifier
@@ -1991,7 +2002,7 @@ private extension MyAppsViewController
             
             cell.bannerView.button.isIndicatingActivity = false
             cell.bannerView.configure(for: installedApp, action: .custom(NSLocalizedString("ACTIVATE", comment: "")))
-            cell.bannerView.subtitleLabel.text = installedApp.localizedVersion
+            cell.bannerView.subtitleLabel.text = Self.restingSubtitle(for: installedApp)
             
             cell.bannerView.button.tintColor = tintColor
             cell.bannerView.button.removeTarget(self, action: nil, for: .primaryActionTriggered)

@@ -199,26 +199,54 @@ class AppBannerView: NibView
         }
         let button = UIButton(type: .custom)
         button.translatesAutoresizingMaskIntoConstraints = false
-        button.backgroundColor = UIColor.systemGray.withAlphaComponent(0.9)
-        button.layer.cornerRadius = 12
-        button.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .bold)), for: .normal)
+        // LiveContainer's red badge parameters (Ann
+        // 2026-12-15): 24pt red circle (icon 60 × 0.4),
+        // white x, soft shadow, inside a 44pt touch
+        // target so the corner overhang stays tappable.
+        let circle = CALayer()
+        circle.backgroundColor = UIColor.red.cgColor
+        circle.cornerRadius = 12
+        circle.frame = CGRect(x: 10, y: 10, width: 24, height: 24)
+        circle.shadowColor = UIColor.black.withAlphaComponent(0.25).cgColor
+        circle.shadowRadius = 2
+        circle.shadowOffset = CGSize(width: 0, height: 1)
+        circle.shadowOpacity = 1
+        button.layer.insertSublayer(circle, at: 0)
+        button.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold)), for: .normal)
         button.tintColor = .white
         button.accessibilityLabel = "关闭失败提示"
         button.addTarget(self, action: #selector(AppBannerView.handleFailureCloseTap), for: .primaryActionTriggered)
         button.isHidden = true
-        self.addSubview(button)
-        // Pressed into the top-right corner, inside
-        // the banner's clip (the banner clips to its
-        // corner radius, so a badge centered exactly
-        // on the corner would lose its outer half).
-        NSLayoutConstraint.activate([
-            button.widthAnchor.constraint(equalToConstant: 24),
-            button.heightAnchor.constraint(equalToConstant: 24),
-            button.topAnchor.constraint(equalTo: self.topAnchor, constant: 6),
-            button.trailingAnchor.constraint(equalTo: self.trailingAnchor, constant: -6)
-        ])
         self.failureCloseButton = button
+        self.attachFailureCloseBadge()
         return button
+    }
+
+    /// LiveContainer badge placement (Ann 2026-12-15):
+    /// overhang is a quarter of the badge size, so the
+    /// center sits 6pt inside each edge of the corner.
+    /// The banner clips to its corner radius, so the
+    /// badge lives in the superview.
+    private func attachFailureCloseBadge()
+    {
+        guard let button = self.failureCloseButton,
+              let superview = self.superview,
+              button.superview !== superview
+        else { return }
+        button.removeFromSuperview()
+        superview.addSubview(button)
+        NSLayoutConstraint.activate([
+            button.widthAnchor.constraint(equalToConstant: 44),
+            button.heightAnchor.constraint(equalToConstant: 44),
+            button.centerXAnchor.constraint(equalTo: self.trailingAnchor, constant: -6),
+            button.centerYAnchor.constraint(equalTo: self.topAnchor, constant: 6)
+        ])
+    }
+
+    override func didMoveToSuperview()
+    {
+        super.didMoveToSuperview()
+        self.attachFailureCloseBadge()
     }
 
     private func clearFailureActions()
@@ -634,7 +662,8 @@ extension AppBannerView
         self.failureCloseBadge().isHidden = onClose == nil
         if onClose != nil
         {
-            self.bringSubviewToFront(self.failureCloseBadge())
+            self.attachFailureCloseBadge()
+            self.superview?.bringSubviewToFront(self.failureCloseBadge())
         }
         self.isShowingRowProgress = true
         self.isShowingRowProgressFailure = true
@@ -1156,7 +1185,7 @@ final class InstallIconPlaceholderView: UIView
             // No tile over a real icon: a light dim
             // only, so the ring and symbol read on a
             // busy icon while the icon stays itself.
-            self.backgroundColor = UIColor.black.withAlphaComponent(0.35)
+            self.backgroundColor = UIColor.black.withAlphaComponent(0.25)
             self.gridLayer.isHidden = true
         }
         else

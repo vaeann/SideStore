@@ -262,6 +262,15 @@ class MyAppsViewController: UICollectionViewController
     private var _viewDidAppear = false
     private var pendingImportURL: URL?
     private var pendingImportExpected: LinkExpectedIdentity?
+    /// Deep-link install the user confirmed (Ann
+    /// 2026-12-15): LiveContainer also copies the same
+    /// link to the clipboard as a fallback, so when the
+    /// clipboard check later finds this exact link it
+    /// clears it silently instead of offering the same
+    /// install again after the loopback shortcut jump.
+    /// Cancelling the dialog records nothing, keeping
+    /// the clipboard fallback alive.
+    private var confirmedDeepLinkURL: URL?
     
     private var activeTeam: ALTTeam?
     
@@ -4042,6 +4051,7 @@ private extension MyAppsViewController
             expectedVersion: expected?.version,
             from: self,
             onConfirm: { [weak self] in
+                self?.confirmedDeepLinkURL = url
                 self?.sideloadApp(at: url, expected: expected) { _ in }
             },
             onCancel: {}
@@ -4084,6 +4094,16 @@ private extension MyAppsViewController
                       self.pendingImportURL == nil,
                       let url = Self.clipboardIPAURL()
                 else { return }
+
+                // Same link the user just confirmed via
+                // deep link: clear the fallback copy
+                // silently, no second offer.
+                if url == self.confirmedDeepLinkURL
+                {
+                    self.confirmedDeepLinkURL = nil
+                    UIPasteboard.general.items = []
+                    return
+                }
 
                 let alert = UIAlertController(
                     title: "检测到 IPA 链接",

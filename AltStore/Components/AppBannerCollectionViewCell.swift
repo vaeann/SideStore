@@ -42,6 +42,13 @@ class AppBannerCollectionViewCell: UICollectionViewListCell
         self.contentView.insetsLayoutMarginsFromSafeArea = false
         self.bannerView.insetsLayoutMarginsFromSafeArea = false
         
+        // The failure close badge straddles the card's
+        // top-right corner (Ann 2026-12-15); the cell
+        // must not clip its overhang. The banner's own
+        // corner clipping is unaffected.
+        self.clipsToBounds = false
+        self.contentView.clipsToBounds = false
+
         self.backgroundView = UIView() // Clear background
         self.selectedBackgroundView = UIView() // Disable selection highlighting.
         

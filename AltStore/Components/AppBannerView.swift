@@ -212,7 +212,7 @@ class AppBannerView: NibView
         circle.shadowOffset = CGSize(width: 0, height: 1)
         circle.shadowOpacity = 1
         button.layer.insertSublayer(circle, at: 0)
-        button.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold)), for: .normal)
+        button.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold))?.withTintColor(.white, renderingMode: .alwaysOriginal), for: .normal)
         button.tintColor = .white
         button.accessibilityLabel = "关闭失败提示"
         button.addTarget(self, action: #selector(AppBannerView.handleFailureCloseTap), for: .primaryActionTriggered)

@@ -4925,6 +4925,11 @@ extension MyAppsViewController: UICollectionViewDelegateFlowLayout
         switch section
         {
         case .noUpdates: return .zero
+        case .activeApps where !self.pendingCardIDs.isEmpty:
+            // Temporary cards ride in this section's
+            // footer; match the 15pt line spacing
+            // between real rows (Ann 2026-12-15).
+            return UIEdgeInsets(top: 12, left: 0, bottom: 15, right: 0)
         default: return UIEdgeInsets(top: 12, left: 0, bottom: 20, right: 0)
         }
     }

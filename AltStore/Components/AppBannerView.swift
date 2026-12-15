@@ -67,7 +67,6 @@ class AppBannerView: NibView
     private var progressFillWidthConstraint: NSLayoutConstraint?
     private var progressFraction: Double = 0
     private var displayedPercent: Double = 0
-    private var percentRollTimer: Timer?
     private var savedButtonLabelColor: UIColor?
     private(set) var isShowingRowProgress = false
     private var isShowingRowProgressFailure = false
@@ -212,8 +211,18 @@ class AppBannerView: NibView
         circle.shadowOffset = CGSize(width: 0, height: 1)
         circle.shadowOpacity = 1
         button.layer.insertSublayer(circle, at: 0)
-        button.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold))?.withTintColor(.white, renderingMode: .alwaysOriginal), for: .normal)
-        button.tintColor = .white
+        // The x is its own image view above the circle:
+        // as the button's image it ended up under the
+        // circle layer on device (Ann 2026-12-15, twice).
+        let xView = UIImageView(image: UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold)))
+        xView.tintColor = .white
+        xView.isUserInteractionEnabled = false
+        xView.translatesAutoresizingMaskIntoConstraints = false
+        button.addSubview(xView)
+        NSLayoutConstraint.activate([
+            xView.centerXAnchor.constraint(equalTo: button.centerXAnchor),
+            xView.centerYAnchor.constraint(equalTo: button.centerYAnchor)
+        ])
         button.accessibilityLabel = "关闭失败提示"
         button.addTarget(self, action: #selector(AppBannerView.handleFailureCloseTap), for: .primaryActionTriggered)
         button.isHidden = true
@@ -628,32 +637,12 @@ extension AppBannerView
 
         self.button.isIndicatingActivity = false
         self.button.progress = nil
-        // Roll the number instead of snapping it (Ann
-        // 2026-12-09), in step with the fill glide.
-        self.rollPercent(to: fraction * 100)
+        // No numeric roll (Ann 2026-12-15): the
+        // percentage changes in place.
+        self.displayedPercent = fraction * 100
+        self.button.setTitle("\(Int((fraction * 100).rounded()))%", for: .normal)
     }
 
-    private func rollPercent(to target: Double)
-    {
-        percentRollTimer?.invalidate()
-        let start = displayedPercent
-        guard abs(target - start) > 0.5 else
-        {
-            displayedPercent = target
-            self.button.setTitle("\(Int(target.rounded()))%", for: .normal)
-            return
-        }
-        let startTime = Date()
-        percentRollTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] timer in
-            guard let self else { timer.invalidate(); return }
-            let elapsed = Date().timeIntervalSince(startTime)
-            let t = min(elapsed / 0.3, 1)
-            let eased = 1 - pow(1 - t, 3)
-            self.displayedPercent = start + (target - start) * eased
-            self.button.setTitle("\(Int(self.displayedPercent.rounded()))%", for: .normal)
-            if t >= 1 { timer.invalidate() }
-        }
-    }
 
     func showRowProgressFailure(text: String, onRetry: (() -> Void)? = nil, onClose: (() -> Void)? = nil)
     {
@@ -668,11 +657,6 @@ extension AppBannerView
         self.isShowingRowProgress = true
         self.isShowingRowProgressFailure = true
         self.progressFraction = 1
-        // Stop the percentage roll, or it paints over
-        // the failure mark for up to 0.3s (Ann
-        // 2026-12-13).
-        self.percentRollTimer?.invalidate()
-        self.percentRollTimer = nil
 
         let fill = self.rowProgressFillView()
         fill.backgroundColor = UIColor.systemRed.withAlphaComponent(0.16)
@@ -717,8 +701,6 @@ extension AppBannerView
         }
         self.progressFraction = 0
         self.displayedPercent = 0
-        self.percentRollTimer?.invalidate()
-        self.percentRollTimer = nil
         self.progressFillView?.layer.removeAllAnimations()
         self.progressFillView?.isHidden = true
         self.hideInstallIconPlaceholder()
@@ -949,7 +931,7 @@ private extension AppBannerView
             // edge stays crisp.
             self.backgroundEffectView.effect = nil
             self.backgroundEffectView.contentView.backgroundColor = .clear
-            self.backgroundEffectView.backgroundColor = tintColor?.withAlphaComponent(0.5)
+            self.backgroundEffectView.backgroundColor = tintColor?.withAlphaComponent(0.32)
             
         case .source:
             self.directionalLayoutMargins.trailing = 20
@@ -1348,5 +1330,56 @@ final class InstallIconPlaceholderView: UIView
             layer.bounds = CGRect(origin: .zero, size: self.bounds.size)
             layer.position = CGPoint(x: self.bounds.midX, y: self.bounds.midY)
         }
+    }
+}
+
+extension UIImage
+{
+    /// Card tint sampled from the icon itself
+    /// (Ann 2026-12-15: every app card takes its
+    /// color from its icon, like LiveContainer's
+    /// two-column cards, instead of the source's
+    /// declared tint or the theme fallback).
+    /// Plain average over a 16x16 downscale,
+    /// skipping (near-)transparent pixels; nil
+    /// when the average is too white, too black
+    /// or too gray to tint a card — the caller
+    /// falls back to the theme color then.
+    var cardTintColor: UIColor?
+    {
+        guard let cgImage = self.cgImage else { return nil }
+        let side = 16
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        guard let context = CGContext(data: &pixels, width: side, height: side,
+                                      bitsPerComponent: 8, bytesPerRow: side * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            return nil
+        }
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
+        var red = 0.0, green = 0.0, blue = 0.0, count = 0.0
+        for index in stride(from: 0, to: pixels.count, by: 4)
+        {
+            let alpha = Double(pixels[index + 3]) / 255
+            guard alpha > 0.1 else { continue }
+            red += Double(pixels[index]) / 255 / alpha
+            green += Double(pixels[index + 1]) / 255 / alpha
+            blue += Double(pixels[index + 2]) / 255 / alpha
+            count += 1
+        }
+        guard count > 0 else { return nil }
+        let color = UIColor(red: min(red / count, 1),
+                            green: min(green / count, 1),
+                            blue: min(blue / count, 1),
+                            alpha: 1)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        color.getRed(&r, green: &g, blue: &b, alpha: &a)
+        var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0
+        color.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &a)
+        // Min channel separates white artwork from
+        // vivid color (a saturated blue has one
+        // channel at 1.0 but is not "too white").
+        guard min(r, g, b) < 0.92, brightness > 0.10, saturation > 0.10 else { return nil }
+        return color
     }
 }

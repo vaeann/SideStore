@@ -104,6 +104,11 @@ class MyAppsViewController: UICollectionViewController
     private var rowProgressKinds = [String: RowProgressKind]()
     private var rowProgressStages = [String: Int]()
     private var rowProgressTints = [String: UIColor]()
+    // Icon-sampled card tints by bundle ID
+    // (Ann 2026-12-15); filled when a row's icon
+    // lands, read back at configuration so
+    // recycled rows keep their color.
+    private var iconCardTints = [String: UIColor]()
     private var rowProgressGroups = [String: RefreshGroup]()
     private var rowProgressFailures = [String: String]()
     // Ann (2026-12-13): card subtitle is the version at
@@ -1689,7 +1694,8 @@ class MyAppsViewController: UICollectionViewController
         card.layoutMargins.right = self.view.layoutMargins.right
 
         let shared = self.rowProgressGroups[bundleID]?.sharedContext
-        let tintColor = shared?.pendingAppTintColor ?? .altPrimary
+        let tintColor = (shared?.pendingAppIcon ?? self.pendingCardIconArchive[bundleID])?.cardTintColor
+            ?? shared?.pendingAppTintColor ?? .altPrimary
         card.tintColor = tintColor
 
         let app = AnyApp(name: shared?.pendingAppName ?? self.linkDownloadCards[bundleID]?.name ?? "", bundleIdentifier: bundleID, url: nil, storeApp: nil)
@@ -1852,7 +1858,8 @@ class MyAppsViewController: UICollectionViewController
         {
             guard let card = footerView.cardViews[bundleID] else { continue }
             let shared = self.rowProgressGroups[bundleID]?.sharedContext
-            let tintColor = shared?.pendingAppTintColor ?? .altPrimary
+            let tintColor = (shared?.pendingAppIcon ?? self.pendingCardIconArchive[bundleID])?.cardTintColor
+                ?? shared?.pendingAppTintColor ?? .altPrimary
             // Card base/subtitle colors follow the theme
             // on the tick: a mid-download theme change
             // must not leave the card two-toned, base in
@@ -2063,7 +2070,7 @@ class MyAppsViewController: UICollectionViewController
     private func applyRowProgress(to cell: InstalledAppCollectionViewCell, installedApp: InstalledApp)
     {
         let bundleID = installedApp.bundleIdentifier
-        self.rowProgressTints[bundleID] = installedApp.storeApp?.tintColor ?? .altPrimary
+        self.rowProgressTints[bundleID] = self.iconCardTints[bundleID] ?? .altPrimary
         self.rowVersions[bundleID] = Self.restingSubtitle(for: installedApp)
         self.updateRowProgress(for: cell, bundleID: bundleID)
     }
@@ -2384,7 +2391,7 @@ private extension MyAppsViewController
         dataSource.forkReloadsOnContentChange = true
         dataSource.cellIdentifierHandler = { _ in "AppCell" }
         dataSource.cellConfigurationHandler = { (cell, installedApp, indexPath) in
-            let tintColor = installedApp.storeApp?.tintColor ?? .altPrimary
+            let tintColor = self.iconCardTints[installedApp.bundleIdentifier] ?? .altPrimary
             
             let cell = cell as! InstalledAppCollectionViewCell
             cell.layoutMargins.left = self.view.layoutMargins.left
@@ -2478,8 +2485,19 @@ private extension MyAppsViewController
         }
         dataSource.prefetchCompletionHandler = { (cell, image, indexPath, error) in
             let cell = cell as! InstalledAppCollectionViewCell
-            cell.bannerView.iconImageView.image = Self.hostAlternateIcon(for: cell) ?? image
+            let icon = Self.hostAlternateIcon(for: cell) ?? image
+            cell.bannerView.iconImageView.image = icon
             cell.bannerView.iconImageView.isIndicatingActivity = false
+            // Recolor the card from its icon
+            // (Ann 2026-12-15); cached so later
+            // configurations start colored.
+            if let icon, let bundleID = cell.bundleIdentifier,
+               let tint = icon.cardTintColor
+            {
+                self.iconCardTints[bundleID] = tint
+                self.rowProgressTints[bundleID] = tint
+                cell.tintColor = tint
+            }
         }
 
         return dataSource
@@ -2502,7 +2520,7 @@ private extension MyAppsViewController
         dataSource.forkReloadsOnContentChange = true
         dataSource.cellIdentifierHandler = { _ in "AppCell" }
         dataSource.cellConfigurationHandler = { (cell, installedApp, indexPath) in
-            let tintColor = installedApp.storeApp?.tintColor ?? .altPrimary
+            let tintColor = self.iconCardTints[installedApp.bundleIdentifier] ?? .altPrimary
             
             let cell = cell as! InstalledAppCollectionViewCell
             cell.layoutMargins.left = self.view.layoutMargins.left
@@ -2559,8 +2577,18 @@ private extension MyAppsViewController
         }
         dataSource.prefetchCompletionHandler = { (cell, image, indexPath, error) in
             let cell = cell as! InstalledAppCollectionViewCell
-            cell.bannerView.iconImageView.image = Self.hostAlternateIcon(for: cell) ?? image
+            let icon = Self.hostAlternateIcon(for: cell) ?? image
+            cell.bannerView.iconImageView.image = icon
             cell.bannerView.iconImageView.isIndicatingActivity = false
+            // Inactive cards stay gray; only the
+            // button takes the icon color.
+            if let icon, let bundleID = cell.bundleIdentifier,
+               let tint = icon.cardTintColor
+            {
+                self.iconCardTints[bundleID] = tint
+                self.rowProgressTints[bundleID] = tint
+                cell.bannerView.button.tintColor = tint
+            }
         }
         
         return dataSource

@@ -477,8 +477,8 @@
 "Could not find profile" = "找不到描述文件";
 "Could not load image" = "无法加载图片";
 "Could not parse %@ as a valid Mach-O binary." = "无法将 %@ 解析为有效的 Mach-O 文件。";
-"Could not refresh %@ sources." = "无法刷新 %@ 个软件源。";
-"Could not refresh source “%@”." = "无法刷新软件源“%@”。";
+"Could not refresh %@ sources." = "检测更新失败";
+"Could not refresh source “%@”." = "检测更新失败";
 "Could not refresh store." = "无法刷新商店。";
 "Could not restore “%@”." = "无法恢复“%@”。";
 "Create" = "创建";
@@ -1715,7 +1715,7 @@
 "Sleep Proxy Server" = "睡眠代理服务器";
 "Social" = "社交";
 "Software Licenses" = "开源软件许可";
-"Some sources were unable to load" = "部分软件源加载失败";
+"Some sources were unable to load" = "软件源加载失败";
 "Sonos Speaker System" = "Sonos 扬声器系统";
 "Sort By" = "排序依据";
 "Sort Certificates" = "证书排序";

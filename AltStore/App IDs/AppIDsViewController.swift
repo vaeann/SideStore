@@ -100,6 +100,7 @@ private extension AppIDsViewController
             cell.contentView.layoutMargins = UIEdgeInsets(top: 0, left: self.view.layoutMargins.left, bottom: 0, right: self.view.layoutMargins.right)
                         
             cell.bannerView.iconImageView.isHidden = true
+            cell.bannerView.pillActionHandler = nil
             cell.bannerView.button.isIndicatingActivity = false
             
             cell.bannerView.buttonLabel.text = NSLocalizedString("Expires in", comment: "")

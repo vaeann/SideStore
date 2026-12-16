@@ -223,7 +223,9 @@ private extension SourceDetailContentViewController
             cell.bannerView.configure(for: storeApp, showSourceIcon: false)
             
             cell.bannerView.button.tintColor = storeApp.tintColor
-            cell.bannerView.button.addTarget(self, action: #selector(SourceDetailContentViewController.performAppAction(_:)), for: .primaryActionTriggered)
+            cell.bannerView.pillActionHandler = { [weak self] button in
+                self?.performAppAction(for: storeApp, sender: button)
+            }
             
             cell.bannerView.iconImageView.image = nil
             cell.bannerView.iconImageView.isIndicatingActivity = true
@@ -318,13 +320,8 @@ extension SourceDetailContentViewController
 
 private extension SourceDetailContentViewController
 {
-    @objc func performAppAction(_ sender: PillButton)
+    func performAppAction(for storeApp: StoreApp, sender: PillButton)
     {
-        let point = self.collectionView.convert(sender.center, from: sender.superview)
-        guard let indexPath = self.collectionView.indexPathForItem(at: point) else { return }
-        
-        let storeApp = self.dataSource.item(at: indexPath) as! StoreApp
-        
         // if let installedApp = storeApp.installedApp, !installedApp.isUpdateAvailable
         if let installedApp = storeApp.installedApp, !installedApp.hasUpdate
         {

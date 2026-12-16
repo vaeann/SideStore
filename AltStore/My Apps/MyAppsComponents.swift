@@ -91,6 +91,7 @@ final class InstalledAppCollectionViewCell: UICollectionViewCell
     
     override func prepareForReuse() {
         super.prepareForReuse()
+        self.bannerView?.pillActionHandler = nil
         self.bannerView?.button?.resetDisplayState()
         self.setUpdateMarker(version: nil)
     }

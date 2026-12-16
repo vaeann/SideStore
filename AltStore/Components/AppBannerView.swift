@@ -80,6 +80,15 @@ class AppBannerView: NibView
     // dismisses a stale job.
     private var failureRetryHandler: (() -> Void)?
     private var failureCloseHandler: (() -> Void)?
+
+    // The pill's normal action (refresh / activate /
+    // install / source details...), set by whoever
+    // configures the banner and refreshed on every
+    // configuration, so a reused banner never fires
+    // the previous row's action. The pill button
+    // itself only ever carries the banner's single
+    // dispatch target (handlePillTap) — see there.
+    var pillActionHandler: ((PillButton) -> Void)?
     private var failureCloseButton: UIButton?
 
     // Pending install card's icon placeholder (Ann's
@@ -172,17 +181,40 @@ class AppBannerView: NibView
         self.addGestureRecognizer(tap)
         self.downloadPauseTapRecognizer = tap
 
-        // Failure retry rides the pill itself; the
-        // handler is nil outside the failure paint, so
-        // the pill's normal targets are untouched
-        // (the row's refresh/activate targets check
-        // the failure mark and stand down).
-        self.button.addTarget(self, action: #selector(AppBannerView.handleFailureRetryTap), for: .primaryActionTriggered)
+        // One tap, one action (Ann 2026-12-16, device
+        // video): the pill used to carry two targets
+        // at once — the failure retry and the row's
+        // normal refresh/activate — and both fired on
+        // one tap. Retry cleared the failure mark
+        // first, so the refresh action's mark guard
+        // passed and a refresh ran alongside the retry
+        // download, opening the loopback, evicting
+        // Surge and killing the download's proxy. So
+        // the pill now carries exactly one target,
+        // the banner's own dispatch, and nobody else
+        // may addTarget/addAction to it: configuration
+        // hands its normal action in through
+        // pillActionHandler instead.
+        self.button.addTarget(self, action: #selector(AppBannerView.handlePillTap), for: .primaryActionTriggered)
     }
 
-    @objc private func handleFailureRetryTap()
+    /// Single dispatch for every pill tap, decided by
+    /// the banner's own paint state: failure paint
+    /// retries (or does nothing when the failure has
+    /// no retry), progress paint ignores taps (the
+    /// percentage pill is display only; pausing is
+    /// the whole-card tap), anything else runs the
+    /// configured normal action.
+    @objc private func handlePillTap()
     {
-        self.failureRetryHandler?()
+        if self.isShowingRowProgressFailure
+        {
+            self.failureRetryHandler?()
+        }
+        else if !self.isShowingRowProgress
+        {
+            self.pillActionHandler?(self.button)
+        }
     }
 
     @objc private func handleFailureCloseTap()
@@ -646,6 +678,8 @@ extension AppBannerView
 
     func showRowProgressFailure(text: String, onRetry: (() -> Void)? = nil, onClose: (() -> Void)? = nil)
     {
+        // No target surgery here: handlePillTap routes
+        // taps to the retry while this paint is up.
         self.failureRetryHandler = onRetry
         self.failureCloseHandler = onClose
         self.failureCloseBadge().isHidden = onClose == nil

@@ -126,6 +126,7 @@ class AppBannerCollectionViewCell: UICollectionViewListCell
     override func prepareForReuse()
     {
         super.prepareForReuse()
+        self.bannerView.pillActionHandler = nil
         self.setEditing(false, isSelected: false)
     }
 }

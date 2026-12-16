@@ -182,6 +182,16 @@ class MyAppsViewController: UICollectionViewController
     // (Ann 2026-12-13).
     private var linkDownloadCards = [String: (name: String, task: URLSessionDownloadTask)]()
     private var linkDownloadPaused = Set<String>()
+    // Cardless link downloads (Ann 2026-12-16,
+    // 不要重复画卡片): a copied link carries no
+    // identity, so until the Range peek (or the
+    // downloaded package) identifies the app, the
+    // job paints no card at all — only the top bar,
+    // whose tap area opens pause/cancel. A job the
+    // user cancels from there settles silently: no
+    // failure card, no error toast.
+    private var linkDownloadCancelled = Set<String>()
+    private var linkTopBarTapButton: UIButton?
     // Finished link download's size, kept for the
     // card subtitle: "下载完成 · 46.0MB" stays until
     // the bundle yields the version, then the version
@@ -357,6 +367,23 @@ class MyAppsViewController: UICollectionViewController
             NSLayoutConstraint.activate([self.sideloadingProgressView.leadingAnchor.constraint(equalTo: navigationBar.leadingAnchor),
                                          self.sideloadingProgressView.trailingAnchor.constraint(equalTo: navigationBar.trailingAnchor),
                                          self.sideloadingProgressView.bottomAnchor.constraint(equalTo: navigationBar.bottomAnchor)])
+            // Tap strip over the bar's bottom edge:
+            // the cardless download's only control
+            // surface (pause/cancel menu). Hidden
+            // unless a cardless job is downloading, so
+            // it never shadows the bar buttons in
+            // normal use (Ann 2026-12-16).
+            let tapButton = UIButton(type: .custom)
+            tapButton.translatesAutoresizingMaskIntoConstraints = false
+            tapButton.isHidden = true
+            tapButton.accessibilityLabel = "下载控制"
+            tapButton.addTarget(self, action: #selector(MyAppsViewController.linkTopBarTapped), for: .primaryActionTriggered)
+            navigationBar.addSubview(tapButton)
+            NSLayoutConstraint.activate([tapButton.leadingAnchor.constraint(equalTo: navigationBar.leadingAnchor),
+                                         tapButton.trailingAnchor.constraint(equalTo: navigationBar.trailingAnchor),
+                                         tapButton.bottomAnchor.constraint(equalTo: navigationBar.bottomAnchor),
+                                         tapButton.heightAnchor.constraint(equalToConstant: 22)])
+            self.linkTopBarTapButton = tapButton
         }
         
         #if !os(tvOS)
@@ -1165,6 +1192,7 @@ class MyAppsViewController: UICollectionViewController
         // whichever link job currently owns the bar —
         // download phase included, so ownership falling
         // back to an earlier job keeps painting.
+        self.refreshLinkTopBarTapButton()
         if let ownerID = self.latestLinkCardID
         {
             if let download = self.linkDownloadCards[ownerID]
@@ -1373,6 +1401,122 @@ class MyAppsViewController: UICollectionViewController
             return
         }
         self.refreshVisibleRowProgress()
+    }
+
+
+    /// A link job painting no card (Ann 2026-12-16,
+    /// 不要重复画卡片): identity unknown yet, so
+    /// neither the installed row nor a temporary
+    /// card carries it — top bar only.
+    private func isCardlessLinkJob(_ cardID: String) -> Bool
+    {
+        return self.linkJobs[cardID] != nil
+            && self.linkJobs[cardID]?.rowBundleID == nil
+            && !self.pendingCardIDs.contains(cardID)
+    }
+
+    private func refreshLinkTopBarTapButton()
+    {
+        let hasCardlessDownload = self.linkDownloadCards.keys.contains { self.isCardlessLinkJob($0) }
+        self.linkTopBarTapButton?.isHidden = !hasCardlessDownload
+    }
+
+    /// The cardless download's control surface: tap
+    /// the top bar strip for pause/resume/cancel.
+    /// Actions resolve the job by token at tap time —
+    /// the peek may have rekeyed it onto a row/card
+    /// while the menu was up.
+    @objc private func linkTopBarTapped()
+    {
+        let cardless = self.linkCardOrder.filter { self.linkDownloadCards[$0] != nil && self.isCardlessLinkJob($0) }
+        guard !cardless.isEmpty else { return }
+
+        let alert = UIAlertController(title: "链接下载", message: nil, preferredStyle: .actionSheet)
+        for cardID in cardless
+        {
+            guard let job = self.linkJobs[cardID],
+                  let download = self.linkDownloadCards[cardID]
+            else { continue }
+            let token = job.token
+            let paused = self.linkDownloadPaused.contains(cardID)
+            alert.addAction(UIAlertAction(title: "\(paused ? "继续" : "暂停") \(download.name)", style: .default) { [weak self] _ in
+                guard let self,
+                      let currentID = self.linkJobs.first(where: { $0.value.token == token })?.key
+                else { return }
+                self.toggleDownloadPause(bundleID: currentID)
+            })
+            alert.addAction(UIAlertAction(title: "取消 \(download.name)", style: .destructive) { [weak self] _ in
+                guard let self,
+                      let currentID = self.linkJobs.first(where: { $0.value.token == token })?.key,
+                      let current = self.linkDownloadCards[currentID]
+                else { return }
+                self.linkDownloadCancelled.insert(currentID)
+                current.task.cancel()
+            })
+        }
+        alert.addAction(UIAlertAction(title: "关闭", style: .cancel))
+        if let popover = alert.popoverPresentationController, let button = self.linkTopBarTapButton
+        {
+            popover.sourceView = button
+            popover.sourceRect = button.bounds
+        }
+        self.present(alert, animated: true)
+    }
+
+    /// The Range peek landed an identity for a
+    /// cardless link download (Ann 2026-12-16):
+    /// book it like a deep link that carried the
+    /// identity from the start — installed and row
+    /// free paints on the row, otherwise the
+    /// temporary card appears with the real name.
+    /// Display/matching only; the downloaded
+    /// package's real bundle ID still wins later
+    /// (reconcileLinkJobs), so a link whose target
+    /// changed mid-download rekeys again then.
+    private func applyPeekedIdentity(_ identity: LinkIdentityPeek.Identity, url: URL, token: String)
+    {
+        guard let cardID = self.linkJobs.first(where: { $0.value.token == token })?.key,
+              var job = self.linkJobs[cardID],
+              job.expected == nil,
+              self.linkDownloadCards[cardID] != nil,
+              self.isCardlessLinkJob(cardID)
+        else { return }
+
+        let expected = LinkExpectedIdentity(bundleID: identity.bundleID,
+                                            name: identity.name,
+                                            version: identity.version)
+        job.expected = expected
+        self.linkJobs[cardID] = job
+        self.failureRetries[cardID] = .link(url, expected)
+        if let name = identity.name, let download = self.linkDownloadCards[cardID]
+        {
+            self.linkDownloadCards[cardID] = (name: name, task: download.task)
+        }
+
+        let matchedRow = self.installedApp(matching: identity.bundleID)?.bundleIdentifier
+        let manager = AppManager.shared
+        let rowBundleID = matchedRow.flatMap { row in
+            (self.linkJobs[row] == nil && self.rowProgressKinds[row] == nil
+             && manager.activeGroups[row] == nil
+             && manager.installationProgress[row] == nil
+             && manager.refreshProgress[row] == nil) ? row : nil
+        }
+        if let rowBundleID
+        {
+            self.rekeyLinkJob(from: cardID, to: rowBundleID, rowBundleID: rowBundleID)
+        }
+        else
+        {
+            // Not installed, or its row is busy with
+            // another job (the existing 认卡抢行 rule:
+            // wait on the temporary card, reconcile
+            // moves it if the row frees up).
+            self.pendingCardIDs.append(cardID)
+            self.pendingCardStages[cardID] = 1
+            self.collectionView.collectionViewLayout.invalidateLayout()
+            self.syncRowProgress()
+        }
+        self.refreshLinkTopBarTapButton()
     }
 
     /// Clears a failure mark and every piece of its
@@ -1641,6 +1785,10 @@ class MyAppsViewController: UICollectionViewController
         if self.linkDownloadPaused.remove(oldID) != nil
         {
             self.linkDownloadPaused.insert(newID)
+        }
+        if self.linkDownloadCancelled.remove(oldID) != nil
+        {
+            self.linkDownloadCancelled.insert(newID)
         }
         if let index = self.linkCardOrder.firstIndex(of: oldID)
         {
@@ -2433,8 +2581,14 @@ private extension MyAppsViewController
             cell.bannerView.buttonLabel.isHidden = isExpired || installedApp.certificateStatus == .revoked
             cell.bannerView.buttonLabel.text = NSLocalizedString("Expires in", comment: "")
             
-            cell.bannerView.button.removeTarget(self, action: nil, for: .primaryActionTriggered)
-            cell.bannerView.button.addTarget(self, action: #selector(MyAppsViewController.refreshApp(_:)), for: .primaryActionTriggered)
+            // The pill's single dispatch lives in the
+            // banner (Ann 2026-12-16); configuration
+            // only hands in the normal action, capturing
+            // this row's app directly instead of
+            // reverse-looking it up from the tap point.
+            cell.bannerView.pillActionHandler = { [weak self] _ in
+                self?.refresh(installedApp)
+            }
             
             cell.bannerView.button.accessibilityLabel = String(format: NSLocalizedString("Refresh %@", comment: ""), installedApp.name)
             
@@ -2545,8 +2699,9 @@ private extension MyAppsViewController
             cell.bannerView.subtitleLabel.text = Self.restingSubtitle(for: installedApp)
             
             cell.bannerView.button.tintColor = tintColor
-            cell.bannerView.button.removeTarget(self, action: nil, for: .primaryActionTriggered)
-            cell.bannerView.button.addTarget(self, action: #selector(MyAppsViewController.activateApp(_:)), for: .primaryActionTriggered)
+            cell.bannerView.pillActionHandler = { [weak self] _ in
+                self?.activate(installedApp)
+            }
             cell.bannerView.button.accessibilityLabel = String(format: NSLocalizedString("Activate %@", comment: ""), installedApp.name)
             
             if let storeApp = installedApp.storeApp, storeApp.isPledgeRequired, !storeApp.isPledged
@@ -2758,18 +2913,6 @@ private extension MyAppsViewController
 
 private extension MyAppsViewController
 {
-    @IBAction func refreshApp(_ sender: UIButton)
-    {
-        let point = self.collectionView.convert(sender.center, from: sender.superview)
-        guard let indexPath = self.collectionView.indexPathForItem(at: point) else { return }
-        
-        let installedApp = self.dataSource.item(at: indexPath)
-        // The pill is the failure retry button while
-        // the mark is up; the banner handles that tap.
-        guard self.rowProgressFailures[installedApp.bundleIdentifier] == nil else { return }
-        self.refresh(installedApp)
-    }
-    
     @IBAction func refreshAllApps(_ sender: UIBarButtonItem)
     {
         Task { @MainActor in
@@ -3081,10 +3224,16 @@ private extension MyAppsViewController
             {
                 self.failureSubtitles[cardID] = "下载失败"
             }
-            if self.pendingCardIDs.contains(cardID)
+            if !self.pendingCardIDs.contains(cardID)
             {
-                self.pendingCardFailures.insert(cardID)
+                // Cardless all the way (identity never
+                // peeked and the row stayed busy): the
+                // failure still needs its card, retry
+                // included (Ann 2026-12-16).
+                self.pendingCardIDs.append(cardID)
+                self.pendingCardStages[cardID] = 1
             }
+            self.pendingCardFailures.insert(cardID)
         }
         self.refreshPendingCards()
     }
@@ -3155,6 +3304,15 @@ private extension MyAppsViewController
         let task = URLSession.shared.downloadTask(with: url) { [weak self] tempURL, response, error in
             Task { @MainActor in
                 guard let self else { return }
+                // The peek may have rekeyed this job
+                // onto its row/card mid-download
+                // (Ann 2026-12-16); settle under the
+                // job's current key, found by token.
+                var cardID = cardID
+                if let currentID = self.linkJobs.first(where: { $0.value.token == jobToken })?.key
+                {
+                    cardID = currentID
+                }
 
                 // Download over either way: on failure the
                 // card stays as a failure mark (the rows'
@@ -3185,14 +3343,43 @@ private extension MyAppsViewController
                         self.failureSubtitles[cardID] = "下载失败"
                         self.collectionView.reloadData()
                     }
-                    else if self.pendingCardIDs.contains(cardID)
+                    else
                     {
+                        // Temporary card, or cardless
+                        // until now: the failure card
+                        // appears either way, retry
+                        // included (Ann 2026-12-16).
+                        if !self.pendingCardIDs.contains(cardID)
+                        {
+                            self.pendingCardIDs.append(cardID)
+                            self.pendingCardStages[cardID] = 1
+                        }
                         self.pendingCardFailures.insert(cardID)
                         self.failureSubtitles[cardID] = "下载失败"
                     }
                     self.refreshPendingCards()
                 }
 
+                if self.linkDownloadCancelled.remove(cardID) != nil
+                {
+                    // Cancelled from the top bar strip:
+                    // settle silently, no failure card,
+                    // no toast (Ann 2026-12-16).
+                    self.noteLinkCardFinished(cardID)
+                    if self.linkCardOrder.isEmpty
+                    {
+                        self.navigationItem.leftBarButtonItem?.isIndicatingActivity = false
+                        self.sideloadingProgressView.observedProgress = nil
+                        self.sideloadingProgressView.setHidden(true, animated: true)
+                    }
+                    self.linkDownloadCards[cardID] = nil
+                    self.linkDownloadPaused.remove(cardID)
+                    self.linkJobs[cardID] = nil
+                    self.failureRetries[cardID] = nil
+                    self.refreshLinkTopBarTapButton()
+                    completion(.failure(OperationError.cancelled))
+                    return
+                }
                 if let error {
                     markDownloadFailed()
                     ToastView(error: error, opensLog: true).show(in: self)
@@ -3262,28 +3449,35 @@ private extension MyAppsViewController
             self.failureSubtitles[cardID] = nil
             self.completingRowStageTexts[cardID] = nil
         }
-        else
+        else if expected != nil
         {
             self.pendingCardIDs.append(cardID)
             self.pendingCardStages[cardID] = 1
         }
+        // No identity (copied/clipboard link): no
+        // card at all until the peek or the package
+        // identifies the app — 不要重复画卡片
+        // (Ann 2026-12-16). The top bar paints the
+        // download; its tap strip pauses/cancels.
         self.collectionView.collectionViewLayout.invalidateLayout()
         // Starts the paint tick (a running card keeps it
         // alive) and paints the card right away.
         self.syncRowProgress()
         task.resume()
+        if expected == nil
+        {
+            // Peek beside the download, never in front
+            // of it; failure is silent and simply
+            // leaves the job cardless.
+            Task { [weak self] in
+                guard let identity = await LinkIdentityPeek.peek(url: url) else { return }
+                await MainActor.run {
+                    self?.applyPeekedIdentity(identity, url: url, token: jobToken)
+                }
+            }
+        }
     }
 
-    @IBAction func activateApp(_ sender: UIButton)
-    {
-        let point = self.collectionView.convert(sender.center, from: sender.superview)
-        guard let indexPath = self.collectionView.indexPathForItem(at: point) else { return }
-        
-        let installedApp = self.dataSource.item(at: indexPath)
-        guard self.rowProgressFailures[installedApp.bundleIdentifier] == nil else { return }
-        self.activate(installedApp)
-    }
-    
     @IBAction func deactivateApp(_ sender: UIButton)
     {
         let point = self.collectionView.convert(sender.center, from: sender.superview)

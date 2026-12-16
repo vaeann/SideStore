@@ -115,7 +115,9 @@ final class AppViewController: UIViewController
         self.bannerView.tintColor = self.app.tintColor
         self.bannerView.accessibilityTraits.remove(.button)
         
-        self.bannerView.button.addTarget(self, action: #selector(AppViewController.performAppAction(_:)), for: .primaryActionTriggered)
+        self.bannerView.pillActionHandler = { [weak self] button in
+            self?.performAppAction(button)
+        }
         
         self.backButtonContainerView.isHidden = true
         

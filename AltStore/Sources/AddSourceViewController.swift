@@ -12,11 +12,6 @@ import Combine
 
 import Nuke
 
-private extension UIAction.Identifier
-{
-    static let addSource = UIAction.Identifier("io.sidestore.AddSource")
-}
-
 private typealias SourcePreviewResult = (sourceURL: URL, result: Result<Managed<Source>, Error>)
 
 extension AddSourceViewController
@@ -590,8 +585,8 @@ private extension AddSourceViewController
         // mark the button with label (useful for accessibility and for UITests)
         cell.bannerView.button.accessibilityIdentifier = "add"
         
-        func setButtonIcon()
-        {
+        let setButtonIcon = { [weak self, weak cell] in
+            guard let self, let cell else { return }
             Task(priority: .userInitiated) { [weak cell] in
                 guard let cell else { return }
                 
@@ -623,15 +618,14 @@ private extension AddSourceViewController
         // set the icon
         setButtonIcon()
         
-        let action = UIAction(identifier: .addSource) { [weak self] _ in
+        cell.bannerView.pillActionHandler = { [weak self] _ in
             guard let self else { return }
-            
+
             self.stagedForAdd[source, default: false].toggle()
 
             // update the button icon
             setButtonIcon()
         }
-        cell.bannerView.button.addAction(action, for: .primaryActionTriggered)
     }
     
     func configure(_ footerView: PlaceholderCollectionReusableView, with sourcePreviewResults: [SourcePreviewResult?])

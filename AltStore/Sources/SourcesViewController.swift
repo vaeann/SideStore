@@ -17,12 +17,6 @@ private final class SourcesFooterView: TextCollectionReusableView
     @IBOutlet var textView: UITextView!
 }
 
-private extension UIAction.Identifier
-{
-    static let showDetails = UIAction.Identifier("io.sidestore.showDetails")
-    static let showError = UIAction.Identifier("io.sidestore.showError")
-}
-
 final class SourcesViewController: UICollectionViewController
 {
     var deepLinkSourceURL: URL? {
@@ -238,11 +232,9 @@ private extension SourcesViewController
                     cell.bannerView.button.tintColor = .systemYellow.withAlphaComponent(0.75)
                     contentWidth = image?.size.width ?? 7.0
                     
-                    let action = UIAction(identifier: .showError) { _ in
-                        self.present(error)
+                    cell.bannerView.pillActionHandler = { [weak self] _ in
+                        self?.present(error)
                     }
-                    cell.bannerView.button.addAction(action, for: .primaryActionTriggered)
-                    cell.bannerView.button.removeAction(identifiedBy: .showDetails, for: .primaryActionTriggered)
                 }
                 else
                 {
@@ -254,11 +246,9 @@ private extension SourcesViewController
                     let font = UIFont.boldSystemFont(ofSize: 14)
                     contentWidth = (text as NSString).size(withAttributes: [.font: font]).width
                     
-                    let action = UIAction(identifier: .showDetails) { _ in
-                        self.showSourceDetails(for: source)
+                    cell.bannerView.pillActionHandler = { [weak self] _ in
+                        self?.showSourceDetails(for: source)
                     }
-                    cell.bannerView.button.addAction(action, for: .primaryActionTriggered)
-                    cell.bannerView.button.removeAction(identifiedBy: .showError, for: .primaryActionTriggered)
                 }
                 
                 var config = cell.bannerView.button.configuration ?? UIButton.Configuration.plain()

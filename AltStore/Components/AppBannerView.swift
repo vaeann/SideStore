@@ -885,6 +885,10 @@ extension AppBannerView
 
         let fill = UIView()
         fill.isHidden = true
+        // The fill is pure decoration above the card
+        // content; it must never eat touches meant
+        // for the pill (failure retry, Ann 2026-12-16).
+        fill.isUserInteractionEnabled = false
         fill.translatesAutoresizingMaskIntoConstraints = false
         self.insertSubview(fill, aboveSubview: self.backgroundEffectView)
 

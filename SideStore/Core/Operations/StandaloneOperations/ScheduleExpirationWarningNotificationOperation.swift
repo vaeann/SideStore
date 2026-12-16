@@ -41,7 +41,14 @@ final class ScheduleExpirationWarningNotificationOperation: BaseStandaloneOperat
             ("1h",   1 * 60 * 60, "SideStore Expiring in 1 Hour", "SideStore will expire in 1 hour! Refresh now to prevent expiration.")
         ]
 
+        // Retired milestones stay on the removal list:
+        // the pre-2026-12-09 ".0h" tier and the even
+        // older bare identifier were scheduled in the
+        // system and nothing else ever removes them
+        // (Ann 2026-12-16: stale "SideStore 已过期"
+        // fired long after the tier was replaced).
         let allIdentifiers = milestones.map { "\(AppManager.expirationWarningNotificationID).\($0.id)" }
+            + ["\(AppManager.expirationWarningNotificationID).0h", AppManager.expirationWarningNotificationID]
         self.setProgress(50)
         center.removePendingNotificationRequests(withIdentifiers: allIdentifiers)
 

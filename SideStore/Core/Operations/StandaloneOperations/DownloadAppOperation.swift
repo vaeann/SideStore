@@ -565,8 +565,8 @@ private final class ResumableDownload: NSObject, URLSessionDownloadDelegate, @un
                     resumeWhenReady = true
                     return 0
                 }
-                guard paused else { return 0 }
-                paused = false
+                guard self.paused else { return 0 }
+                self.paused = false
                 return task == nil ? 1 : 0
             }
             if action == 1 {

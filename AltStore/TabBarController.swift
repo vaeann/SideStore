@@ -85,6 +85,23 @@ final class TabBarController: UITabBarController
             DownloadRingCenter.shared.install(on: rootViewController)
         }
 
+        // Ann (2026-12-20): load the Apps page now,
+        // even when launching onto another tab. Its
+        // bookkeeping (row/pending-card ledgers, link
+        // provider, failure capture) starts in
+        // viewDidLoad; an install started from a
+        // detail page and never visiting Apps used
+        // to settle with nobody recording it — no
+        // failure row, no retry. Loading the view
+        // does not select the tab or run the health
+        // check (that stays on appear).
+        if let viewControllers = self.viewControllers,
+           viewControllers.indices.contains(Tab.myApps.rawValue),
+           let navigationController = viewControllers[Tab.myApps.rawValue] as? UINavigationController
+        {
+            navigationController.viewControllers.first?.loadViewIfNeeded()
+        }
+
         #if !os(tvOS)
         NotificationCenter.default.addObserver(self, selector: #selector(TabBarController.themeColorDidChange(_:)), name: ThemeManager.themeDidChangeNotification, object: nil)
         #endif
@@ -209,6 +226,7 @@ extension TabBarController
             self.sourcesViewController?.deepLinkSourceURL = sourceURL
         }
         
+        DownloadRingCenter.shared.dismissPanel()
         self.selectedIndex = Tab.sources.rawValue
     }
 
@@ -219,6 +237,7 @@ extension TabBarController
     /// is visible.
     func showMyApps()
     {
+        DownloadRingCenter.shared.dismissPanel()
         self.selectedIndex = Tab.myApps.rawValue
 
         if let navigationController = self.viewControllers?[Tab.myApps.rawValue] as? UINavigationController
@@ -277,11 +296,13 @@ private extension TabBarController
 
     @objc func importApp(_ notification: Notification)
     {
+        DownloadRingCenter.shared.dismissPanel()
         self.selectedIndex = Tab.myApps.rawValue
     }
 
     @objc func openErrorLog(_ notification: Notification)
     {
+        DownloadRingCenter.shared.dismissPanel()
         self.selectedIndex = Tab.settings.rawValue
     }
 }

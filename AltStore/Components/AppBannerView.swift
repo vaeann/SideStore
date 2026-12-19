@@ -89,6 +89,31 @@ class AppBannerView: NibView
     // itself only ever carries the banner's single
     // dispatch target (handlePillTap) — see there.
     var pillActionHandler: ((PillButton) -> Void)?
+    /// Download-phase still card (Ann 2026-12-20):
+    /// the row looks at rest while its download runs
+    /// in the ring panel, but the pill must not fire
+    /// refresh/activate — that opens the loopback
+    /// and kills the download (the 2026-12-16
+    /// double-fire accident's cousin). Set after
+    /// resetRowProgress by the still paint; every
+    /// progress/failure paint clears it.
+    var isPillActionBlocked = false
+    {
+        didSet
+        {
+            // VoiceOver must not offer the resting
+            // pill as an action while it is blocked
+            // (Ann 2026-12-20 audit).
+            if self.isPillActionBlocked
+            {
+                self.button.accessibilityTraits.insert(.notEnabled)
+            }
+            else
+            {
+                self.button.accessibilityTraits.remove(.notEnabled)
+            }
+        }
+    }
     private var failureCloseButton: UIButton?
 
     // Pending install card's icon placeholder (Ann's
@@ -211,7 +236,7 @@ class AppBannerView: NibView
         {
             self.failureRetryHandler?()
         }
-        else if !self.isShowingRowProgress
+        else if !self.isShowingRowProgress, !self.isPillActionBlocked
         {
             self.pillActionHandler?(self.button)
         }
@@ -590,6 +615,7 @@ extension AppBannerView
 
     func showRowProgress(fraction: Double, stageText: String, tintColor: UIColor)
     {
+        self.isPillActionBlocked = false
         self.clearFailureActions()
         // Clamp so a weight-sum slip can never display over 100%.
         let fraction = min(max(fraction, 0), 1)
@@ -678,6 +704,7 @@ extension AppBannerView
 
     func showRowProgressFailure(text: String, onRetry: (() -> Void)? = nil, onClose: (() -> Void)? = nil)
     {
+        self.isPillActionBlocked = false
         // No target surgery here: handlePillTap routes
         // taps to the retry while this paint is up.
         self.failureRetryHandler = onRetry
@@ -722,6 +749,7 @@ extension AppBannerView
     /// colors on the next cell configuration.
     func resetRowProgress()
     {
+        self.isPillActionBlocked = false
         self.clearFailureActions()
         let leaving = self.isShowingRowProgress
         self.isShowingRowProgress = false

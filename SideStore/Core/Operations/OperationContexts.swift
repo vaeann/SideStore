@@ -242,6 +242,21 @@ final class SharedPipelineContext: @unchecked Sendable
     }
 
     private var rawDownloadSourceIsLocalFile: Bool = false
+    private var rawOperationKind: String?
+
+    /// Ann's fork (2026-12-20 audit): which operation
+    /// this group runs ("install" / "update" /
+    /// "reinstall" / "refresh"), seeded by AppManager
+    /// when the group is created. The progress
+    /// dictionaries only record the kind after the
+    /// minimuxer readiness gate, so a preparing-phase
+    /// failure used to settle with no retry captured;
+    /// the group outlives that gate and carries the
+    /// kind to settlement.
+    var operationKind: String? {
+        get { lock.withLock { rawOperationKind } }
+        set { lock.withLock { rawOperationKind = newValue } }
+    }
 
     /// Ann's fork (2026-12-06): set by
     /// DownloadAppOperation when the install's

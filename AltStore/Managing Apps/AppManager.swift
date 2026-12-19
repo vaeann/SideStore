@@ -511,6 +511,7 @@ final class AppManager: ObservableObject, @unchecked Sendable
             }
         )
         self.registerActiveGroup(group, bundleIdentifier: app.bundleIdentifier)
+        group.sharedContext.operationKind = "install"
 
         // Ann's fork (2026-12-06): seed the temporary
         // install card's identity (see
@@ -612,6 +613,7 @@ final class AppManager: ObservableObject, @unchecked Sendable
             completionHandler: completionHandler
         )
         self.registerActiveGroup(group, bundleIdentifier: installedApp.bundleIdentifier)
+        group.sharedContext.operationKind = "update"
 
         // Ann's fork (2026-12-13): seed the pending-app
         // identity like install() does. The Apps page
@@ -644,6 +646,7 @@ final class AppManager: ObservableObject, @unchecked Sendable
             actualGroup = RefreshGroup(dbContext: context)
         }
 
+        actualGroup.sharedContext.operationKind = "refresh"
         for installedApp in installedApps {
             self.registerActiveGroup(actualGroup, bundleIdentifier: installedApp.bundleIdentifier)
         }
@@ -695,6 +698,7 @@ final class AppManager: ObservableObject, @unchecked Sendable
         let dbContext = self.getValidDbContext()
         let group = self.pipelineRunner.performSingleOperation(.reinstall(installedApp), handler: pipelineHandler, dbContext: dbContext, completionHandler: completionHandler)
         self.registerActiveGroup(group, bundleIdentifier: installedApp.bundleIdentifier)
+        group.sharedContext.operationKind = "reinstall"
 
         // Ann's fork (2026-12-13): same seeding as
         // update() — a reinstall is an install-kind job

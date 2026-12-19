@@ -2,16 +2,16 @@
 //  DownloadRing.swift
 //  AltStore
 //
-//  Ann's fork (2026-12-19): simple download ring — a
-//  circular-progress button top-right of the three tab
-//  roots only (Browse / Apps / Settings; detail pages
-//  deliberately have none), visible only
-//  while downloading; tap expands a panel with pause /
-//  stop per task. Add-on only: cards, top thin bar,
-//  failure cards and tap-card pause are untouched;
-//  failure stays on the Apps page failure card, and
-//  the ring vanishes once unpacking finishes. Same UI
-//  in standalone and combined builds.
+//  Ann's fork (2026-12-19, reworked 2026-12-20):
+//  download ring — a circular-progress button
+//  top-right of the three tab roots only (Browse /
+//  Apps / Settings; detail pages deliberately have
+//  none). The whole download phase (preparing /
+//  downloading / unpacking, failure included) lives
+//  here and in its panel: app cards stay at rest
+//  until installation, and a download failure keeps
+//  a red ring + retry row instead of a failure card.
+//  Same UI in standalone and combined builds.
 //
 @preconcurrency import UIKit
 import Combine
@@ -24,6 +24,7 @@ struct DownloadRingTask
         case downloading
         case paused
         case unpacking
+        case failed
     }
 
     var id: String
@@ -34,6 +35,23 @@ struct DownloadRingTask
     var received: Int64
     var expected: Int64
     var state: State
+    /// Failed rows only: whether the left button
+    /// retries (false = plain failure mark).
+    var hasRetry = true
+    /// Settlement key (bundle ID / link card key)
+    /// for failed snapshots, so the Apps page can
+    /// tell a row still owns an unsettled failure.
+    var failureKey: String?
+    /// Link-origin failure: a fresh link download
+    /// supersedes it even when it settled on an
+    /// installed row's key (Ann 2026-12-20 audit).
+    var isLinkFailure = false
+    /// Failure sighted before its retry snapshot is
+    /// booked (Ann 2026-12-20 audit): the row holds
+    /// the ring/panel in place with both buttons
+    /// disabled until the snapshot replaces it under
+    /// the same id, a beat later.
+    var isPlaceholder = false
     var togglePause: () -> Void
     var cancel: () -> Void
 
@@ -67,6 +85,13 @@ final class DownloadRingCenter
     private var timer: Timer?
     private var cancellable: AnyCancellable?
     private var buttons = [DownloadRingButton]()
+    /// Download-failure snapshots (Ann 2026-12-20):
+    /// the job's group/task is gone by the time it
+    /// fails, so the red row is kept here, in memory
+    /// only, until retried, dismissed, or superseded
+    /// by a new job for the same app.
+    private var failures = [String: DownloadRingTask]()
+    private var failureOrder = [String]()
     private var panel: DownloadRingPanel?
     private weak var panelAnchor: DownloadRingButton?
 
@@ -76,7 +101,15 @@ final class DownloadRingCenter
         // timer itself only runs while tasks exist.
         self.cancellable = AppManager.shared.$activeGroups
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.refresh() }
+            .sink { [weak self] _ in
+                // One main-queue hop: the Apps page
+                // books a failure snapshot off the
+                // same publish, and refreshing first
+                // made the ring vanish / panel close
+                // for a beat before the red row landed
+                // (Ann 2026-12-20 audit).
+                DispatchQueue.main.async { self?.refresh() }
+            }
     }
 
     /// Install (or re-install after a page reset its
@@ -110,17 +143,102 @@ final class DownloadRingCenter
         self.panelAnchor = nil
     }
 
+    /// Books a download failure as a red panel row
+    /// and wakes the ring at once — the tick may
+    /// already have stopped (last job failing), and
+    /// without this the ring would simply vanish,
+    /// which is the bug Ann reported (2026-12-20).
+    func addFailure(_ task: DownloadRingTask)
+    {
+        dispatchPrecondition(condition: .onQueue(.main))
+        if self.failures[task.id] == nil
+        {
+            self.failureOrder.append(task.id)
+        }
+        self.failures[task.id] = task
+        self.refresh()
+    }
+
+    func removeFailure(forKey key: String)
+    {
+        dispatchPrecondition(condition: .onQueue(.main))
+        let ids = self.failures.values.filter { $0.failureKey == key }.map { $0.id }
+        guard !ids.isEmpty else { return }
+        for id in ids
+        {
+            self.failures[id] = nil
+        }
+        self.failureOrder.removeAll { ids.contains($0) }
+        self.refresh()
+    }
+
+    /// A fresh link download supersedes earlier
+    /// link failure rows, mirroring the old failure
+    /// cards' rule.
+    @discardableResult
+    func removeLinkFailures() -> [String]
+    {
+        dispatchPrecondition(condition: .onQueue(.main))
+        let stale = self.failures.values
+            .filter { $0.isLinkFailure || $0.failureKey?.hasPrefix("link-download-") == true }
+        let ids = stale.map { $0.id }
+        guard !ids.isEmpty else { return [] }
+        for id in ids
+        {
+            self.failures[id] = nil
+        }
+        self.failureOrder.removeAll { ids.contains($0) }
+        self.refresh()
+        return stale.compactMap { $0.failureKey }
+    }
+
+    /// Removes only a link-origin failure row for
+    /// this key (Ann 2026-12-20 audit): a success
+    /// for one app must not clear another app's
+    /// link row, nor this app's pipeline row.
+    @discardableResult
+    func removeLinkFailure(forKey key: String) -> Bool
+    {
+        dispatchPrecondition(condition: .onQueue(.main))
+        let ids = self.failures.values
+            .filter { $0.failureKey == key && ($0.isLinkFailure || key.hasPrefix("link-download-")) }
+            .map { $0.id }
+        guard !ids.isEmpty else { return false }
+        for id in ids
+        {
+            self.failures[id] = nil
+        }
+        self.failureOrder.removeAll { ids.contains($0) }
+        self.refresh()
+        return true
+    }
+
+    func hasFailure(forKey key: String) -> Bool
+    {
+        return self.failures.values.contains { $0.failureKey == key }
+    }
+
     func refresh()
     {
         dispatchPrecondition(condition: .onQueue(.main))
         #if !os(tvOS)
         let tasks = self.collectTasks()
+        let liveTasks = tasks.filter { $0.state != .failed }
+        let hasFailure = tasks.contains { $0.state == .failed }
 
         if tasks.isEmpty
         {
             self.timer?.invalidate()
             self.timer = nil
             self.dismissPanel()
+        }
+        else if liveTasks.isEmpty
+        {
+            // Only failure rows left: keep ring and
+            // panel, stop the tick — nothing moves
+            // until the user retries or dismisses.
+            self.timer?.invalidate()
+            self.timer = nil
         }
         else if self.timer == nil
         {
@@ -132,7 +250,7 @@ final class DownloadRingCenter
         }
 
         let fraction = Self.aggregateFraction(tasks)
-        let allPaused = !tasks.isEmpty && tasks.allSatisfy { $0.state == .paused }
+        let allPaused = !liveTasks.isEmpty && liveTasks.allSatisfy { $0.state == .paused }
         self.buttons.removeAll { $0.owner == nil }
         for button in self.buttons
         {
@@ -144,7 +262,8 @@ final class DownloadRingCenter
             else
             {
                 self.place(button, on: owner)
-                button.update(fraction: fraction, allPaused: allPaused)
+                button.update(fraction: fraction, allPaused: allPaused,
+                              hasFailure: hasFailure, onlyFailures: liveTasks.isEmpty)
             }
         }
 
@@ -220,21 +339,44 @@ final class DownloadRingCenter
         let pipeline = manager.activeGroups
             .filter { bundleID, group in
                 let kind = manager.activeOperationKind(forBundleID: bundleID)
+                    ?? group.sharedContext.operationKind
                 let isDownloadKind = ["install", "update", "reinstall"].contains(kind ?? "")
                     || (kind == nil && group.sharedContext.pendingAppName != nil)
                 guard isDownloadKind, !group.sharedContext.downloadSourceIsLocalFile else { return false }
-                // A failed download leaves the panel
-                // immediately (the failure card takes
-                // over); without this the row flipped
-                // to "准备中" for a beat and its ✕
-                // could swallow the failure card.
-                // User-stopped jobs vanish at once too
-                // (Ann 2026-12-19 audit).
+                // A download-phase failure stays as a
+                // red placeholder row until the Apps
+                // page books its retry snapshot —
+                // excluding it at once made the ring
+                // vanish for a beat, the exact bug
+                // Ann reported (2026-12-20 audit).
+                // User-stopped and cancelled jobs
+                // vanish at once; signing/install
+                // failures leave for their card.
                 let shared = group.sharedContext
-                guard !shared.downloadFailed, !shared.downloadCancelledByUser, group.error == nil else { return false }
-                if let result = group.results[bundleID], case .failure = result { return false }
+                guard !shared.downloadCancelledByUser else { return false }
                 let step = group.currentStep
-                return step == nil || step == .downloadApp
+                guard step == nil || step == .downloadApp else { return false }
+                var failure: Error?
+                if let result = group.results[bundleID], case .failure(let error) = result
+                {
+                    failure = error
+                }
+                else if group.error != nil
+                {
+                    failure = group.error
+                }
+                if shared.downloadFailed || failure != nil
+                {
+                    // OperationError.cancelled is a
+                    // CancellationError, so this one
+                    // check covers every cancellation.
+                    if let failure, failure is CancellationError
+                    {
+                        return false
+                    }
+                    return self.failures["pipeline-" + bundleID] == nil
+                }
+                return true
             }
             .sorted { $0.value.operationStartTime < $1.value.operationStartTime }
 
@@ -242,7 +384,12 @@ final class DownloadRingCenter
         {
             let shared = group.sharedContext
             let state: DownloadRingTask.State
-            if shared.downloadFinishedAt != nil
+            if shared.downloadFailed || group.error != nil
+                || (group.results[bundleID].map { if case .failure = $0 { return true }; return false } ?? false)
+            {
+                state = .failed
+            }
+            else if shared.downloadFinishedAt != nil
             {
                 state = .unpacking
             }
@@ -261,6 +408,13 @@ final class DownloadRingCenter
                 received: shared.downloadBytesWritten,
                 expected: shared.downloadBytesExpected,
                 state: state,
+                // A failed group sighted before the
+                // Apps page books its snapshot is a
+                // placeholder: buttons stay disabled
+                // until the snapshot (same id) takes
+                // over with the real retry/dismiss.
+                hasRetry: state != .failed,
+                isPlaceholder: state == .failed,
                 togglePause: {
                     // Ignore a stale tap after the
                     // download finished or failed.
@@ -299,14 +453,32 @@ final class DownloadRingCenter
         }
 
         tasks.append(contentsOf: self.linkTasksProvider?() ?? [])
-        return tasks
+
+        // Failure snapshots ride on top; a live job
+        // with the same id supersedes its snapshot
+        // (retry started, or the app was installed
+        // from elsewhere meanwhile).
+        let liveIDs = Set(tasks.filter { $0.state != .failed }.map { $0.id })
+        var rows = [DownloadRingTask]()
+        for id in self.failureOrder
+        {
+            guard let failure = self.failures[id] else { continue }
+            if liveIDs.contains(id)
+            {
+                self.failures[id] = nil
+                continue
+            }
+            rows.append(failure)
+        }
+        self.failureOrder = rows.map { $0.id }
+        return rows + tasks
     }
 
     private static func aggregateFraction(_ tasks: [DownloadRingTask]) -> Double
     {
         var received: Double = 0
         var expected: Double = 0
-        for task in tasks where task.state != .preparing
+        for task in tasks where task.state != .preparing && task.state != .failed
         {
             // Unknown totals weigh in at the same
             // 100MB estimate as the per-task
@@ -402,8 +574,11 @@ final class DownloadRingButton: UIButton
     private let trackLayer = CAShapeLayer()
     private let progressLayer = CAShapeLayer()
     private let symbolView = UIImageView()
+    private let failureBadge = UIView()
     private var lastFraction: Double = 0
     private var lastAllPaused = false
+    private var lastHasFailure = false
+    private var lastOnlyFailures = false
 
     override var intrinsicContentSize: CGSize { CGSize(width: 30, height: 30) }
 
@@ -427,6 +602,15 @@ final class DownloadRingButton: UIButton
         self.symbolView.contentMode = .center
         self.symbolView.isUserInteractionEnabled = false
         self.addSubview(self.symbolView)
+        // Red dot while downloads and failures
+        // coexist; failure-only turns the whole
+        // ring red instead (Ann 2026-12-20).
+        self.failureBadge.backgroundColor = .systemRed
+        self.failureBadge.layer.cornerRadius = 4
+        self.failureBadge.layer.borderWidth = 1.5
+        self.failureBadge.isUserInteractionEnabled = false
+        self.failureBadge.isHidden = true
+        self.addSubview(self.failureBadge)
         self.addTarget(self, action: #selector(DownloadRingButton.tapped), for: .primaryActionTriggered)
         self.update(fraction: 0, allPaused: false)
     }
@@ -441,19 +625,26 @@ final class DownloadRingButton: UIButton
         self.onTap?()
     }
 
-    func update(fraction: Double, allPaused: Bool)
+    func update(fraction: Double, allPaused: Bool, hasFailure: Bool = false, onlyFailures: Bool = false)
     {
         self.lastFraction = fraction
         self.lastAllPaused = allPaused
-        let color: UIColor = allPaused ? .systemGray : .altPrimary
+        self.lastHasFailure = hasFailure
+        self.lastOnlyFailures = onlyFailures
+        let color: UIColor = onlyFailures ? .systemRed : (allPaused ? .systemGray : .altPrimary)
         self.progressLayer.strokeColor = color.cgColor
-        self.progressLayer.strokeEnd = CGFloat(min(max(fraction, 0), 1))
-        let symbol = allPaused ? "play.fill" : "arrow.down"
+        self.progressLayer.strokeEnd = onlyFailures ? 1 : CGFloat(min(max(fraction, 0), 1))
+        let symbol = onlyFailures ? "exclamationmark" : (allPaused ? "play.fill" : "arrow.down")
         let configuration = UIImage.SymbolConfiguration(pointSize: 11, weight: .bold)
         self.symbolView.image = UIImage(systemName: symbol, withConfiguration: configuration)
         self.symbolView.tintColor = color
+        self.failureBadge.isHidden = !hasFailure || onlyFailures
+        self.failureBadge.layer.borderColor = UIColor.systemBackground
+            .resolvedColor(with: self.traitCollection).cgColor
         let percent = Int((min(max(fraction, 0), 1) * 100).rounded())
-        self.accessibilityValue = allPaused ? "已暂停，\(percent)%" : "\(percent)%"
+        self.accessibilityValue = onlyFailures ? "下载失败"
+            : hasFailure ? "\(percent)%，有下载失败"
+            : allPaused ? "已暂停，\(percent)%" : "\(percent)%"
     }
 
     private func applyTrackColor()
@@ -470,7 +661,8 @@ final class DownloadRingButton: UIButton
         if previousTraitCollection?.userInterfaceStyle != self.traitCollection.userInterfaceStyle
         {
             self.applyTrackColor()
-            self.update(fraction: self.lastFraction, allPaused: self.lastAllPaused)
+            self.update(fraction: self.lastFraction, allPaused: self.lastAllPaused,
+                        hasFailure: self.lastHasFailure, onlyFailures: self.lastOnlyFailures)
         }
     }
 
@@ -486,6 +678,7 @@ final class DownloadRingButton: UIButton
         self.trackLayer.path = path.cgPath
         self.progressLayer.path = path.cgPath
         self.symbolView.frame = self.bounds
+        self.failureBadge.frame = CGRect(x: self.bounds.width - 9, y: 1, width: 8, height: 8)
     }
 }
 
@@ -495,6 +688,9 @@ final class DownloadRingPanel: UIView
     var onAction: (() -> Void)?
 
     private let card = UIView()
+    private var cardContentView: UIView!
+    private var effectView: UIVisualEffectView?
+    private var lastRowCount = 0
     private let titleLabel = UILabel()
     private let scrollView = UIScrollView()
     private let rowsStack = UIStackView()
@@ -508,10 +704,14 @@ final class DownloadRingPanel: UIView
     private var rowsByID = [String: DownloadRingRowView]()
     private weak var anchorView: UIView?
 
-    private static let rowHeight: CGFloat = 52
-    private static let maxRowsHeight: CGFloat = 52 * 6
-    /// Title + stack spacing + vertical margins.
-    private static let chromeHeight: CGFloat = 44
+    private static let rowHeight: CGFloat = 56
+    private static let rowSpacing: CGFloat = 8
+    private static let maxRowsHeight: CGFloat = 56 * 6 + 8 * 5
+    /// Title line (~17) + stack spacing (6) +
+    /// vertical margins (14 + 12), rounded up so
+    /// the last row is never squeezed (Ann
+    /// 2026-12-20 audit).
+    private static let chromeHeight: CGFloat = 50
 
     init()
     {
@@ -520,8 +720,12 @@ final class DownloadRingPanel: UIView
         shield.addTarget(self, action: #selector(DownloadRingPanel.shieldTapped), for: .primaryActionTriggered)
         self.addSubview(shield, pinningEdgesWith: .zero)
 
-        self.card.backgroundColor = .secondarySystemBackground
-        self.card.layer.cornerRadius = 16
+        // Liquid Glass panel (Ann 2026-12-20):
+        // UIGlassEffect on iOS 26+, system material
+        // below (deployment target is iOS 15). Rows
+        // are their own cards on top of the glass so
+        // the list never reads as one flat slab.
+        self.card.layer.cornerRadius = 20
         self.card.layer.shadowColor = UIColor.black.cgColor
         self.card.layer.shadowOpacity = 0.18
         self.card.layer.shadowRadius = 12
@@ -529,9 +733,33 @@ final class DownloadRingPanel: UIView
         self.card.translatesAutoresizingMaskIntoConstraints = false
         self.addSubview(self.card)
 
-        self.titleLabel.font = .boldSystemFont(ofSize: 13)
+        let effect: UIVisualEffect
+        if #available(iOS 26.0, tvOS 26.0, *)
+        {
+            let glass = UIGlassEffect(style: .regular)
+            // The panel is a container, not a
+            // control: interactive glass would
+            // react to touches meant for its rows.
+            glass.isInteractive = false
+            effect = glass
+        }
+        else
+        {
+            effect = UIBlurEffect(style: .systemMaterial)
+        }
+        let effectView = UIVisualEffectView(effect: effect)
+        effectView.layer.cornerRadius = 20
+        effectView.clipsToBounds = true
+        effectView.layer.borderWidth = 0.5
+        self.effectView = effectView
+        self.applyBorderColor()
+        self.card.addSubview(effectView, pinningEdgesWith: .zero)
+        self.cardContentView = effectView.contentView
+
+        self.titleLabel.font = .boldSystemFont(ofSize: 14)
         self.titleLabel.setContentCompressionResistancePriority(.required, for: .vertical)
         self.rowsStack.axis = .vertical
+        self.rowsStack.spacing = Self.rowSpacing
         self.scrollView.addSubview(self.rowsStack)
         self.rowsStack.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
@@ -552,8 +780,8 @@ final class DownloadRingPanel: UIView
         stack.axis = .vertical
         stack.spacing = 6
         stack.isLayoutMarginsRelativeArrangement = true
-        stack.layoutMargins = UIEdgeInsets(top: 12, left: 14, bottom: 8, right: 14)
-        self.card.addSubview(stack, pinningEdgesWith: .zero)
+        stack.layoutMargins = UIEdgeInsets(top: 14, left: 12, bottom: 12, right: 12)
+        self.cardContentView.addSubview(stack, pinningEdgesWith: .zero)
     }
 
     required init?(coder: NSCoder)
@@ -591,40 +819,97 @@ final class DownloadRingPanel: UIView
         self.onDismiss?()
     }
 
+    private func applyBorderColor()
+    {
+        // cgColor is a snapshot; re-resolve it when
+        // the appearance flips.
+        self.effectView?.layer.borderColor = UIColor.separator.withAlphaComponent(0.5)
+            .resolvedColor(with: self.traitCollection).cgColor
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?)
+    {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.userInterfaceStyle != self.traitCollection.userInterfaceStyle
+        {
+            self.applyBorderColor()
+        }
+        self.applyHeight()
+    }
+
+    override func layoutSubviews()
+    {
+        super.layoutSubviews()
+        // Rotation / small-window resize with only
+        // failure rows up: no tick runs then, so
+        // geometry must follow bounds itself or
+        // the bottom row is clipped and its ✕
+        // unreachable (Ann 2026-12-20 audit).
+        self.applyHeight()
+    }
+
+    private func applyHeight()
+    {
+        let rowsHeight = CGFloat(self.lastRowCount) * Self.rowHeight
+            + CGFloat(max(self.lastRowCount - 1, 0)) * Self.rowSpacing
+        var height = min(rowsHeight, Self.maxRowsHeight)
+        if let window = self.window, let anchor = self.anchorView
+        {
+            let anchorBottom = anchor.convert(anchor.bounds, to: window).maxY
+            // Room below the ring down to the bottom
+            // safe area, minus the 8pt gaps above
+            // and below the card and its chrome.
+            let available = window.bounds.height - window.safeAreaInsets.bottom - 8
+                - (anchorBottom + 8) - Self.chromeHeight
+            height = min(height, max(available, 0))
+        }
+        if self.scrollHeightConstraint?.constant != height
+        {
+            self.scrollHeightConstraint?.constant = height
+        }
+        // No rubber-banding for a short list; scroll
+        // only when rows overflow the visible height.
+        self.scrollView.isScrollEnabled = height < rowsHeight
+        self.scrollView.bounces = self.scrollView.isScrollEnabled && self.lastRowCount > 6
+        self.scrollView.showsVerticalScrollIndicator = self.scrollView.isScrollEnabled
+    }
+
     func update(tasks: [DownloadRingTask])
     {
-        // Title says what is actually happening.
-        if tasks.allSatisfy({ $0.state == .paused })
+        // Title says what is actually happening,
+        // failures counted apart from live jobs.
+        let failedCount = tasks.filter { $0.state == .failed }.count
+        let live = tasks.filter { $0.state != .failed }
+        if live.isEmpty
         {
-            self.titleLabel.text = "已暂停 \(tasks.count) 个应用"
-        }
-        else if tasks.allSatisfy({ $0.state == .unpacking })
-        {
-            self.titleLabel.text = "正在解包 \(tasks.count) 个应用"
+            self.titleLabel.text = "下载失败 \(failedCount) 个应用"
         }
         else
         {
-            self.titleLabel.text = "正在下载 \(tasks.count) 个应用"
+            let base: String
+            if live.allSatisfy({ $0.state == .paused })
+            {
+                base = "已暂停 \(live.count) 个应用"
+            }
+            else if live.allSatisfy({ $0.state == .unpacking })
+            {
+                base = "正在解包 \(live.count) 个应用"
+            }
+            else
+            {
+                base = "正在下载 \(live.count) 个应用"
+            }
+            self.titleLabel.text = failedCount > 0 ? "\(base) · 失败 \(failedCount) 个" : base
         }
 
         // Height fixed by row count (capped at six,
         // then scrolling), and by the room actually
         // below the ring — a bare maxHeight squeezes
         // rows away, a fixed height overflows small
-        // windows.
-        let rowsHeight = CGFloat(tasks.count) * Self.rowHeight
-        var height = min(rowsHeight, Self.maxRowsHeight)
-        if let window = self.window, let anchor = self.anchorView
-        {
-            let anchorBottom = anchor.convert(anchor.bounds, to: window).maxY
-            let available = window.bounds.height - anchorBottom - 8 - Self.chromeHeight - 12
-            height = min(height, max(available, 0))
-        }
-        self.scrollHeightConstraint?.constant = height
-        // No rubber-banding for a short list; scroll
-        // only when rows overflow the visible height.
-        self.scrollView.bounces = tasks.count > 6
-        self.scrollView.isScrollEnabled = height < rowsHeight
+        // windows. Recomputed on bounds/trait
+        // changes too (see applyHeight).
+        self.lastRowCount = tasks.count
+        self.applyHeight()
 
         let ids = tasks.map { $0.id }
         let currentIDs = self.rowsStack.arrangedSubviews.compactMap { ($0 as? DownloadRingRowView)?.taskID }
@@ -665,6 +950,7 @@ final class DownloadRingPanel: UIView
         case .unpacking: body = "正在解包 · \(bytes) · 100%"
         case .paused: body = task.expected > 0 ? "暂停下载 · \(bytes) · \(percent)%" : "暂停下载 · \(bytes) · 估算中"
         case .downloading: body = task.expected > 0 ? "\(bytes) · \(percent)%" : "\(bytes) · 估算中"
+        case .failed: body = task.expected > 0 ? "下载失败 · \(bytes) · \(percent)%" : "下载失败 · \(bytes)"
         }
         guard let domain = task.domain else { return body }
         // A long domain must not push the percent
@@ -697,7 +983,11 @@ final class DownloadRingRowView: UIStackView
         self.axis = .horizontal
         self.alignment = .center
         self.spacing = 10
-        self.heightAnchor.constraint(equalToConstant: 52).isActive = true
+        self.isLayoutMarginsRelativeArrangement = true
+        self.layoutMargins = UIEdgeInsets(top: 0, left: 12, right: 6, bottom: 0)
+        self.layer.cornerRadius = 14
+        self.layer.borderWidth = 0.5
+        self.heightAnchor.constraint(equalToConstant: 56).isActive = true
 
         self.pauseButton.layer.cornerRadius = 14
         self.pauseButton.tintColor = .white
@@ -744,19 +1034,55 @@ final class DownloadRingRowView: UIStackView
         self.cancel = task.cancel
         self.onAction = onAction
 
+        // Independent card per row (Ann 2026-12-20):
+        // a dynamic fill that lifts off the glass in
+        // both appearances; failure rows wash red.
+        let failed = task.state == .failed
+        self.backgroundColor = UIColor { traits in
+            if failed
+            {
+                return UIColor.systemRed.withAlphaComponent(traits.userInterfaceStyle == .dark ? 0.22 : 0.12)
+            }
+            return traits.userInterfaceStyle == .dark
+                ? UIColor.white.withAlphaComponent(0.12)
+                : UIColor.white.withAlphaComponent(0.72)
+        }
+        self.applyBorderColor()
+
         let paused = task.state == .paused
-        let pauseEnabled = task.state == .downloading || paused
-        self.pauseButton.backgroundColor = paused ? .systemGray : .altPrimary
+        let pauseEnabled = !task.isPlaceholder && (failed ? task.hasRetry : (task.state == .downloading || paused))
+        self.pauseButton.backgroundColor = failed ? .systemRed : (paused ? .systemGray : .altPrimary)
         self.pauseButton.alpha = pauseEnabled ? 1 : 0.35
         self.pauseButton.isEnabled = pauseEnabled
-        let symbol = paused ? "play.fill" : (task.state == .unpacking ? "checkmark" : (task.state == .preparing ? "ellipsis" : "pause.fill"))
+        let symbol = failed ? (task.hasRetry ? "arrow.clockwise" : "exclamationmark")
+            : paused ? "play.fill" : (task.state == .unpacking ? "checkmark" : (task.state == .preparing ? "ellipsis" : "pause.fill"))
         self.pauseButton.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .bold)), for: .normal)
-        self.pauseButton.accessibilityLabel = paused ? "继续下载" : "暂停下载"
+        self.pauseButton.accessibilityLabel = failed ? "重试下载" : (paused ? "继续下载" : "暂停下载")
 
         self.nameLabel.text = task.name
+        self.nameLabel.textColor = .label
         self.subtitleLabel.text = DownloadRingPanel.subtitle(task)
+        self.subtitleLabel.textColor = failed ? .systemRed : .secondaryLabel
 
-        self.cancelButton.isEnabled = task.state != .unpacking
+        self.cancelButton.isEnabled = task.state != .unpacking && !task.isPlaceholder
         self.cancelButton.alpha = self.cancelButton.isEnabled ? 1 : 0.3
+        self.cancelButton.accessibilityLabel = failed ? "清除失败" : "停止下载"
+    }
+
+    private func applyBorderColor()
+    {
+        // cgColor is a snapshot; re-resolve it when
+        // the appearance flips.
+        self.layer.borderColor = UIColor.separator.withAlphaComponent(0.35)
+            .resolvedColor(with: self.traitCollection).cgColor
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?)
+    {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.userInterfaceStyle != self.traitCollection.userInterfaceStyle
+        {
+            self.applyBorderColor()
+        }
     }
 }

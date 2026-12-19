@@ -29,6 +29,26 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
     // In-memory only; killing the app loses it.
     private static let resumeDataCache = ResumeDataCache()
 
+    /// Link downloads share this cache/machinery.
+    static func takeResumeData(forKey key: String) -> Data? {
+        self.resumeDataCache.take(key)
+    }
+
+    @discardableResult
+    static func storeResumeData(_ data: Data, forKey key: String) -> UUID {
+        return self.resumeDataCache.store(data, for: key)
+    }
+
+    /// Prompt "no": drop only that failure's own
+    /// generation of leftovers. A newer job may
+    /// have taken the key over meanwhile; its
+    /// residual is not this prompt's to delete.
+    static func discardResumeData(entries: [String: UUID]) {
+        for (key, generation) in entries {
+            self.resumeDataCache.discard(key, generation: generation)
+        }
+    }
+
     override func cancel() {
         super.cancel()
         self.activeDownload?.cancel()
@@ -65,9 +85,8 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
         }
         
         if self.isCancelled { throw OperationError.cancelled }
-        // Stopped from the download ring panel while
-        // preparing (Ann 2026-12-19 audit): never
-        // start the download at all.
+        // Stopped while preparing (Ann 2026-12-19
+        // audit): never start the download at all.
         if self.context.sharedContext.downloadCancelledByUser { throw OperationError.cancelled }
         if let error = self.context.error { throw error }
         
@@ -80,10 +99,16 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
         self.context.sharedContext.downloadSourceIsLocalFile = self.sourceURL?.isFileURL ?? false
         // Fresh download state for this job's card
         // subtitle/ring (Ann 2026-12-13).
+        self.context.sharedContext.networkDownloadStarted = false
         self.context.sharedContext.downloadBytesWritten = 0
         self.context.sharedContext.downloadBytesExpected = 0
         self.context.sharedContext.downloadFinishedAt = nil
         self.context.sharedContext.downloadFailed = false
+        self.context.sharedContext.downloadOrUnpackFailed = false
+        self.context.sharedContext.downloadRetryVersionID = nil
+        self.context.sharedContext.downloadResumeEntries = [:]
+        self.context.sharedContext.downloadFailurePromptID = nil
+        self.context.sharedContext.downloadTemporaryDirectory = nil
         self.context.sharedContext.downloadPaused = false
         self.context.sharedContext.downloadPauseHandler = nil
         self.context.sharedContext.downloadCancelHandler = nil
@@ -103,6 +128,7 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
             }
 
             if let appVersion {
+                self.context.sharedContext.downloadRetryVersionID = appVersion.objectID.uriRepresentation()
                 try self.verify(appVersion)
                 
                 // set release Track for install/update
@@ -111,7 +137,7 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
                 }
             }
 
-            return try await self.download(appVersion ?? app)
+            return try await self.downloadMarkingFailure(appVersion ?? app)
             
         } catch let error as VerificationError where error.code == .iOSVersionNotSupported {
             let handler = self.context.handler.unsupportedVersionHandler
@@ -138,10 +164,50 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
             )
 
             if shouldDownload {
-                return try await self.download(latestSupportedVersion)
+                self.context.sharedContext.downloadRetryVersionID = latestSupportedVersion.objectID.uriRepresentation()
+                return try await self.downloadMarkingFailure(latestSupportedVersion)
             } else {
                 throw OperationError.cancelled
             }
+        }
+    }
+
+    /// Marks a failure of the download/unpack work
+    /// itself (Ann 2026-12-20), so entry points can
+    /// tell it apart from preflight failures before
+    /// this operation and signing/install failures
+    /// after it. Cancellation never marks.
+    private func downloadMarkingFailure(_ app: AppProtocol) async throws -> ALTApplication
+    {
+        do
+        {
+            return try await self.download(app)
+        }
+        catch
+        {
+            // Cancellation is silent, however it
+            // surfaces: Swift task cancellation, the
+            // URL session's cancelled error, this
+            // operation being cancelled (an old job
+            // superseded by reinstall / resign-host),
+            // or the user's own stop. Normalize it so
+            // no entry point mistakes it for a
+            // download failure (Ann 2026-12-20 audit).
+            let nsError = error as NSError
+            let isCancellation = error is CancellationError
+                || (error as? URLError)?.code == .cancelled
+                || (nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled)
+                || self.isCancelled
+                || self.context.sharedContext.downloadCancelledByUser
+            if isCancellation
+            {
+                self.context.sharedContext.downloadOrUnpackFailed = false
+                self.context.sharedContext.downloadFailed = false
+                throw OperationError.cancelled
+            }
+            self.context.sharedContext.downloadOrUnpackFailed = true
+            self.context.sharedContext.downloadFailurePromptID = UUID()
+            throw error
         }
     }
 
@@ -154,7 +220,14 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
     }
     
     private func download(@Managed _ app: AppProtocol) async throws -> ALTApplication {
-        guard let sourceURL = self.sourceURL else {
+        // The version actually chosen wins: after
+        // the unsupported-version confirmation this
+        // is the compatible older version, not the
+        // latest the operation was created with.
+        // History / self-update / ordinary source
+        // versions carry their own URL; local files
+        // fall back to the operation's source.
+        guard let sourceURL = app.url ?? self.sourceURL else {
             throw OperationError.invalidParameters("Missing download URL for '\(self.appName)'.")
         }
         if let appVersion = app as? AppVersion {
@@ -209,6 +282,10 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
             throw OperationError.missingAppBundle(reason: "File does not exist at '\(fileURL.lastPathComponent)'")
         }
         
+        // The context temp directory may end up
+        // holding the downloaded IPA; publish it so
+        // the retry prompt can clean it up.
+        self.context.sharedContext.downloadTemporaryDirectory = self.context.temporaryDirectory
         try FileManager.default.createDirectory(at: self.temporaryDirectory, withIntermediateDirectories: true, attributes: nil)
         
         let appBundleURL: URL
@@ -286,9 +363,9 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
         sharedContext.downloadPauseHandler = { paused in
             download.setPaused(paused)
         }
-        // Ann (2026-12-19 audit): the panel's ✕
-        // reaches the real download through here —
-        // group/task cancellation alone never does.
+        // Ann (2026-12-19 audit): a user stop reaches
+        // the real download through here — group/task
+        // cancellation alone never does.
         // ResumableDownload.cancel() also settles
         // the paused and pause-in-flight states.
         sharedContext.downloadCancelHandler = {
@@ -301,6 +378,12 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
             download.cancel()
         }
         do {
+            // Real download starts here (Ann
+            // 2026-12-20 audit) — see
+            // networkDownloadStarted.
+            if !self.isCancelled, !sharedContext.downloadCancelledByUser {
+                sharedContext.networkDownloadStarted = true
+            }
             let fileURL = try await download.run()
             sharedContext.downloadPauseHandler = nil
             sharedContext.downloadCancelHandler = nil
@@ -319,7 +402,8 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
             sharedContext.downloadPaused = false
             self.activeDownload = nil
             if let resumeData = download.leftoverResumeData {
-                Self.resumeDataCache.store(resumeData, for: cacheKey)
+                let generation = Self.resumeDataCache.store(resumeData, for: cacheKey)
+                sharedContext.recordDownloadResumeEntry(key: cacheKey, generation: generation)
             }
             // A user stop is not a failure: no
             // downloadFailed mark, so no failure
@@ -414,17 +498,32 @@ extension DownloadAppOperation {
 }
 
 /// Thread-safe holder for resume data kept between
-/// pipeline runs (Ann 2026-12-16, see above).
-private final class ResumeDataCache: @unchecked Sendable {
+/// pipeline runs (Ann 2026-12-16, see above). Each
+/// store is a new generation: a queued failure
+/// prompt may only discard the generation its own
+/// failure left, not a newer job's residual under
+/// the same key (Ann 2026-12-20 audit).
+final class ResumeDataCache: @unchecked Sendable {
     private let lock = NSLock()
-    private var storage = [String: Data]()
+    private var storage = [String: (data: Data, generation: UUID)]()
 
     func take(_ key: String) -> Data? {
-        lock.withLock { storage.removeValue(forKey: key) }
+        lock.withLock { storage.removeValue(forKey: key)?.data }
     }
 
-    func store(_ data: Data, for key: String) {
-        lock.withLock { storage[key] = data }
+    @discardableResult
+    func store(_ data: Data, for key: String) -> UUID {
+        let generation = UUID()
+        lock.withLock { storage[key] = (data, generation) }
+        return generation
+    }
+
+    func discard(_ key: String, generation: UUID) {
+        lock.withLock {
+            if storage[key]?.generation == generation {
+                _ = storage.removeValue(forKey: key)
+            }
+        }
     }
 }
 
@@ -441,7 +540,7 @@ private final class ResumeDataCache: @unchecked Sendable {
 ///   across a node switch works.
 /// User cancellation and clear HTTP errors (403/404)
 /// never retry. Needs proper testing on device.
-private final class ResumableDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+final class ResumableDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let url: URL
     private let progress: Progress
     private let onBytes: (Int64, Int64) -> Void
@@ -487,6 +586,13 @@ private final class ResumableDownload: NSObject, URLSessionDownloadDelegate, @un
     /// the failure card's retry (Ann 2026-12-16).
     var leftoverResumeData: Data? {
         lock.withLock { resumeData }
+    }
+
+    private var rawResponse: URLResponse?
+
+    /// Final response (link filename source).
+    var response: URLResponse? {
+        lock.withLock { rawResponse }
     }
 
     init(url: URL, progress: Progress, initialResumeData: Data?, onBytes: @escaping (Int64, Int64) -> Void) {
@@ -738,6 +844,7 @@ private final class ResumableDownload: NSObject, URLSessionDownloadDelegate, @un
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         defer { session.finishTasksAndInvalidate() }
         guard lock.withLock({ downloadTask === self.task }) else { return }
+        lock.withLock { rawResponse = downloadTask.response }
         if let resp = downloadTask.response as? HTTPURLResponse {
             debugLog("[DownloadAppOperation] downloadFile: completed with status \(resp.statusCode) at \(location.path)")
             if resp.statusCode == 403 {

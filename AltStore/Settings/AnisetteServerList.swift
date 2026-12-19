@@ -69,12 +69,12 @@ final class AnisetteViewModel: ObservableObject {
     /// round-trip in ms, or nil when unreachable.
     @MainActor
     func checkConnectivity(manual: Bool = false) async {
-        // Auto checks throttle to once a minute (Ann
+        // Auto checks throttle to once every five minutes (Ann
         // 2026-12-09); the refresh button bypasses.
         let key = "AnisetteConnectivity.lastAutoCheck"
         if !manual {
             let last = UserDefaults.standard.double(forKey: key)
-            guard Date().timeIntervalSince1970 - last >= 60 else { return }
+            guard Date().timeIntervalSince1970 - last >= 300 else { return }
             UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: key)
         }
         guard !isCheckingConnectivity else { return }

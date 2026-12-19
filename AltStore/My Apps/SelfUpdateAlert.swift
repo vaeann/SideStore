@@ -50,14 +50,21 @@ enum SelfUpdateAlert
         let alertController = UIAlertController(title: "发现新版本", message: message, preferredStyle: .alert)
 
         alertController.addAction(UIAlertAction(title: "立即更新", style: .default) { _ in
-            AppManager.shared.update(installedApp, presentingViewController: presenter) { (result) in
+            var group: RefreshGroup?
+            group = AppManager.shared.update(installedApp, presentingViewController: presenter) { (result) in
                 DispatchQueue.main.async {
                     switch result
                     {
                     case .failure(let error) where error is CancellationError:
                         break
                     case .failure(let error):
-                        ToastView(error: error, opensLog: true).show(in: presenter)
+                        // Download/unpack failure:
+                        // unified retry prompt only
+                        // (Ann 2026-12-20).
+                        if group?.isDownloadOrUnpackFailure != true
+                        {
+                            ToastView(error: error, opensLog: true).show(in: presenter)
+                        }
                     case .success:
                         break
                     }

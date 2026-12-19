@@ -593,16 +593,23 @@ final class AppManager: ObservableObject, @unchecked Sendable
     func update(_ installedApp: InstalledApp,
                 to version: AppVersion? = nil,
                 presentingViewController: UIViewController?,
-                completionHandler: @escaping (Result<InstalledApp, Error>) -> Void) -> Progress
+                completionHandler: @escaping (Result<InstalledApp, Error>) -> Void) -> RefreshGroup?
     {
         debugLog("[AppManager] update() called for app: \(installedApp.bundleIdentifier)")
+        // Returns the group (nil when no pipeline
+        // started) so callers can read
+        // isDownloadOrUnpackFailure in their callback
+        // and skip their detailed error toast for a
+        // download failure (Ann 2026-12-20). Progress
+        // is group.progress, as install() callers
+        // already use.
         guard let appVersion = version ?? installedApp.storeApp?.latestSupportedVersion else {
             completionHandler(.failure(OperationError.missingUpdate(appName: installedApp.name)))
-            return Progress.discreteProgress(totalUnitCount: 1)
+            return nil
         }
         guard appVersion as AnyObject !== installedApp else {
             completionHandler(.failure(OperationError.invalidParameters("Make sure we never accidentally 'update' to already installed app.")))
-            return Progress.discreteProgress(totalUnitCount: 1)
+            return nil
         }
         let pipelineHandler = self.makePipelineHandler(presentingViewController: presentingViewController)
         let dbContext = self.getValidDbContext()
@@ -620,13 +627,13 @@ final class AppManager: ObservableObject, @unchecked Sendable
         // books a job's kind from this name when the
         // group arrives before the progress dictionary
         // entry; without it an update was booked as a
-        // refresh for its whole run — no download ring,
+        // refresh for its whole run — no download bar,
         // no "正在下载", subtitle stuck on the old
         // version. No temporary card appears: those are
         // only booked for bundle IDs not yet installed.
         group.sharedContext.pendingAppName = installedApp.name
         group.sharedContext.pendingAppVersion = appVersion.localizedVersion
-        return group.progress
+        return group
     }
     
     @discardableResult
@@ -709,7 +716,7 @@ final class AppManager: ObservableObject, @unchecked Sendable
         // criterion — a reinstall downloads from the
         // source only when the cached bundle is gone
         // and a store app exists. Without this the
-        // download ring showed a cache reinstall as
+        // download bar showed a cache reinstall as
         // "准备中" until DownloadAppOperation ran.
         group.sharedContext.downloadSourceIsLocalFile = !(installedApp.storeApp != nil
             && !FileManager.default.fileExists(atPath: installedApp.fileURL.path))

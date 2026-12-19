@@ -350,31 +350,32 @@ private extension SourceDetailContentViewController
         }
         guard confirmed else { return }
         
+        var group: RefreshGroup?
         do
         {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 // if let installedApp = storeApp.installedApp, installedApp.isUpdateAvailable
                 if let installedApp = storeApp.installedApp, installedApp.hasUpdate
                 {
-                    let progress = AppManager.shared.update(installedApp, presentingViewController: self) { result in
+                    group = AppManager.shared.update(installedApp, presentingViewController: self) { result in
                         continuation.resume(with: result.map { _ in () })
                     }
                     
-                    sender.progress = progress
+                    sender.progress = group?.progress
 
                     // Stay on this page (Ann 2026-12-19); the
-                    // download ring lives on the three tab roots.
+                    // download bar lives on the Apps page.
                 }
                 else
                 {
-                    let group = AppManager.shared.install(.app(storeApp), presentingViewController: self) { result in
+                    group = AppManager.shared.install(.app(storeApp), presentingViewController: self) { result in
                         continuation.resume(with: result.map { _ in () })
                     }
                     
-                    sender.progress = group.progress
+                    sender.progress = group?.progress
 
                     // Stay on this page (Ann 2026-12-19); the
-                    // download ring lives on the three tab roots.
+                    // download bar lives on the Apps page.
                 }
             }
         }
@@ -382,9 +383,15 @@ private extension SourceDetailContentViewController
         catch OperationError.cancelled {}
         catch
         {
-            let toastView = ToastView(error: error)
-            toastView.opensErrorLog = true
-            toastView.show(in: self)
+            // Download/unpack failure already queued
+            // the unified retry prompt; no detailed
+            // toast on top (Ann 2026-12-20).
+            if group?.isDownloadOrUnpackFailure != true
+            {
+                let toastView = ToastView(error: error)
+                toastView.opensErrorLog = true
+                toastView.show(in: self)
+            }
         }
         
         sender.progress = nil

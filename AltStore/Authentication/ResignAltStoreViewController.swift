@@ -16,7 +16,13 @@ final class ResignAltStoreViewController: UIViewController
     var isFreeTeam: Bool = false
     
     var completionHandler: ((Result<Void, Error>) -> Void)?
-    
+
+    // Only the latest attempt's queued download-
+    // failure prompt may retry; an older prompt
+    // answering after a newer refresh started
+    // must not start another one.
+    private var refreshGeneration = 0
+
     @IBOutlet private var placeholderView: PlaceholderView!
     @IBOutlet private var reinstallButton: PillButton!
     
@@ -148,6 +154,8 @@ private extension ResignAltStoreViewController
                 
         func refresh()
         {
+            self.refreshGeneration += 1
+            let generation = self.refreshGeneration
             sender.isIndicatingActivity = true
             
             if let progress = AppManager.shared.installationProgress(for: altStore)
@@ -157,7 +165,8 @@ private extension ResignAltStoreViewController
             }
                         
             // Install, _not_ refresh, to ensure we are installing with a non-revoked certificate.
-            let group = AppManager.shared.install(.app(altStore), presentingViewController: self, context: self.context) { (result) in
+            var group: RefreshGroup!
+            group = AppManager.shared.install(.app(altStore), presentingViewController: self, context: self.context) { (result) in
                 switch result
                 {
                 case .success: self.completionHandler?(.success(()))
@@ -174,6 +183,26 @@ private extension ResignAltStoreViewController
                             return
                         }
                         
+                        // Download/unpack failure: the
+                        // unified retry prompt, with
+                        // this screen's own retry so its
+                        // completion still finishes the
+                        // flow. No detailed alert on top
+                        // (Ann 2026-12-20).
+                        if group.isDownloadOrUnpackFailure
+                        {
+                            DownloadFailurePromptCenter.enqueue(
+                                identity: group.sharedContext.downloadFailurePromptID?.uuidString ?? UUID().uuidString,
+                                resumeEntries: group.sharedContext.downloadResumeEntries,
+                                temporaryURLs: [group.sharedContext.downloadTemporaryDirectory].compactMap { $0 },
+                                onRetry: {
+                                    guard generation == self.refreshGeneration else { return }
+                                    refresh()
+                                }
+                            )
+                            return
+                        }
+
                         let alertController = UIAlertController(title: NSLocalizedString("Failed to Resign SideStore", comment: ""), message: error.localizedFailureReason ?? error.localizedDescription, preferredStyle: .alert)
                         alertController.addAction(UIAlertAction(title: NSLocalizedString("Try Again", comment: ""), style: .default, handler: { (action) in
                             refresh()
@@ -187,6 +216,10 @@ private extension ResignAltStoreViewController
                 }
             }
             
+            // This screen enqueues the download-
+            // failure prompt itself (see above); the
+            // Apps page must not queue a second.
+            group.sharedContext.downloadFailurePromptHandledExternally = true
             sender.progress = group.progress
         }
         

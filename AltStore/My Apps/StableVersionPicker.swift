@@ -142,7 +142,8 @@ enum StableVersionPicker
             return
         }
 
-        AppManager.shared.update(installedApp, to: version, presentingViewController: presenter) { (result) in
+        var group: RefreshGroup?
+        group = AppManager.shared.update(installedApp, to: version, presentingViewController: presenter) { (result) in
             DispatchQueue.main.async {
                 switch result
                 {
@@ -151,9 +152,14 @@ enum StableVersionPicker
                 case .failure(let error) where error is CancellationError:
                     break
                 case .failure(let error):
-                    let toastView = ToastView(error: error)
-                    toastView.opensErrorLog = true
-                    toastView.show(in: presenter)
+                    // Download/unpack failure: unified
+                    // retry prompt only (Ann 2026-12-20).
+                    if group?.isDownloadOrUnpackFailure != true
+                    {
+                        let toastView = ToastView(error: error)
+                        toastView.opensErrorLog = true
+                        toastView.show(in: presenter)
+                    }
                 }
 
                 onFinish?()
@@ -161,7 +167,7 @@ enum StableVersionPicker
         }
 
         // Stay on this page (Ann 2026-12-19); the
-        // download ring lives on the three tab roots.
+        // download bar lives on the Apps page.
     }
 
     /// Compares two version strings the way hasUpdate does: by

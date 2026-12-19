@@ -32,8 +32,7 @@ final class PipelineExecutor: @unchecked Sendable {
         var downloadStepPassed = false
         
         for pipelineStep in pipelineSteps {
-            // Stopped from the download ring panel
-            // while preparing (Ann 2026-12-19
+            // Stopped while preparing (Ann 2026-12-19
             // audit): abort before the download
             // step instead of downloading anyway.
             // Steps after the download are never

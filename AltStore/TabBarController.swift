@@ -70,21 +70,6 @@ final class TabBarController: UITabBarController
         self.applyThemeColor()
         self.installLiveContainerEntryButtons()
 
-        // Download ring (Ann 2026-12-19): same button
-        // on the three tab roots only — named
-        // explicitly so a future fourth tab does not
-        // silently gain one; it hides itself when
-        // nothing is downloading.
-        for tab in [Tab.sources, Tab.myApps, Tab.settings]
-        {
-            guard let viewControllers = self.viewControllers,
-                  viewControllers.indices.contains(tab.rawValue),
-                  let navigationController = viewControllers[tab.rawValue] as? UINavigationController,
-                  let rootViewController = navigationController.viewControllers.first
-            else { continue }
-            DownloadRingCenter.shared.install(on: rootViewController)
-        }
-
         // Ann (2026-12-20): load the Apps page now,
         // even when launching onto another tab. Its
         // bookkeeping (row/pending-card ledgers, link
@@ -92,7 +77,7 @@ final class TabBarController: UITabBarController
         // viewDidLoad; an install started from a
         // detail page and never visiting Apps used
         // to settle with nobody recording it — no
-        // failure row, no retry. Loading the view
+        // failure mark. Loading the view
         // does not select the tab or run the health
         // check (that stays on appear).
         if let viewControllers = self.viewControllers,
@@ -226,7 +211,6 @@ extension TabBarController
             self.sourcesViewController?.deepLinkSourceURL = sourceURL
         }
         
-        DownloadRingCenter.shared.dismissPanel()
         self.selectedIndex = Tab.sources.rawValue
     }
 
@@ -237,7 +221,6 @@ extension TabBarController
     /// is visible.
     func showMyApps()
     {
-        DownloadRingCenter.shared.dismissPanel()
         self.selectedIndex = Tab.myApps.rawValue
 
         if let navigationController = self.viewControllers?[Tab.myApps.rawValue] as? UINavigationController
@@ -251,7 +234,6 @@ extension TabBarController: UITabBarControllerDelegate
 {
     func tabBarController(_ tabBarController: UITabBarController, didSelect viewController: UIViewController)
     {
-        DownloadRingCenter.shared.dismissPanel()
         // Let the switch settle first — the newly selected page
         // may still be dismissing something of its own.
         DispatchQueue.main.async { [weak self] in
@@ -296,13 +278,11 @@ private extension TabBarController
 
     @objc func importApp(_ notification: Notification)
     {
-        DownloadRingCenter.shared.dismissPanel()
         self.selectedIndex = Tab.myApps.rawValue
     }
 
     @objc func openErrorLog(_ notification: Notification)
     {
-        DownloadRingCenter.shared.dismissPanel()
         self.selectedIndex = Tab.settings.rawValue
     }
 }

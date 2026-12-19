@@ -91,7 +91,7 @@ class AppBannerView: NibView
     var pillActionHandler: ((PillButton) -> Void)?
     /// Download-phase still card (Ann 2026-12-20):
     /// the row looks at rest while its download runs
-    /// in the ring panel, but the pill must not fire
+    /// under the top bar, but the pill must not fire
     /// refresh/activate — that opens the loopback
     /// and kills the download (the 2026-12-16
     /// double-fire accident's cousin). Set after
@@ -701,6 +701,33 @@ extension AppBannerView
         self.button.setTitle("\(Int((fraction * 100).rounded()))%", for: .normal)
     }
 
+    /// Deletion paint (Ann 2026-12-20): no
+    /// percentage — 正在删除 inside the pill, the
+    /// label above it hidden, no progress fill.
+    /// isShowingRowProgress stays true so pill taps
+    /// are ignored and resetRowProgress hands the
+    /// label/pill back as usual.
+    func showRowDeleting(tintColor: UIColor)
+    {
+        self.isPillActionBlocked = false
+        self.clearFailureActions()
+        self.isShowingRowProgressFailure = false
+        self.isShowingRowProgress = true
+        self.progressFraction = 0
+        self.displayedPercent = 0
+        self.progressFillView?.layer.removeAllAnimations()
+        self.progressFillView?.isHidden = true
+        if self.savedButtonLabelColor == nil
+        {
+            self.savedButtonLabelColor = self.buttonLabel.textColor
+        }
+        self.buttonLabel.isHidden = true
+        self.button.isIndicatingActivity = false
+        self.button.progress = nil
+        self.button.tintColor = tintColor.deepenedForProgress
+        self.button.setTitle("正在删除", for: .normal)
+        self.button.accessibilityLabel = "正在删除"
+    }
 
     func showRowProgressFailure(text: String, onRetry: (() -> Void)? = nil, onClose: (() -> Void)? = nil)
     {

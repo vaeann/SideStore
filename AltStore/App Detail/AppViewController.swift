@@ -654,7 +654,8 @@ extension AppViewController
         
         InstallAppDialog.present(storeApp: self.app, from: self) { [weak self] in
             guard let self else { return }
-            AppManager.shared.install(.app(self.app), presentingViewController: self) { (result) in
+            var group: RefreshGroup!
+            group = AppManager.shared.install(.app(self.app), presentingViewController: self) { (result) in
                 debugLog("AppViewController: install completion handler invoked with result: \(result)")
                 do
                 {
@@ -662,16 +663,21 @@ extension AppViewController
                 }
                 catch is CancellationError
                 {
-                    // Ignore — includes stopping from
-                    // the download ring panel, which
-                    // settles silently (Ann 2026-12-19).
+                    // Ignore — includes a user stop,
+                    // which settles silently
+                    // (Ann 2026-12-19).
                 }
                 catch
                 {
-                    DispatchQueue.main.async {
-                        let toastView = ToastView(error: error)
-                        toastView.opensErrorLog = true
-                        toastView.show(in: self)
+                    // Download/unpack failure: unified
+                    // retry prompt only (Ann 2026-12-20).
+                    if !group.isDownloadOrUnpackFailure
+                    {
+                        DispatchQueue.main.async {
+                            let toastView = ToastView(error: error)
+                            toastView.opensErrorLog = true
+                            toastView.show(in: self)
+                        }
                     }
                 }
                 
@@ -681,7 +687,7 @@ extension AppViewController
             }
 
             // Stay on this page (Ann 2026-12-19); the
-            // download ring lives on the three tab roots.
+            // download bar lives on the Apps page.
         }
     }
     
@@ -699,16 +705,22 @@ extension AppViewController
             return
         }
         
-        AppManager.shared.update(installedApp, to: version, presentingViewController: self) { (result) in
+        var group: RefreshGroup?
+        group = AppManager.shared.update(installedApp, to: version, presentingViewController: self) { (result) in
             DispatchQueue.main.async {
                 switch result
                 {
                 case .success: debugLog("Updated app from AppViewController: \(installedApp.bundleIdentifier)")
                 case .failure(let error) where error is CancellationError: break
                 case .failure(let error):
-                    let toastView = ToastView(error: error)
-                    toastView.opensErrorLog = true
-                    toastView.show(in: self)
+                    // Download/unpack failure: unified
+                    // retry prompt only (Ann 2026-12-20).
+                    if group?.isDownloadOrUnpackFailure != true
+                    {
+                        let toastView = ToastView(error: error)
+                        toastView.opensErrorLog = true
+                        toastView.show(in: self)
+                    }
                 }
 
                 self.update()
@@ -716,7 +728,7 @@ extension AppViewController
         }
 
         // Stay on this page (Ann 2026-12-19); the
-        // download ring lives on the three tab roots.
+        // download bar lives on the Apps page.
 
         self.update()
     }

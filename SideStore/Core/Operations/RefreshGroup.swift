@@ -59,6 +59,19 @@ final class RefreshGroup: NSObject
         set { self.lock.withLock { self._currentStep = newValue } }
     }
         
+    /// Ann's fork (2026-12-20): this job failed in
+    /// the download/unpack operation on a package
+    /// that came over the network — the one failure
+    /// class that only gets the unified
+    /// 「下载失败 / 是否重试？」 prompt. Local files keep their
+    /// detailed error, and preflight / signing /
+    /// install failures never set the mark.
+    var isDownloadOrUnpackFailure: Bool
+    {
+        return self.sharedContext.downloadOrUnpackFailed
+            && !self.sharedContext.downloadSourceIsLocalFile
+    }
+
     private(set) var results = [String: Result<InstalledApp, Error>]()
     
     // Keep strong references to managed object contexts

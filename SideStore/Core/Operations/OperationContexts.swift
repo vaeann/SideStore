@@ -277,10 +277,17 @@ final class SharedPipelineContext: @unchecked Sendable
     private var rawPendingAppVersion: String?
     private var rawPendingAppBundleID: String?
     private var rawPendingFinalBundleID: String?
+    private var rawNetworkDownloadStarted = false
     private var rawDownloadBytesWritten: Int64 = 0
     private var rawDownloadBytesExpected: Int64 = 0
     private var rawDownloadFinishedAt: Date?
     private var rawDownloadFailed = false
+    private var rawDownloadOrUnpackFailed = false
+    private var rawDownloadRetryVersionID: URL?
+    private var rawDownloadResumeEntries = [String: UUID]()
+    private var rawDownloadFailurePromptID: UUID?
+    private var rawDownloadTemporaryDirectory: URL?
+    private var rawDownloadFailurePromptHandledExternally = false
     private var rawDownloadPaused = false
     private var rawDownloadCancelledByUser = false
     private var rawDownloadPauseHandler: ((Bool) -> Void)?
@@ -345,6 +352,16 @@ final class SharedPipelineContext: @unchecked Sendable
         set { lock.withLock { rawPendingFinalBundleID = newValue } }
     }
 
+    /// Ann's fork (2026-12-20 audit): the network
+    /// download itself has started. The step alone
+    /// is reached before the unsupported-version
+    /// confirmation; bytes alone would wait for the
+    /// first byte on a slow connection.
+    var networkDownloadStarted: Bool {
+        get { lock.withLock { rawNetworkDownloadStarted } }
+        set { lock.withLock { rawNetworkDownloadStarted = newValue } }
+    }
+
     var downloadBytesWritten: Int64 {
         get { lock.withLock { rawDownloadBytesWritten } }
         set { lock.withLock { rawDownloadBytesWritten = newValue } }
@@ -368,6 +385,59 @@ final class SharedPipelineContext: @unchecked Sendable
         set { lock.withLock { rawDownloadFailed = newValue } }
     }
 
+    /// Ann's fork (2026-12-20): the download/unpack
+    /// operation itself failed (network download,
+    /// unzip, dependency download), as opposed to
+    /// preflight / login / loopback preparation
+    /// before it or signing/install after it.
+    /// DownloadAppOperation sets this; every entry
+    /// point reads it to keep a download failure to
+    /// the unified retry prompt instead of stacking
+    /// its own detailed error on top.
+    var downloadOrUnpackFailed: Bool {
+        get { lock.withLock { rawDownloadOrUnpackFailed } }
+        set { lock.withLock { rawDownloadOrUnpackFailed = newValue } }
+    }
+
+    /// Exact version targeted, fallback included.
+    var downloadRetryVersionID: URL? {
+        get { lock.withLock { rawDownloadRetryVersionID } }
+        set { lock.withLock { rawDownloadRetryVersionID = newValue } }
+    }
+
+    /// Resume leftovers this job stored, by key and
+    /// generation. Prompt "no" discards only its
+    /// own generation, never a newer job's.
+    var downloadResumeEntries: [String: UUID] {
+        get { lock.withLock { rawDownloadResumeEntries } }
+        set { lock.withLock { rawDownloadResumeEntries = newValue } }
+    }
+
+    func recordDownloadResumeEntry(key: String, generation: UUID) {
+        lock.withLock { rawDownloadResumeEntries[key] = generation }
+    }
+
+    /// Identity of this job's download failure, so
+    /// the same failure settling through two
+    /// channels prompts once, while a later failure
+    /// of the same app prompts again.
+    var downloadFailurePromptID: UUID? {
+        get { lock.withLock { rawDownloadFailurePromptID } }
+        set { lock.withLock { rawDownloadFailurePromptID = newValue } }
+    }
+
+    /// Temp directory holding the downloaded package.
+    var downloadTemporaryDirectory: URL? {
+        get { lock.withLock { rawDownloadTemporaryDirectory } }
+        set { lock.withLock { rawDownloadTemporaryDirectory = newValue } }
+    }
+
+    /// Resign-host screen prompts with its own retry.
+    var downloadFailurePromptHandledExternally: Bool {
+        get { lock.withLock { rawDownloadFailurePromptHandledExternally } }
+        set { lock.withLock { rawDownloadFailurePromptHandledExternally = newValue } }
+    }
+
     /// Ann (2026-12-13): tapping the download card's
     /// icon placeholder pauses/resumes the network
     /// download. DownloadAppOperation registers the
@@ -381,10 +451,10 @@ final class SharedPipelineContext: @unchecked Sendable
         set { lock.withLock { rawDownloadPaused = newValue } }
     }
 
-    /// Ann's fork (2026-12-19): set when the user stops
-    /// the download from the download ring panel, so
-    /// the job settles silently — no failure card, no
-    /// toast — instead of reading as a failure.
+    /// Ann's fork (2026-12-19): set when the user
+    /// stops the download, so the job settles
+    /// silently — no failure card, no prompt —
+    /// instead of reading as a failure.
     var downloadCancelledByUser: Bool {
         get { lock.withLock { rawDownloadCancelledByUser } }
         set { lock.withLock { rawDownloadCancelledByUser = newValue } }
@@ -401,8 +471,8 @@ final class SharedPipelineContext: @unchecked Sendable
     /// URLSession cancellation here while its
     /// download runs; cancelling the group's Swift
     /// task alone never reaches the download
-    /// continuation, so the panel's ✕ used to do
-    /// nothing. Nil while preparing — the mark
+    /// continuation, so a stop used to do nothing.
+    /// Nil while preparing — the mark
     /// alone then stops the pipeline before the
     /// download step (PipelineExecutor checks it).
     var downloadCancelHandler: (() -> Void)? {

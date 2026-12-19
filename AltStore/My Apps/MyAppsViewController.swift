@@ -4311,7 +4311,7 @@ private extension MyAppsViewController
                 case .failure(let error):
                     debugLog("Failed to resign app: \(error)")
                     DispatchQueue.main.async {
-                        ToastView(error: error, opensLog: true).show(in: presentingViewController ?? self)
+                        ToastView(error: error, opensLog: true).show(in: self.presentingViewController ?? self)
                         self.reconfigureVisibleCells()
                     }
                 case .success(let app):

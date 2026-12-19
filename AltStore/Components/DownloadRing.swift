@@ -984,7 +984,7 @@ final class DownloadRingRowView: UIStackView
         self.alignment = .center
         self.spacing = 10
         self.isLayoutMarginsRelativeArrangement = true
-        self.layoutMargins = UIEdgeInsets(top: 0, left: 12, right: 6, bottom: 0)
+        self.layoutMargins = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 6)
         self.layer.cornerRadius = 14
         self.layer.borderWidth = 0.5
         self.heightAnchor.constraint(equalToConstant: 56).isActive = true

@@ -267,7 +267,9 @@ final class SharedPipelineContext: @unchecked Sendable
     private var rawDownloadFinishedAt: Date?
     private var rawDownloadFailed = false
     private var rawDownloadPaused = false
+    private var rawDownloadCancelledByUser = false
     private var rawDownloadPauseHandler: ((Bool) -> Void)?
+    private var rawDownloadCancelHandler: (() -> Void)?
 
     /// Ann's fork (2026-12-06): identity for the Apps
     /// page's temporary install card, which stands in
@@ -364,9 +366,49 @@ final class SharedPipelineContext: @unchecked Sendable
         set { lock.withLock { rawDownloadPaused = newValue } }
     }
 
+    /// Ann's fork (2026-12-19): set when the user stops
+    /// the download from the download ring panel, so
+    /// the job settles silently — no failure card, no
+    /// toast — instead of reading as a failure.
+    var downloadCancelledByUser: Bool {
+        get { lock.withLock { rawDownloadCancelledByUser } }
+        set { lock.withLock { rawDownloadCancelledByUser = newValue } }
+    }
+
     var downloadPauseHandler: ((Bool) -> Void)? {
         get { lock.withLock { rawDownloadPauseHandler } }
         set { lock.withLock { rawDownloadPauseHandler = newValue } }
+    }
+
+    /// Ann's fork (2026-12-19 audit): the stop
+    /// counterpart of downloadPauseHandler.
+    /// DownloadAppOperation registers the real
+    /// URLSession cancellation here while its
+    /// download runs; cancelling the group's Swift
+    /// task alone never reaches the download
+    /// continuation, so the panel's ✕ used to do
+    /// nothing. Nil while preparing — the mark
+    /// alone then stops the pipeline before the
+    /// download step (PipelineExecutor checks it).
+    var downloadCancelHandler: (() -> Void)? {
+        get { lock.withLock { rawDownloadCancelHandler } }
+        set { lock.withLock { rawDownloadCancelHandler = newValue } }
+    }
+
+    /// Marks the job user-stopped and fires the
+    /// registered download cancellation, if any.
+    /// Mark and handler are swapped under the same
+    /// lock DownloadAppOperation registers through,
+    /// so a stop racing registration is never lost:
+    /// either the handler is grabbed here, or the
+    /// operation sees the mark right after
+    /// registering and cancels itself.
+    func cancelDownloadByUser() {
+        let handler = lock.withLock { () -> (() -> Void)? in
+            rawDownloadCancelledByUser = true
+            return rawDownloadCancelHandler
+        }
+        handler?()
     }
 
     func setDownloadPaused(_ paused: Bool) {

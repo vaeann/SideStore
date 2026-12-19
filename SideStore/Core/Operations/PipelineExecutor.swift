@@ -29,8 +29,23 @@ final class PipelineExecutor: @unchecked Sendable {
         operationProgress: Progress?
     ) async throws -> InstalledApp {
         var finalApp: InstalledApp?
+        var downloadStepPassed = false
         
         for pipelineStep in pipelineSteps {
+            // Stopped from the download ring panel
+            // while preparing (Ann 2026-12-19
+            // audit): abort before the download
+            // step instead of downloading anyway.
+            // Steps after the download are never
+            // checked — a stop that raced the
+            // download's finish must not kill
+            // signing/installing already under way.
+            if !downloadStepPassed, group.sharedContext.downloadCancelledByUser {
+                throw OperationError.cancelled
+            }
+            if pipelineStep.step == .downloadApp {
+                downloadStepPassed = true
+            }
             group.currentStep = pipelineStep.step
             if let result = try await executeStep(
                 pipelineStep.step,

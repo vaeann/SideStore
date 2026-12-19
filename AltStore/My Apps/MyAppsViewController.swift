@@ -392,6 +392,14 @@ class MyAppsViewController: UICollectionViewController
         
         NotificationCenter.default.addObserver(self, selector: #selector(MyAppsViewController.didChangeAppIcon(_:)), name: UIApplication.didChangeAppIconNotification, object: nil)
 
+        // Download ring (Ann 2026-12-19): link downloads
+        // are private to this page, so expose them to the
+        // ring through its minimal read-only provider.
+        DownloadRingCenter.shared.linkTasksProvider = { [weak self] in
+            self?.downloadRingLinkTasks() ?? []
+        }
+        DownloadRingCenter.shared.install(on: self)
+
         // Health indicator: starts undetermined (the orange
         // exclamation); the first check runs on appear.
         self.renderHealthIndicator()
@@ -631,6 +639,9 @@ class MyAppsViewController: UICollectionViewController
         case .unhealthy:
             self.showHealthSymbol("xmark.circle.fill", tint: .systemRed)
         }
+        // Assigning rightBarButtonItem above replaces all
+        // right items; put the download ring back.
+        DownloadRingCenter.shared.install(on: self)
         #endif
     }
 
@@ -1053,7 +1064,14 @@ class MyAppsViewController: UICollectionViewController
                 // the card has nothing left to stand for.
                 let group = self.rowProgressGroups[bundleID]
                 let failed: Bool
-                if let result = group?.results[bundleID], case .failure = result
+                if group?.sharedContext.downloadCancelledByUser == true
+                {
+                    // Stopped from the download ring panel:
+                    // the card just goes away, no failure
+                    // mark (Ann 2026-12-19).
+                    failed = false
+                }
+                else if let result = group?.results[bundleID], case .failure = result
                 {
                     failed = true
                 }
@@ -1113,8 +1131,10 @@ class MyAppsViewController: UICollectionViewController
         let wasLinkCovered = self.linkCoveredBundleIDs.remove(bundleID) != nil
 
         var failed = false
+        var cancelledByUser = false
         if let group = self.rowProgressGroups[bundleID]
         {
+            cancelledByUser = group.sharedContext.downloadCancelledByUser
             // Keep the revealed icon card-side before
             // the group goes away, so a failure card
             // never regresses to the grid tile
@@ -1136,6 +1156,13 @@ class MyAppsViewController: UICollectionViewController
             // the row's own mark too left two marks to
             // dismiss, the row's without a retry
             // (Ann 2026-12-14).
+            // Stopped from the download ring panel: settle
+            // silently, no failure mark (Ann 2026-12-19).
+            if cancelledByUser
+            {
+                failed = false
+                self.failureRetries[bundleID] = nil
+            }
             if failed, !wasLinkCovered
             {
                 self.rowProgressFailures[bundleID] = (kind == .refresh) ? "续签失败" : "安装失败"
@@ -1158,7 +1185,7 @@ class MyAppsViewController: UICollectionViewController
         // skips it — its card is holding instead, and
         // two full progresses is the double display
         // being removed. Failure never waits.
-        if !failed, !wasLinkCovered, kind != nil
+        if !failed, !cancelledByUser, !wasLinkCovered, kind != nil
         {
             self.completingRowStageTexts[bundleID] = Self.rowStageNames(kind: kind ?? .install).last
             self.refreshVisibleRowProgress()
@@ -3238,6 +3265,85 @@ private extension MyAppsViewController
         self.refreshPendingCards()
     }
     
+    /// Link downloads for the download ring panel
+    /// (Ann 2026-12-19): read-only snapshot plus the
+    /// same pause/cancel actions the card and top bar
+    /// use, resolved by job token at tap time because
+    /// the peek may rekey the job mid-download.
+    private func downloadRingLinkTasks() -> [DownloadRingTask]
+    {
+        var tasks = [DownloadRingTask]()
+        for cardID in self.linkCardOrder
+        {
+            guard let job = self.linkJobs[cardID] else { continue }
+            let token = job.token
+            let url: URL?
+            if case .link(let linkURL, _) = self.failureRetries[cardID]
+            {
+                url = linkURL
+            }
+            else
+            {
+                url = nil
+            }
+            let filename = url?.lastPathComponent ?? ""
+            let filenameBase = url?.deletingPathExtension().lastPathComponent.removingPercentEncoding
+                ?? url?.deletingPathExtension().lastPathComponent
+
+            if let download = self.linkDownloadCards[cardID]
+            {
+                // The card name starts as the filename and
+                // becomes the real name when the peek (or
+                // the handoff identity) lands.
+                let realName = job.expected?.name ?? (download.name != filenameBase ? download.name : nil)
+                let display = DownloadRingCenter.linkDisplayName(realName: realName, filename: filename, domain: url?.host)
+                tasks.append(DownloadRingTask(
+                    id: "link-" + token,
+                    name: display.name,
+                    domain: display.domain,
+                    received: download.task.countOfBytesReceived,
+                    expected: download.task.countOfBytesExpectedToReceive,
+                    state: self.linkDownloadPaused.contains(cardID) ? .paused : .downloading,
+                    togglePause: { [weak self] in
+                        guard let self,
+                              let currentID = self.linkJobs.first(where: { $0.value.token == token })?.key
+                        else { return }
+                        self.toggleDownloadPause(bundleID: currentID)
+                    },
+                    cancel: { [weak self] in
+                        guard let self,
+                              let currentID = self.linkJobs.first(where: { $0.value.token == token })?.key,
+                              let current = self.linkDownloadCards[currentID]
+                        else { return }
+                        self.linkDownloadCancelled.insert(currentID)
+                        current.task.cancel()
+                    }
+                ))
+            }
+            else if let group = self.linkInstallGroups[cardID],
+                    group.currentStep == nil || group.currentStep == .downloadApp
+            {
+                // Downloaded, unpacking in the pipeline:
+                // the row lingers a few seconds, buttons
+                // disabled, then installation takes over
+                // on the card.
+                let display = DownloadRingCenter.linkDisplayName(realName: job.expected?.name ?? group.sharedContext.pendingAppName, filename: filename, domain: url?.host)
+                let finished = self.linkDownloadFinishedBytes[cardID] ?? 0
+                tasks.append(DownloadRingTask(
+                    id: "link-" + token,
+                    name: display.name,
+                    domain: display.domain,
+                    received: finished,
+                    expected: finished,
+                    state: .unpacking,
+                    togglePause: {},
+                    cancel: {}
+                ))
+            }
+        }
+        return tasks
+    }
+
     private func downloadAndSideload(from url: URL, expected: LinkExpectedIdentity? = nil, completion: @escaping (Result<Void, Error>) -> Void)
     {
         self.pendingImportURL = nil
@@ -3376,7 +3482,32 @@ private extension MyAppsViewController
                     self.linkDownloadPaused.remove(cardID)
                     self.linkJobs[cardID] = nil
                     self.failureRetries[cardID] = nil
+                    // Ann (2026-12-19 audit): clear the
+                    // card/row bookkeeping too — the
+                    // failure path always did, the
+                    // cancel path left a frozen
+                    // temporary card or row mark behind
+                    // and blocked the next job's
+                    // booking on that row. Cardless
+                    // jobs simply have none of these.
+                    self.pendingCardIDs.removeAll { $0 == cardID }
+                    self.pendingCardStages[cardID] = nil
+                    self.pendingCardFailures.remove(cardID)
+                    self.pendingCardIconLoads.remove(cardID)
+                    self.pendingCardIconRetryDates[cardID] = nil
+                    self.pendingCardIconArchive[cardID] = nil
+                    self.completingCardIDs.remove(cardID)
+                    self.rowProgressKinds[cardID] = nil
+                    self.rowProgressStages[cardID] = nil
+                    self.rowProgressFailures[cardID] = nil
+                    self.failureSubtitles[cardID] = nil
+                    self.completingRowStageTexts[cardID] = nil
+                    self.linkDownloadFinishedBytes[cardID] = nil
                     self.refreshLinkTopBarTapButton()
+                    self.collectionView.collectionViewLayout.invalidateLayout()
+                    self.collectionView.reloadData()
+                    self.refreshPendingCards()
+                    self.syncRowProgress()
                     completion(.failure(OperationError.cancelled))
                     return
                 }
@@ -3464,6 +3595,7 @@ private extension MyAppsViewController
         // alive) and paints the card right away.
         self.syncRowProgress()
         task.resume()
+        DownloadRingCenter.shared.refresh()
         if expected == nil
         {
             // Peek beside the download, never in front

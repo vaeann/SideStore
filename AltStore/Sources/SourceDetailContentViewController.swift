@@ -362,8 +362,8 @@ private extension SourceDetailContentViewController
                     
                     sender.progress = progress
 
-                    // Jump to the Apps page so the update progress is visible (Ann 2026-12-08).
-                    (self.tabBarController as? TabBarController)?.showMyApps()
+                    // Stay on this page (Ann 2026-12-19); the
+                    // download ring lives on the three tab roots.
                 }
                 else
                 {
@@ -373,8 +373,8 @@ private extension SourceDetailContentViewController
                     
                     sender.progress = group.progress
 
-                    // Jump to the Apps page so the install progress is visible (Ann 2026-12-08).
-                    (self.tabBarController as? TabBarController)?.showMyApps()
+                    // Stay on this page (Ann 2026-12-19); the
+                    // download ring lives on the three tab roots.
                 }
             }
         }

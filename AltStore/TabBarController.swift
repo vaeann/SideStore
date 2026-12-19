@@ -70,6 +70,21 @@ final class TabBarController: UITabBarController
         self.applyThemeColor()
         self.installLiveContainerEntryButtons()
 
+        // Download ring (Ann 2026-12-19): same button
+        // on the three tab roots only — named
+        // explicitly so a future fourth tab does not
+        // silently gain one; it hides itself when
+        // nothing is downloading.
+        for tab in [Tab.sources, Tab.myApps, Tab.settings]
+        {
+            guard let viewControllers = self.viewControllers,
+                  viewControllers.indices.contains(tab.rawValue),
+                  let navigationController = viewControllers[tab.rawValue] as? UINavigationController,
+                  let rootViewController = navigationController.viewControllers.first
+            else { continue }
+            DownloadRingCenter.shared.install(on: rootViewController)
+        }
+
         #if !os(tvOS)
         NotificationCenter.default.addObserver(self, selector: #selector(TabBarController.themeColorDidChange(_:)), name: ThemeManager.themeDidChangeNotification, object: nil)
         #endif
@@ -217,6 +232,7 @@ extension TabBarController: UITabBarControllerDelegate
 {
     func tabBarController(_ tabBarController: UITabBarController, didSelect viewController: UIViewController)
     {
+        DownloadRingCenter.shared.dismissPanel()
         // Let the switch settle first — the newly selected page
         // may still be dismissing something of its own.
         DispatchQueue.main.async { [weak self] in

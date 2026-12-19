@@ -700,6 +700,15 @@ final class AppManager: ObservableObject, @unchecked Sendable
         // update() — a reinstall is an install-kind job
         // on the Apps page, not a refresh.
         group.sharedContext.pendingAppName = installedApp.name
+        // Ann's fork (2026-12-19 audit): seed the
+        // local-file mark with PipelineRunner's own
+        // criterion — a reinstall downloads from the
+        // source only when the cached bundle is gone
+        // and a store app exists. Without this the
+        // download ring showed a cache reinstall as
+        // "准备中" until DownloadAppOperation ran.
+        group.sharedContext.downloadSourceIsLocalFile = !(installedApp.storeApp != nil
+            && !FileManager.default.fileExists(atPath: installedApp.fileURL.path))
         return group
     }
     

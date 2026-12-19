@@ -662,7 +662,9 @@ extension AppViewController
                 }
                 catch is CancellationError
                 {
-                    // Ignore
+                    // Ignore — includes stopping from
+                    // the download ring panel, which
+                    // settles silently (Ann 2026-12-19).
                 }
                 catch
                 {
@@ -678,8 +680,8 @@ extension AppViewController
                 }
             }
 
-            // Jump to the Apps page so the install progress is visible (Ann 2026-12-08).
-            (self.tabBarController as? TabBarController)?.showMyApps()
+            // Stay on this page (Ann 2026-12-19); the
+            // download ring lives on the three tab roots.
         }
     }
     
@@ -713,8 +715,8 @@ extension AppViewController
             }
         }
 
-        // Jump to the Apps page so the update progress is visible (Ann 2026-12-08).
-        (self.tabBarController as? TabBarController)?.showMyApps()
+        // Stay on this page (Ann 2026-12-19); the
+        // download ring lives on the three tab roots.
 
         self.update()
     }

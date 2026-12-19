@@ -65,6 +65,10 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
         }
         
         if self.isCancelled { throw OperationError.cancelled }
+        // Stopped from the download ring panel while
+        // preparing (Ann 2026-12-19 audit): never
+        // start the download at all.
+        if self.context.sharedContext.downloadCancelledByUser { throw OperationError.cancelled }
         if let error = self.context.error { throw error }
         
         debugLog("[DownloadAppOperation] Downloading App: \(self.bundleIdentifier)")
@@ -82,6 +86,7 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
         self.context.sharedContext.downloadFailed = false
         self.context.sharedContext.downloadPaused = false
         self.context.sharedContext.downloadPauseHandler = nil
+        self.context.sharedContext.downloadCancelHandler = nil
 
         do {
             var appVersion: AppVersion?
@@ -250,6 +255,7 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
         // only checks once at the top); re-check
         // here so an early cancel is not swallowed.
         if self.isCancelled { throw OperationError.cancelled }
+        if self.context.sharedContext.downloadCancelledByUser { throw OperationError.cancelled }
         debugLog("[DownloadAppOperation] download started: \(downloadURL)")
         let sharedContext = self.context.sharedContext
         let cacheKey = self.bundleIdentifier + "|" + downloadURL.absoluteString
@@ -280,9 +286,24 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
         sharedContext.downloadPauseHandler = { paused in
             download.setPaused(paused)
         }
+        // Ann (2026-12-19 audit): the panel's ✕
+        // reaches the real download through here —
+        // group/task cancellation alone never does.
+        // ResumableDownload.cancel() also settles
+        // the paused and pause-in-flight states.
+        sharedContext.downloadCancelHandler = {
+            download.cancel()
+        }
+        if sharedContext.downloadCancelledByUser {
+            // Stop landed before the handler above
+            // was registered; cancelDownloadByUser
+            // found nothing to fire, so fire it here.
+            download.cancel()
+        }
         do {
             let fileURL = try await download.run()
             sharedContext.downloadPauseHandler = nil
+            sharedContext.downloadCancelHandler = nil
             sharedContext.downloadPaused = false
             self.activeDownload = nil
             // Stamp the finish the moment the network
@@ -294,12 +315,17 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
             return fileURL
         } catch {
             sharedContext.downloadPauseHandler = nil
+            sharedContext.downloadCancelHandler = nil
             sharedContext.downloadPaused = false
             self.activeDownload = nil
             if let resumeData = download.leftoverResumeData {
                 Self.resumeDataCache.store(resumeData, for: cacheKey)
             }
-            if !self.isCancelled {
+            // A user stop is not a failure: no
+            // downloadFailed mark, so no failure
+            // card or "下载失败" subtitle follows
+            // (Ann 2026-12-19).
+            if !self.isCancelled, !sharedContext.downloadCancelledByUser {
                 sharedContext.downloadFailed = true
             }
             throw error

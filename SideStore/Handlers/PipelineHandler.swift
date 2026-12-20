@@ -340,7 +340,6 @@ final class PipelineHandler: PipelineExecutionHandler,
     }
 
     @MainActor
-    @MainActor
     func resolveBundleIDOverride(initialBundleID: String,
                                  appName: String,
                                  isInstalled: Bool,
@@ -640,7 +639,7 @@ struct AppIDCustomizationView: View
     {
         NavigationView {
             List {
-                Section(header: Text("APP ID · \(appName)")) {
+                Section("APP ID · \(appName)") {
                     row(title: "它自己的 App ID",
                         subtitle: "\(ownBaseID).\(teamID)",
                         warning: isInstalled ? "替换现有应用，数据保留" : nil,
@@ -776,7 +775,7 @@ struct AppIDReuseListView: View
     var body: some View
     {
         List {
-            Section(header: Text("不在这台设备上的 App 的 App ID")) {
+            Section("不在这台设备上的 App 的 App ID") {
                 ForEach(orphans) { orphan in
                     Button {
                         reused = orphan

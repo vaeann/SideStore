@@ -639,7 +639,7 @@ struct AppIDCustomizationView: View
     {
         NavigationView {
             SwiftUI.List {
-                SwiftUI.Section("APP ID · \(appName)") {
+                SwiftUI.Section {
                     row(title: "它自己的 App ID",
                         subtitle: "\(ownBaseID).\(teamID)",
                         warning: isInstalled ? "替换现有应用，数据保留" : nil,
@@ -685,6 +685,8 @@ struct AppIDCustomizationView: View
                                 .buttonStyle(.bordered)
                         }
                     }
+                } header: {
+                    Text("APP ID · \(appName)")
                 }
             }
             .listStyle(.insetGrouped)
@@ -775,9 +777,9 @@ struct AppIDReuseListView: View
     var body: some View
     {
         SwiftUI.List {
-            SwiftUI.Section("不在这台设备上的 App 的 App ID") {
+            SwiftUI.Section {
                 ForEach(orphans) { orphan in
-                    Button {
+                    SwiftUI.Button {
                         reused = orphan
                         onPick()
                         // Picking returns at once; no
@@ -806,6 +808,8 @@ struct AppIDReuseListView: View
                         }
                     }
                 }
+            } header: {
+                Text("不在这台设备上的 App 的 App ID")
             }
         }
         .listStyle(.insetGrouped)

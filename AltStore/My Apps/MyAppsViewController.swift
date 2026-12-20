@@ -293,6 +293,10 @@ class MyAppsViewController: UICollectionViewController
     private enum FailureRetry
     {
         case link(URL, LinkExpectedIdentity?)
+        /// Link package already downloaded; install-phase
+        /// failure retries from this file, falling back
+        /// to the link if it is gone (Ann 2026-12-20).
+        case downloadedLink(URL, URL, LinkExpectedIdentity?)
         case localFile(URL)
         case storeInstall
         /// Exact targeted version (object-ID URI).
@@ -330,6 +334,12 @@ class MyAppsViewController: UICollectionViewController
     // back to the grid tile over an icon it already
     // showed (Ann 2026-12-13).
     private var pendingCardIconArchive = [String: UIImage]()
+    // Same for the card tint: at the 100% hold the
+    // group (and its source tint) is gone, and an
+    // icon with no samplable color fell back to the
+    // theme color — Ann's yellow theme flashed the
+    // whole card yellow (Ann 2026-12-20).
+    private var pendingCardTintArchive = [String: UIColor]()
     private weak var pendingFooterView: PendingInstallsFooterView?
 
     // Link installs (Ann 2026-12-12, one card
@@ -2139,11 +2149,35 @@ class MyAppsViewController: UICollectionViewController
     /// (Ann 2026-12-20 audit).
     private func failureRowBundleID(forKey key: String) -> String?
     {
-        if case .link(_, let expected) = self.failureRetries[key], let expected
+        let expected: LinkExpectedIdentity?
+        switch self.failureRetries[key]
+        {
+        case .link(_, let value), .downloadedLink(_, _, let value):
+            expected = value
+        default:
+            expected = nil
+        }
+        if let expected
         {
             return self.resolvedRowBundleID(forExpectedBundleID: expected.bundleID)
         }
         return nil
+    }
+
+    /// Deletes a downloaded link package kept for
+    /// retry. Only our own temporary download
+    /// directory goes; the installed app and its
+    /// Payloads resign cache are elsewhere
+    /// (Ann 2026-12-20).
+    private func discardDownloadedPackage(at fileURL: URL?)
+    {
+        guard let fileURL else { return }
+        let directory = fileURL.deletingLastPathComponent()
+        let temporaryDirectory = FileManager.default.temporaryDirectory
+        guard directory.path.hasPrefix(temporaryDirectory.path),
+              directory.path != temporaryDirectory.path
+        else { return }
+        try? FileManager.default.removeItem(at: directory)
     }
 
     /// The installed row a link package's expected
@@ -2180,6 +2214,10 @@ class MyAppsViewController: UICollectionViewController
         {
             if let failureRowID, failureRowID != bundleID
             {
+                if case .downloadedLink(let fileURL, _, _) = self.failureRetries[bundleID]
+                {
+                    self.discardDownloadedPackage(at: fileURL)
+                }
                 self.failureRetries[bundleID] = nil
             }
             self.rowProgressFailures[bundleID] = nil
@@ -2209,6 +2247,10 @@ class MyAppsViewController: UICollectionViewController
         self.downloadFailureCardIDs[bundleID] = nil
         if !keepRetry
         {
+            if case .downloadedLink(let fileURL, _, _) = self.failureRetries[bundleID]
+            {
+                self.discardDownloadedPackage(at: fileURL)
+            }
             self.failureRetries[bundleID] = nil
         }
         self.linkDownloadFinishedBytes[bundleID] = nil
@@ -2293,6 +2335,36 @@ class MyAppsViewController: UICollectionViewController
             // as it books.
             self.dismissFailure(bundleID: bundleID, keepRetry: true)
             self.downloadAndSideload(from: url, expected: expected, presentingViewController: host) { _ in }
+        case .downloadedLink(let fileURL, let url, let expected):
+            self.dismissFailure(bundleID: bundleID, keepRetry: true)
+            if FileManager.default.fileExists(atPath: fileURL.path)
+            {
+                // Reuse the downloaded package; only
+                // signing/install runs again. A repeat
+                // failure re-registers as downloadedLink
+                // so closing its card still deletes the
+                // temporary package (Ann 2026-12-20).
+                self.sideloadApp(at: fileURL, presentingViewController: host) { [weak self] result in
+                    guard let self else { return }
+                    switch result
+                    {
+                    case .success:
+                        self.discardDownloadedPackage(at: fileURL)
+                    case .failure:
+                        for (key, retry) in Array(self.failureRetries)
+                        {
+                            if case .localFile(let localURL) = retry, localURL == fileURL
+                            {
+                                self.failureRetries[key] = .downloadedLink(fileURL, url, expected)
+                            }
+                        }
+                    }
+                }
+            }
+            else
+            {
+                self.downloadAndSideload(from: url, expected: expected, presentingViewController: host) { _ in }
+            }
         case .localFile(let url):
             guard FileManager.default.fileExists(atPath: url.path) else
             {
@@ -2641,7 +2713,7 @@ class MyAppsViewController: UICollectionViewController
 
         let shared = self.rowProgressGroups[bundleID]?.sharedContext
         let tintColor = (shared?.pendingAppIcon ?? self.pendingCardIconArchive[bundleID])?.cardTintColor
-            ?? shared?.pendingAppTintColor ?? .altPrimary
+            ?? shared?.pendingAppTintColor ?? self.pendingCardTintArchive[bundleID] ?? .altPrimary
         card.tintColor = tintColor
 
         let app = AnyApp(name: shared?.pendingAppName ?? self.linkDownloadCards[bundleID]?.name ?? "", bundleIdentifier: bundleID, url: nil, storeApp: nil)
@@ -2836,8 +2908,13 @@ class MyAppsViewController: UICollectionViewController
         {
             guard let card = footerView.cardViews[bundleID] else { continue }
             let shared = self.rowProgressGroups[bundleID]?.sharedContext
-            let tintColor = (shared?.pendingAppIcon ?? self.pendingCardIconArchive[bundleID])?.cardTintColor
-                ?? shared?.pendingAppTintColor ?? .altPrimary
+            let sampledTint = (shared?.pendingAppIcon ?? self.pendingCardIconArchive[bundleID])?.cardTintColor
+                ?? shared?.pendingAppTintColor
+            if let sampledTint
+            {
+                self.pendingCardTintArchive[bundleID] = sampledTint
+            }
+            let tintColor = sampledTint ?? self.pendingCardTintArchive[bundleID] ?? .altPrimary
             if card.tintColor != tintColor
             {
                 card.tintColor = tintColor
@@ -2864,7 +2941,7 @@ class MyAppsViewController: UICollectionViewController
                 // failures only toast now).
                 let failureSubtitle = self.failureSubtitles[bundleID]
                 card.bannerView.showRowProgressFailure(text: failureSubtitle == nil
-                    ? NSLocalizedString("Install Failed", comment: "")
+                    ? "安装失败"
                     : "",
                     onRetry: self.failureRetries[bundleID] != nil ? { [weak self] in self?.retryFailure(bundleID: bundleID) } : nil,
                     onClose: { [weak self] in self?.dismissFailure(bundleID: bundleID) })
@@ -3883,6 +3960,7 @@ private extension MyAppsViewController
             switch result
             {
             case .success:
+                self.discardDownloadedPackage(at: job?.downloadedFileURL)
                 self.failureRetries[cardID] = nil
                 self.rowProgressGroups[cardID] = nil
                 self.finishUnknownDeadlines[cardID] = nil
@@ -3908,6 +3986,7 @@ private extension MyAppsViewController
                 self.rowOperationKinds[cardID] = nil
                 if isCancelled
                 {
+                    self.discardDownloadedPackage(at: job?.downloadedFileURL)
                     self.failureRetries[cardID] = nil
                 }
                 else if isDownloadFailure
@@ -3924,6 +4003,10 @@ private extension MyAppsViewController
                 }
                 else
                 {
+                    if let job, let fileURL = job.downloadedFileURL
+                    {
+                        self.failureRetries[cardID] = .downloadedLink(fileURL, job.url, job.expected)
+                    }
                     self.rowProgressFailures[cardID] = "安装失败"
                 }
                 self.collectionView.reloadData()
@@ -3934,6 +4017,7 @@ private extension MyAppsViewController
         switch result
         {
         case .success(let installedApp):
+            self.discardDownloadedPackage(at: job?.downloadedFileURL)
             self.failureRetries[cardID] = nil
             // Settled before the paint tick handed
             // over (Ann 2026-12-20): the real row is
@@ -3991,6 +4075,7 @@ private extension MyAppsViewController
             self.linkDownloadFinishedBytes[cardID] = nil
             if isCancelled
             {
+                self.discardDownloadedPackage(at: job?.downloadedFileURL)
                 // Silent settle: card and retry go,
                 // no failure card (Ann 2026-12-20).
                 self.pendingCardIDs.removeAll { $0 == cardID }
@@ -4027,6 +4112,10 @@ private extension MyAppsViewController
             }
             else
             {
+                if let job, let fileURL = job.downloadedFileURL
+                {
+                    self.failureRetries[cardID] = .downloadedLink(fileURL, job.url, job.expected)
+                }
                 if !self.pendingCardIDs.contains(cardID)
                 {
                     self.pendingCardIDs.append(cardID)

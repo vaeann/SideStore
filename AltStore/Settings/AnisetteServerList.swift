@@ -85,7 +85,7 @@ final class AnisetteViewModel: ObservableObject {
         await withTaskGroup(of: (String, Int?).self) { group in
             for address in addresses {
                 group.addTask {
-                    (address, await AnisetteConnectivity.probe(address: address))
+                    (address, await AnisetteConnectivity.probe(address: address, timeout: 20))
                 }
             }
             for await (address, ms) in group {

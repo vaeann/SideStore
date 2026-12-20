@@ -31,13 +31,16 @@ public enum AnisetteConnectivity
         return String(format: "%.1fs", Double(ms) / 1000)
     }
 
-    /// Probe one server's /v3/client_info, 5s timeout.
+    /// Probe one server's /v3/client_info.
+    /// The server list waits 20s (Ann 2026-12-20:
+    /// slow-but-usable servers were labelled
+    /// timeout at 5s); the apps page keeps 5s.
     /// Returns round-trip ms, or nil when unreachable.
-    public static func probe(address: String) async -> Int?
+    public static func probe(address: String, timeout: TimeInterval = 5) async -> Int?
     {
         guard let base = URL(string: address) else { return nil }
         var request = URLRequest(url: base.appendingPathComponent("v3").appendingPathComponent("client_info"))
-        request.timeoutInterval = 5
+        request.timeoutInterval = timeout
         let start = Date()
         do {
             let (_, response) = try await URLSession.shared.data(for: request)

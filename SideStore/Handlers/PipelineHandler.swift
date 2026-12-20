@@ -7,6 +7,7 @@
 //
 
 import UIKit
+import SwiftUI
 import SideSign
 
 final class PipelineHandler: PipelineExecutionHandler, 
@@ -339,113 +340,88 @@ final class PipelineHandler: PipelineExecutionHandler,
     }
 
     @MainActor
-    func resolveBundleIDOverride(initialBundleID: String) async throws -> (customID: String, appendTeamID: Bool)? {
+    @MainActor
+    func resolveBundleIDOverride(initialBundleID: String,
+                                 appName: String,
+                                 isInstalled: Bool,
+                                 installedBundleIDs: Set<String>) async throws -> (customID: String, appendTeamID: Bool)?
+    {
         guard let presenter = self.activePresenter else {
             return (initialBundleID, true)
         }
-        
-        let titleText = NSLocalizedString("AppID Customization", comment: "")
-        let messageText = NSLocalizedString("Customize the AppID if required and press 'Confirm' to proceed.", comment: "")
-        
-        let alert = UIAlertController(
-            title: titleText,
-            message: messageText,
-            preferredStyle: .alert
-        )
-        
+
         let team = try await AuthManager.shared.getAuthenticatedTeam()
-        debugLog("[PipelineHandler] resolveBundleIDOverride: initialBundleID='\(initialBundleID)', teamID='\(team.identifier)', isAuthenticated=\(AuthManager.shared.isAuthenticated)")
         let teamID = team.identifier
         guard !teamID.isEmpty else {
-            debugLog("[PipelineHandler] resolveBundleIDOverride FAILED: teamID is empty")
             throw OperationError.invalidParameters("Active developer team identifier is empty.")
         }
+
         let cleanInitialID: String = {
             let trimmed = initialBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-            let base: String
-            if !teamID.isEmpty && trimmed.hasSuffix(".\(teamID)") {
-                base = String(trimmed.dropLast((".\(teamID)").count))
-            } else {
-                base = trimmed
-            }
-            let sanitized = InfoPlistParser.sanitizeBundleID(base)
-            verboseLog("[PipelineHandler] cleanInitialID: trimmed='\(trimmed)', base='\(base)', sanitized='\(sanitized)'")
-            return sanitized
+            let base = trimmed.hasSuffix(".\(teamID)")
+                ? String(trimmed.dropLast(teamID.count + 1))
+                : trimmed
+            return InfoPlistParser.sanitizeBundleID(base)
         }()
 
-        let checkboxView = AppendTeamIDCheckboxView(isChecked: true, teamID: teamID)
-        checkboxView.translatesAutoresizingMaskIntoConstraints = false
+        // Registered App IDs: orphans (app not on this
+        // device) can be reused; the count gives the
+        // free team's remaining quota. A fetch failure
+        // just hides both, never blocks installing.
+        let registered = (try? await DeveloperPortalProxy.shared.fetchAppIDs(for: team)) ?? []
+        let ownFullID = "\(cleanInitialID).\(teamID)"
+        let orphans = registered
+            .filter { appID in
+                // Installed apps and their extensions
+                // (main ID + ".something") are not orphans.
+                !installedBundleIDs.contains(appID.bundleIdentifier)
+                    && !installedBundleIDs.contains { appID.bundleIdentifier.hasPrefix($0 + ".") }
+                    && appID.bundleIdentifier != ownFullID
+                    && !appID.bundleIdentifier.hasPrefix(ownFullID + ".")
+            }
+            .map { AppIDChoice(name: $0.name,
+                               bundleIdentifier: $0.bundleIdentifier,
+                               expirationDate: $0.expirationDate) }
+            .sorted { ($0.expirationDate ?? .distantFuture) < ($1.expirationDate ?? .distantFuture) }
+        let remaining = team.type == .free ? max(0, 10 - registered.count) : nil
 
-        alert.addTextField { textField in
-            let initialText = !teamID.isEmpty ? "\(cleanInitialID).\(teamID)" : cleanInitialID
-            verboseLog("[PipelineHandler] resolveBundleIDOverride: setting textField.text='\(initialText)'")
-            textField.text = initialText
-            textField.autocapitalizationType = .none
-            textField.autocorrectionType = .no
-            textField.clearButtonMode = .whileEditing
-            checkboxView.attach(to: textField, teamID: teamID)
-        }
-        
-        alert.addTextField { textField in
-            textField.isUserInteractionEnabled = false
-        }
-        
-        _ = alert.view
-        if let tf1 = alert.textFields?.first, let tf1View = tf1.superview {
-            tf1View.layer.cornerRadius = 20
-            tf1View.layer.cornerCurve = .continuous
-            tf1View.layer.maskedCorners = [
-                .layerMinXMinYCorner,
-                .layerMaxXMinYCorner,
-                .layerMinXMaxYCorner,
-                .layerMaxXMaxYCorner
-            ]
-            tf1View.layer.masksToBounds = true
-            tf1View.clipsToBounds = true
-            
-            // Clear outer table grouping container so it doesn't draw flat bottom edges
-            tf1View.superview?.backgroundColor = .clear
-            tf1View.superview?.layer.borderWidth = 0
-            tf1View.superview?.layer.borderColor = UIColor.clear.cgColor
-        }
-        
-        if (alert.textFields?.count ?? 0) >= 2,
-           let tf1 = alert.textFields?.first,
-           let tf2 = alert.textFields?[1],
-           let container = tf2.superview {
-            tf2.isHidden = true
-            container.backgroundColor = .clear
-            container.layer.borderWidth = 0
-            container.layer.borderColor = UIColor.clear.cgColor
-            
-            for subview in container.subviews where subview !== checkboxView && subview !== tf2 {
-                subview.isHidden = true
-                subview.alpha = 0
-            }
-            
-            container.addSubview(checkboxView)
-            NSLayoutConstraint.activate([
-                checkboxView.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
-                checkboxView.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -16),
-                checkboxView.centerYAnchor.constraint(equalTo: container.centerYAnchor)
-            ])
-        }
-        
         return await withCheckedContinuation { continuation in
-            let okAction = UIAlertAction(title: NSLocalizedString("Confirm", comment: ""), style: .default) { _ in
-                let baseID = checkboxView.cleanBaseID()
-                let customID = InfoPlistParser.sanitizeBundleID(!baseID.isEmpty ? baseID : cleanInitialID)
-                let appendTeamID = checkboxView.isChecked
-                debugLog("[PipelineHandler] resolveBundleIDOverride confirmed: baseID='\(baseID)', customID='\(customID)', appendTeamID=\(appendTeamID)")
-                continuation.resume(returning: (customID, appendTeamID))
+            var resumed = false
+            var hostingRef: UIHostingController<AppIDCustomizationView>?
+            func finish(_ result: (customID: String, appendTeamID: Bool)?)
+            {
+                guard !resumed else { return }
+                resumed = true
+                hostingRef?.dismiss(animated: true) {
+                    continuation.resume(returning: result)
+                }
             }
-            
-            let cancelAction = UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel) { _ in
-                continuation.resume(returning: nil)
+
+            let view = AppIDCustomizationView(
+                appName: appName,
+                ownBaseID: cleanInitialID,
+                teamID: teamID,
+                isInstalled: isInstalled,
+                orphans: orphans,
+                remaining: remaining,
+                installedBundleIDs: installedBundleIDs,
+                onCancel: { finish(nil) },
+                onConfirm: { baseID in
+                    let customID = InfoPlistParser.sanitizeBundleID(baseID.isEmpty ? cleanInitialID : baseID)
+                    finish((customID, true))
+                }
+            )
+            let hosting = UIHostingController(rootView: view)
+            hostingRef = hosting
+            // No swipe-to-dismiss: it would strand the
+            // pipeline waiting on this choice.
+            hosting.isModalInPresentation = true
+            hosting.modalPresentationStyle = .pageSheet
+            if let sheet = hosting.sheetPresentationController {
+                sheet.detents = [.medium(), .large()]
+                sheet.prefersGrabberVisible = true
             }
-            alert.addAction(cancelAction)
-            alert.addAction(okAction)
-            presenter.present(alert, animated: true)
+            presenter.present(hosting, animated: true)
         }
     }
 
@@ -625,4 +601,222 @@ private final class ImagePickerDelegateHandler: NSObject, UIImagePickerControlle
             self.onCancel()
         }
     }
+}
+
+// MARK: - App ID customization sheet (Ann 2026-12-20)
+//
+// Native SwiftUI list, three choices: the app's own
+// App ID (default; replaces when installed), reuse an
+// orphan App ID, or a custom ID with clone (2, 3, ...)
+// and random buttons.
+
+struct AppIDChoice: Identifiable
+{
+    var name: String
+    var bundleIdentifier: String
+    var expirationDate: Date?
+    var id: String { bundleIdentifier }
+}
+
+struct AppIDCustomizationView: View
+{
+    var appName: String
+    var ownBaseID: String
+    var teamID: String
+    var isInstalled: Bool
+    var orphans: [AppIDChoice]
+    var remaining: Int?
+    var installedBundleIDs: Set<String>
+    var onCancel: () -> Void
+    var onConfirm: (String) -> Void
+
+    private enum Choice { case own, reuse, custom }
+    @State private var choice: Choice = .own
+    @State private var reused: AppIDChoice?
+    @State private var customText: String = ""
+    @State private var cloneNumber = 1
+
+    var body: some View
+    {
+        NavigationView {
+            List {
+                Section(header: Text("APP ID · \(appName)")) {
+                    row(title: "它自己的 App ID",
+                        subtitle: "\(ownBaseID).\(teamID)",
+                        warning: isInstalled ? "替换现有应用，数据保留" : nil,
+                        selected: choice == .own) {
+                        choice = .own
+                    }
+
+                    NavigationLink(destination: AppIDReuseListView(orphans: orphans, reused: $reused, onPick: { choice = .reuse })) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("重用 App ID")
+                                Text(reused.map { "已选 \($0.name)" }
+                                     ?? "\(orphans.count) 个可用，不占新名额")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            if choice == .reuse {
+                                Image(systemName: "checkmark")
+                                    .foregroundColor(.accentColor)
+                            }
+                        }
+                    }
+                    .disabled(orphans.isEmpty)
+
+                    row(title: "自定 App ID",
+                        subtitle: remaining.map { "剩余 \($0)/10" } ?? "自己输入或随机生成",
+                        warning: nil,
+                        selected: choice == .custom) {
+                        choice = .custom
+                        if customText.isEmpty { customText = ownBaseID }
+                    }
+
+                    if choice == .custom {
+                        HStack(spacing: 8) {
+                            TextField(ownBaseID, text: $customText)
+                                .autocapitalization(.none)
+                                .disableAutocorrection(true)
+                                .font(.system(.body, design: .monospaced))
+                            Button("多开") { advanceClone() }
+                                .buttonStyle(.bordered)
+                            Button("随机") { customText = Self.randomBaseID() }
+                                .buttonStyle(.bordered)
+                        }
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("自定义应用 ID")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { onCancel() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("安装") { onConfirm(selectedBaseID) }
+                        .disabled(choice == .reuse && reused == nil)
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+
+    private var selectedBaseID: String
+    {
+        switch choice {
+        case .own:
+            return ownBaseID
+        case .reuse:
+            guard let reused else { return ownBaseID }
+            let suffix = ".\(teamID)"
+            return reused.bundleIdentifier.hasSuffix(suffix)
+                ? String(reused.bundleIdentifier.dropLast(suffix.count))
+                : reused.bundleIdentifier
+        case .custom:
+            return customText.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    private func advanceClone()
+    {
+        // Next free clone number: own2, own3, ...,
+        // skipping IDs an installed app already uses.
+        repeat {
+            cloneNumber += 1
+        } while installedBundleIDs.contains("\(ownBaseID)\(cloneNumber).\(teamID)")
+        customText = "\(ownBaseID)\(cloneNumber)"
+    }
+
+    private static func randomBaseID() -> String
+    {
+        let letters = Array("abcdefghijklmnopqrstuvwxyz")
+        func word() -> String { String((0..<6).map { _ in letters.randomElement()! }) }
+        return "com.\(word()).\(word())"
+    }
+
+    @ViewBuilder
+    private func row(title: String, subtitle: String, warning: String?,
+                     selected: Bool, action: @escaping () -> Void) -> some View
+    {
+        Button(action: action) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).foregroundColor(.primary)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    if let warning {
+                        Text(warning)
+                            .font(.caption)
+                            .foregroundColor(.orange)
+                    }
+                }
+                Spacer()
+                // Fixed checkmark slot so rows never shift.
+                Image(systemName: "checkmark")
+                    .foregroundColor(.accentColor)
+                    .opacity(selected ? 1 : 0)
+                    .frame(width: 20)
+            }
+        }
+    }
+
+}
+
+struct AppIDReuseListView: View
+{
+    var orphans: [AppIDChoice]
+    @Binding var reused: AppIDChoice?
+    var onPick: () -> Void
+    @Environment(\.presentationMode) private var presentationMode
+
+    var body: some View
+    {
+        List {
+            Section(header: Text("不在这台设备上的 App 的 App ID")) {
+                ForEach(orphans) { orphan in
+                    Button {
+                        reused = orphan
+                        onPick()
+                        // Picking returns at once; no
+                        // extra back tap (Ann 2026-12-20).
+                        presentationMode.wrappedValue.dismiss()
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(orphan.name).foregroundColor(.primary)
+                                Text(orphan.bundleIdentifier)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            if let date = orphan.expirationDate {
+                                Text("至 \(date, formatter: Self.dateFormatter)")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            // Fixed checkmark slot after the
+                            // date (Ann 2026-12-20).
+                            Image(systemName: "checkmark")
+                                .foregroundColor(.accentColor)
+                                .opacity(reused?.id == orphan.id ? 1 : 0)
+                                .frame(width: 20)
+                        }
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("重用 App ID")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private static let dateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "M月d日"
+        return formatter
+    }()
 }

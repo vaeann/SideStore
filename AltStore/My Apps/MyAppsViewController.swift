@@ -18,6 +18,79 @@ import SemanticVersion
 
 import Nuke
 
+/// Download bar (Ann 2026-12-20, scheme 1):
+/// 5pt rounded track, yellow-to-orange gradient
+/// fill, gliding between paint ticks.
+private final class DownloadProgressBarView: UIView
+{
+    private let fillView = UIView()
+    private let gradientLayer = CAGradientLayer()
+    private var fillWidthConstraint: NSLayoutConstraint?
+    private(set) var progress: Float = 0
+
+    override init(frame: CGRect)
+    {
+        super.init(frame: frame)
+        self.backgroundColor = UIColor.systemGray5
+        self.layer.cornerRadius = 2.5
+        self.clipsToBounds = true
+
+        self.gradientLayer.colors = [
+            UIColor(red: 0.96, green: 0.77, blue: 0.09, alpha: 1).cgColor,
+            UIColor(red: 1.0, green: 0.58, blue: 0.0, alpha: 1).cgColor
+        ]
+        self.gradientLayer.startPoint = CGPoint(x: 0, y: 0.5)
+        self.gradientLayer.endPoint = CGPoint(x: 1, y: 0.5)
+        self.fillView.layer.addSublayer(self.gradientLayer)
+        self.fillView.clipsToBounds = true
+        self.fillView.layer.cornerRadius = 2.5
+        self.fillView.translatesAutoresizingMaskIntoConstraints = false
+        self.addSubview(self.fillView)
+        self.fillWidthConstraint = self.fillView.widthAnchor.constraint(equalTo: self.widthAnchor, multiplier: 0)
+        NSLayoutConstraint.activate([
+            self.fillView.leadingAnchor.constraint(equalTo: self.leadingAnchor),
+            self.fillView.topAnchor.constraint(equalTo: self.topAnchor),
+            self.fillView.bottomAnchor.constraint(equalTo: self.bottomAnchor),
+            self.fillWidthConstraint!,
+            self.heightAnchor.constraint(equalToConstant: 5)
+        ])
+    }
+
+    required init?(coder: NSCoder)
+    {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layoutSubviews()
+    {
+        super.layoutSubviews()
+        self.gradientLayer.frame = self.fillView.bounds
+    }
+
+    func setProgress(_ target: Float, animated: Bool)
+    {
+        let clamped = min(max(target, 0), 1)
+        self.progress = clamped
+        // Width multiplier constraints cannot be
+        // mutated; swap in a fresh one each tick.
+        self.fillWidthConstraint?.isActive = false
+        self.fillWidthConstraint = self.fillView.widthAnchor.constraint(
+            equalTo: self.widthAnchor, multiplier: CGFloat(clamped))
+        self.fillWidthConstraint?.isActive = true
+        if animated
+        {
+            UIView.animate(withDuration: 0.25, delay: 0,
+                           options: [.curveLinear, .beginFromCurrentState, .allowUserInteraction]) {
+                self.layoutIfNeeded()
+            }
+        }
+        else
+        {
+            self.layoutIfNeeded()
+        }
+    }
+}
+
 /// Unified download-failure prompt (Ann
 /// 2026-12-20): native UIAlertController
 /// 「下载失败 / 是否重试？」, queued one at a
@@ -252,7 +325,7 @@ class MyAppsViewController: UICollectionViewController
     // and local imports spin the top-left plus;
     // a download failure queues the unified
     // retry prompt. No ring or panel.
-    private let downloadProgressView = UIProgressView(progressViewStyle: .default)
+    private let downloadProgressView = DownloadProgressBarView()
     private var downloadFailureCardIDs = [String: UUID]()
     private var leftSpinnerHolds = 0
     private var rowProgressKinds = [String: RowProgressKind]()
@@ -905,7 +978,6 @@ class MyAppsViewController: UICollectionViewController
     {
         #if !os(tvOS)
         guard let navigationBar = self.navigationController?.navigationBar else { return }
-        self.downloadProgressView.progressTintColor = .altPrimary
         guard self.downloadProgressView.superview !== navigationBar else { return }
         self.downloadProgressView.removeFromSuperview()
         self.downloadProgressView.translatesAutoresizingMaskIntoConstraints = false
@@ -913,9 +985,9 @@ class MyAppsViewController: UICollectionViewController
         self.downloadProgressView.isHidden = true
         navigationBar.addSubview(self.downloadProgressView)
         NSLayoutConstraint.activate([
-            self.downloadProgressView.leadingAnchor.constraint(equalTo: navigationBar.leadingAnchor),
-            self.downloadProgressView.trailingAnchor.constraint(equalTo: navigationBar.trailingAnchor),
-            self.downloadProgressView.bottomAnchor.constraint(equalTo: navigationBar.bottomAnchor)
+            self.downloadProgressView.leadingAnchor.constraint(equalTo: navigationBar.leadingAnchor, constant: 16),
+            self.downloadProgressView.trailingAnchor.constraint(equalTo: navigationBar.trailingAnchor, constant: -16),
+            self.downloadProgressView.bottomAnchor.constraint(equalTo: navigationBar.bottomAnchor, constant: -2)
         ])
         #endif
     }
@@ -1003,7 +1075,20 @@ class MyAppsViewController: UICollectionViewController
             || self.navigationController?.topViewController !== self
         if hasDownload, expected > 0
         {
-            self.downloadProgressView.progress = Float(min(received / expected, 1))
+            // Glide between the 0.25s paint ticks
+            // instead of jumping (Ann 2026-12-20).
+            // A fresh download starting behind the
+            // last one's value snaps, never rewinds
+            // through an animation.
+            let target = Float(min(received / expected, 1))
+            if target >= self.downloadProgressView.progress
+            {
+                self.downloadProgressView.setProgress(target, animated: true)
+            }
+            else
+            {
+                self.downloadProgressView.setProgress(target, animated: false)
+            }
         }
         self.navigationItem.leftBarButtonItem?.isIndicatingActivity = spins
     }
@@ -5168,7 +5253,6 @@ private extension MyAppsViewController
         // page showing the old color until the app is relaunched.
         // Re-apply the progress tint and reload so all of them
         // re-read the new color.
-        self.downloadProgressView.progressTintColor = .altPrimary
         self.collectionView.reloadData()
     }
     

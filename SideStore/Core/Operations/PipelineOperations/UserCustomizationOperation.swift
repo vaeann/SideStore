@@ -126,14 +126,27 @@ final class UserCustomizationOperation: BasePipelineOperation<InstallAppOperatio
         } else if UserDefaults.standard.customizeAppId {
             let initialBundleID = context.targetBundleIdentifier
             self.setProgress(40)
-            
-            guard let result = try await handler.resolveBundleIDOverride(initialBundleID: initialBundleID) else {
+
+            let installedBundleIDs: Set<String> = context.dbBackgroundContext.performAndWait {
+                let request = InstalledApp.fetchRequest()
+                let apps = (try? context.dbBackgroundContext.fetch(request)) ?? []
+                return Set(apps.map(\.bundleIdentifier))
+            }
+            guard let result = try await handler.resolveBundleIDOverride(
+                initialBundleID: initialBundleID,
+                appName: targetAppBundle.name,
+                isInstalled: context.installedApp != nil,
+                installedBundleIDs: installedBundleIDs
+            ) else {
                 throw OperationError.cancelled
             }
             
             context.appendTeamID = result.appendTeamID
             if result.customID != context.bundleIdentifier {
                 context.customBundleIdentifier = result.customID
+                // A different bundle ID installs beside
+                // the existing app, never over it.
+                context.installedApp = nil
             } else {
                 context.customBundleIdentifier = nil
             }

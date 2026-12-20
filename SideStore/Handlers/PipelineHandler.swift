@@ -403,7 +403,6 @@ final class PipelineHandler: PipelineExecutionHandler,
                 isInstalled: isInstalled,
                 orphans: orphans,
                 remaining: remaining,
-                installedBundleIDs: installedBundleIDs,
                 onCancel: { finish(nil) },
                 onConfirm: { baseID in
                     let customID = InfoPlistParser.sanitizeBundleID(baseID.isEmpty ? cleanInitialID : baseID)
@@ -412,9 +411,12 @@ final class PipelineHandler: PipelineExecutionHandler,
             )
             let hosting = UIHostingController(rootView: view)
             hostingRef = hosting
-            // No swipe-to-dismiss: it would strand the
-            // pipeline waiting on this choice.
-            hosting.isModalInPresentation = true
+            // Swipe-to-dismiss counts as cancel (Ann
+            // 2026-12-21): the delegate resumes the
+            // pipeline with nil instead of stranding it.
+            let dismissDelegate = SheetDismissDelegate { finish(nil) }
+            hosting.presentationController?.delegate = dismissDelegate
+            objc_setAssociatedObject(hosting, &SheetDismissDelegate.associatedKey, dismissDelegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
             hosting.modalPresentationStyle = .pageSheet
             if let sheet = hosting.sheetPresentationController {
                 sheet.detents = [.medium(), .large()]
@@ -609,6 +611,16 @@ private final class ImagePickerDelegateHandler: NSObject, UIImagePickerControlle
 // orphan App ID, or a custom ID with clone (2, 3, ...)
 // and random buttons.
 
+private final class SheetDismissDelegate: NSObject, UIAdaptivePresentationControllerDelegate
+{
+    static var associatedKey: UInt8 = 0
+    private let onDismiss: () -> Void
+    init(onDismiss: @escaping () -> Void) { self.onDismiss = onDismiss }
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        onDismiss()
+    }
+}
+
 struct AppIDChoice: Identifiable
 {
     var name: String
@@ -625,7 +637,6 @@ struct AppIDCustomizationView: View
     var isInstalled: Bool
     var orphans: [AppIDChoice]
     var remaining: Int?
-    var installedBundleIDs: Set<String>
     var onCancel: () -> Void
     var onConfirm: (String) -> Void
 
@@ -633,16 +644,15 @@ struct AppIDCustomizationView: View
     @State private var choice: Choice = .own
     @State private var reused: AppIDChoice?
     @State private var customText: String = ""
-    @State private var cloneNumber = 1
 
     var body: some View
     {
         NavigationView {
             SwiftUI.List {
                 SwiftUI.Section {
-                    row(title: "它自己的 App ID",
+                    row(title: "默认 App ID",
                         subtitle: "\(ownBaseID).\(teamID)",
-                        warning: isInstalled ? "替换现有应用，数据保留" : nil,
+                        warning: isInstalled ? "安装会替换当前应用" : nil,
                         selected: choice == .own) {
                         choice = .own
                     }
@@ -650,8 +660,8 @@ struct AppIDCustomizationView: View
                     NavigationLink(destination: AppIDReuseListView(orphans: orphans, reused: $reused, onPick: { choice = .reuse })) {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("重用 App ID")
-                                Text(reused.map { "已选 \($0.name)" }
+                                Text("复用 App ID")
+                                Text(reused.map { "已选 \($0.bundleIdentifier)" }
                                      ?? "\(orphans.count) 个可用，不占新名额")
                                     .font(.caption)
                                     .foregroundColor(.secondary)
@@ -667,7 +677,7 @@ struct AppIDCustomizationView: View
 
                     row(title: "自定 App ID",
                         subtitle: remaining.map { "剩余 \($0)/10" } ?? "自己输入或随机生成",
-                        warning: nil,
+                        warning: "ID相同会覆盖安装，不同会同时安装",
                         selected: choice == .custom) {
                         choice = .custom
                         if customText.isEmpty { customText = ownBaseID }
@@ -679,8 +689,6 @@ struct AppIDCustomizationView: View
                                 .autocapitalization(.none)
                                 .disableAutocorrection(true)
                                 .font(.system(.body, design: .monospaced))
-                            SwiftUI.Button("多开") { advanceClone() }
-                                .buttonStyle(.bordered)
                             SwiftUI.Button("随机") { customText = Self.randomBaseID() }
                                 .buttonStyle(.bordered)
                         }
@@ -721,15 +729,6 @@ struct AppIDCustomizationView: View
         }
     }
 
-    private func advanceClone()
-    {
-        // Next free clone number: own2, own3, ...,
-        // skipping IDs an installed app already uses.
-        repeat {
-            cloneNumber += 1
-        } while installedBundleIDs.contains("\(ownBaseID)\(cloneNumber).\(teamID)")
-        customText = "\(ownBaseID)\(cloneNumber)"
-    }
 
     private static func randomBaseID() -> String
     {
@@ -810,10 +809,12 @@ struct AppIDReuseListView: View
                 }
             } header: {
                 Text("不在这台设备上的 App 的 App ID")
+            } footer: {
+                Text("已占用未安装的App ID名额可以重复使用")
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle("重用 App ID")
+        .navigationTitle("复用 App ID")
         .navigationBarTitleDisplayMode(.inline)
     }
 

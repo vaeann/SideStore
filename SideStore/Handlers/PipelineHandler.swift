@@ -638,7 +638,7 @@ struct AppIDCustomizationView: View
     var body: some View
     {
         NavigationView {
-            List {
+            SwiftUI.List {
                 SwiftUI.Section("APP ID · \(appName)") {
                     row(title: "它自己的 App ID",
                         subtitle: "\(ownBaseID).\(teamID)",
@@ -679,9 +679,9 @@ struct AppIDCustomizationView: View
                                 .autocapitalization(.none)
                                 .disableAutocorrection(true)
                                 .font(.system(.body, design: .monospaced))
-                            Button("多开") { advanceClone() }
+                            SwiftUI.Button("多开") { advanceClone() }
                                 .buttonStyle(.bordered)
-                            Button("随机") { customText = Self.randomBaseID() }
+                            SwiftUI.Button("随机") { customText = Self.randomBaseID() }
                                 .buttonStyle(.bordered)
                         }
                     }
@@ -692,10 +692,10 @@ struct AppIDCustomizationView: View
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { onCancel() }
+                    SwiftUI.Button("取消") { onCancel() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("安装") { onConfirm(selectedBaseID) }
+                    SwiftUI.Button("安装") { onConfirm(selectedBaseID) }
                         .disabled(choice == .reuse && reused == nil)
                 }
             }
@@ -740,7 +740,7 @@ struct AppIDCustomizationView: View
     private func row(title: String, subtitle: String, warning: String?,
                      selected: Bool, action: @escaping () -> Void) -> some View
     {
-        Button(action: action) {
+        SwiftUI.Button(action: action) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).foregroundColor(.primary)
@@ -774,7 +774,7 @@ struct AppIDReuseListView: View
 
     var body: some View
     {
-        List {
+        SwiftUI.List {
             SwiftUI.Section("不在这台设备上的 App 的 App ID") {
                 ForEach(orphans) { orphan in
                     Button {

@@ -753,7 +753,7 @@ struct AppIDCustomizationView: View
                     .padding(.vertical, 14)
                 SwiftUI.Divider().frame(height: 24)
                 SwiftUI.Button("安装") { onConfirm(selectedBaseID) }
-                    .fontWeight(.semibold)
+                    .font(.body.weight(.semibold))
                     .foregroundColor(theme)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)

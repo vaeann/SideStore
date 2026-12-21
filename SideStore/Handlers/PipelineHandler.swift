@@ -400,7 +400,7 @@ final class PipelineHandler: PipelineExecutionHandler,
                 appName: appName,
                 ownBaseID: cleanInitialID,
                 teamID: teamID,
-                isInstalled: isInstalled,
+                isInstalled: isInstalled || installedBundleIDs.contains(ownFullID),
                 orphans: orphans,
                 remaining: remaining,
                 onCancel: { finish(nil) },
@@ -677,20 +677,25 @@ struct AppIDCustomizationView: View
 
                     row(title: "自定 App ID",
                         subtitle: remaining.map { "剩余 \($0)/10" } ?? "自己输入或随机生成",
-                        warning: "ID相同会覆盖安装，不同会同时安装",
+                        warning: nil,
                         selected: choice == .custom) {
                         choice = .custom
                         if customText.isEmpty { customText = ownBaseID }
                     }
 
                     if choice == .custom {
-                        HStack(spacing: 8) {
-                            TextField(ownBaseID, text: $customText)
-                                .autocapitalization(.none)
-                                .disableAutocorrection(true)
-                                .font(.system(.body, design: .monospaced))
-                            SwiftUI.Button("随机") { customText = Self.randomBaseID() }
-                                .buttonStyle(.bordered)
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 8) {
+                                TextField(ownBaseID, text: $customText)
+                                    .autocapitalization(.none)
+                                    .disableAutocorrection(true)
+                                    .font(.system(.body, design: .monospaced))
+                                SwiftUI.Button("随机") { customText = Self.randomBaseID() }
+                                    .buttonStyle(.bordered)
+                            }
+                            Text("ID相同会覆盖安装，不同会同时安装")
+                                .font(.caption)
+                                .foregroundColor(.primary)
                         }
                     }
                 } header: {
@@ -751,7 +756,7 @@ struct AppIDCustomizationView: View
                     if let warning {
                         Text(warning)
                             .font(.caption)
-                            .foregroundColor(.orange)
+                            .foregroundColor(.primary)
                     }
                 }
                 Spacer()

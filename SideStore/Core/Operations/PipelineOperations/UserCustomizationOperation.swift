@@ -135,7 +135,6 @@ final class UserCustomizationOperation: BasePipelineOperation<InstallAppOperatio
             guard let result = try await handler.resolveBundleIDOverride(
                 initialBundleID: initialBundleID,
                 appName: targetAppBundle.name,
-                isInstalled: context.installedApp != nil,
                 installedBundleIDs: installedBundleIDs
             ) else {
                 throw OperationError.cancelled

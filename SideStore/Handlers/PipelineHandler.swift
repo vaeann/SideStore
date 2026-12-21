@@ -342,7 +342,6 @@ final class PipelineHandler: PipelineExecutionHandler,
     @MainActor
     func resolveBundleIDOverride(initialBundleID: String,
                                  appName: String,
-                                 isInstalled: Bool,
                                  installedBundleIDs: Set<String>) async throws -> (customID: String, appendTeamID: Bool)?
     {
         guard let presenter = self.activePresenter else {
@@ -400,7 +399,6 @@ final class PipelineHandler: PipelineExecutionHandler,
                 appName: appName,
                 ownBaseID: cleanInitialID,
                 teamID: teamID,
-                isInstalled: isInstalled || installedBundleIDs.contains(ownFullID),
                 orphans: orphans,
                 remaining: remaining,
                 onCancel: { finish(nil) },
@@ -411,17 +409,13 @@ final class PipelineHandler: PipelineExecutionHandler,
             )
             let hosting = UIHostingController(rootView: view)
             hostingRef = hosting
-            // Swipe-to-dismiss counts as cancel (Ann
-            // 2026-12-21): the delegate resumes the
-            // pipeline with nil instead of stranding it.
-            let dismissDelegate = SheetDismissDelegate { finish(nil) }
-            hosting.presentationController?.delegate = dismissDelegate
-            objc_setAssociatedObject(hosting, &SheetDismissDelegate.associatedKey, dismissDelegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-            hosting.modalPresentationStyle = .pageSheet
-            if let sheet = hosting.sheetPresentationController {
-                sheet.detents = [.medium(), .large()]
-                sheet.prefersGrabberVisible = true
-            }
+            // Centered dialog (Ann 2026-12-21): the
+            // half sheet jumped between detents when
+            // the keyboard opened. Tapping outside
+            // does not dismiss; only 取消/安装 exit.
+            hosting.modalPresentationStyle = .overFullScreen
+            hosting.modalTransitionStyle = .crossDissolve
+            hosting.view.backgroundColor = .clear
             presenter.present(hosting, animated: true)
         }
     }
@@ -604,22 +598,12 @@ private final class ImagePickerDelegateHandler: NSObject, UIImagePickerControlle
     }
 }
 
-// MARK: - App ID customization sheet (Ann 2026-12-20)
+// MARK: - App ID customization dialog (Ann 2026-12-20)
 //
-// Native SwiftUI list, three choices: the app's own
-// App ID (default; replaces when installed), reuse an
-// orphan App ID, or a custom ID with clone (2, 3, ...)
-// and random buttons.
-
-private final class SheetDismissDelegate: NSObject, UIAdaptivePresentationControllerDelegate
-{
-    static var associatedKey: UInt8 = 0
-    private let onDismiss: () -> Void
-    init(onDismiss: @escaping () -> Void) { self.onDismiss = onDismiss }
-    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-        onDismiss()
-    }
-}
+// Centered card, three choices: the app's own
+// App ID (default), reuse an orphan App ID, or a
+// custom ID with a random button. Height follows
+// content; tapping outside does not dismiss.
 
 struct AppIDChoice: Identifiable
 {
@@ -634,7 +618,6 @@ struct AppIDCustomizationView: View
     var appName: String
     var ownBaseID: String
     var teamID: String
-    var isInstalled: Bool
     var orphans: [AppIDChoice]
     var remaining: Int?
     var onCancel: () -> Void
@@ -644,78 +627,227 @@ struct AppIDCustomizationView: View
     @State private var choice: Choice = .own
     @State private var reused: AppIDChoice?
     @State private var customText: String = ""
+    @State private var showingReuse = false
+
+    // Theme color for checkmarks and button text
+    // (Ann 2026-12-21).
+    private var theme: Color { Color(uiColor: ThemeManager.shared.primaryColor) }
 
     var body: some View
     {
-        NavigationView {
-            SwiftUI.List {
-                SwiftUI.Section {
-                    row(title: "默认 App ID",
-                        subtitle: "\(ownBaseID).\(teamID)",
-                        warning: isInstalled ? "安装会替换当前应用" : nil,
-                        selected: choice == .own) {
-                        choice = .own
-                    }
+        ZStack {
+            Color.black.opacity(0.4)
+                .ignoresSafeArea()
+            card
+                .padding(.horizontal, 28)
+        }
+    }
 
-                    NavigationLink(destination: AppIDReuseListView(orphans: orphans, reused: $reused, onPick: { choice = .reuse })) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("复用 App ID")
-                                Text(reused.map { "已选 \($0.bundleIdentifier)" }
-                                     ?? "\(orphans.count) 个可用，不占新名额")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-                            Spacer()
-                            if choice == .reuse {
-                                Image(systemName: "checkmark")
-                                    .foregroundColor(.accentColor)
-                            }
-                        }
-                    }
-                    .disabled(orphans.isEmpty)
-
-                    row(title: "自定 App ID",
-                        subtitle: remaining.map { "剩余 \($0)/10" } ?? "自己输入或随机生成",
-                        warning: nil,
-                        selected: choice == .custom) {
-                        choice = .custom
-                        if customText.isEmpty { customText = ownBaseID }
-                    }
-
-                    if choice == .custom {
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(spacing: 8) {
-                                TextField(ownBaseID, text: $customText)
-                                    .autocapitalization(.none)
-                                    .disableAutocorrection(true)
-                                    .font(.system(.body, design: .monospaced))
-                                SwiftUI.Button("随机") { customText = Self.randomBaseID() }
-                                    .buttonStyle(.bordered)
-                            }
-                            Text("ID相同会覆盖安装，不同会同时安装")
-                                .font(.caption)
-                                .foregroundColor(.primary)
-                        }
-                    }
-                } header: {
-                    Text("APP ID · \(appName)")
-                }
-            }
-            .listStyle(.insetGrouped)
-            .navigationTitle("自定义应用 ID")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    SwiftUI.Button("取消") { onCancel() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    SwiftUI.Button("安装") { onConfirm(selectedBaseID) }
-                        .disabled(choice == .reuse && reused == nil)
-                }
+    private var card: some View
+    {
+        VStack(spacing: 0) {
+            if showingReuse {
+                reusePage
+            } else {
+                mainPage
             }
         }
-        .navigationViewStyle(.stack)
+        .padding(.top, 20)
+        .background(Color(uiColor: .systemBackground))
+        // Match the native sheet corner radius.
+        .clipShape(RoundedRectangle(cornerRadius: 38, style: .continuous))
+        .shadow(color: .black.opacity(0.25), radius: 24, y: 8)
+        .animation(.easeInOut(duration: 0.2), value: showingReuse)
+        .animation(.easeInOut(duration: 0.2), value: choice)
+    }
+
+    private var mainPage: some View
+    {
+        VStack(spacing: 0) {
+            Text("自定义应用 ID")
+                .font(.headline)
+            Text(headerLine)
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .padding(.top, 4)
+                .padding(.bottom, 6)
+
+            row(title: "默认 App ID",
+                subtitle: "\(ownBaseID).\(teamID)",
+                selected: choice == .own) {
+                choice = .own
+            }
+            divider
+            row(title: "复用 App ID",
+                subtitle: reused.map { "已选 \($0.bundleIdentifier)" }
+                    ?? "\(orphans.count) 个可用，不占新名额",
+                chevron: true,
+                selected: choice == .reuse) {
+                choice = .reuse
+                showingReuse = true
+            }
+            .disabled(orphans.isEmpty)
+            .opacity(orphans.isEmpty ? 0.4 : 1)
+            divider
+            row(title: "自定 App ID",
+                subtitle: "自己输入或随机生成",
+                selected: choice == .custom) {
+                choice = .custom
+                if customText.isEmpty { customText = ownBaseID }
+            }
+
+            if choice == .custom {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        TextField(ownBaseID, text: $customText)
+                            .autocapitalization(.none)
+                            .disableAutocorrection(true)
+                            .font(.system(.body, design: .monospaced))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(Color(uiColor: .secondarySystemBackground))
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        SwiftUI.Button("随机") { customText = Self.randomBaseID() }
+                            .foregroundColor(theme)
+                    }
+                    Text("ID相同会覆盖安装，不同会同时安装")
+                        .font(.caption)
+                }
+                .padding(.horizontal, 18)
+                .padding(.bottom, 12)
+            }
+
+            actionButtons
+        }
+    }
+
+    // Liquid Glass capsules on iOS 26+, plain
+    // split bar below that (Ann 2026-12-21).
+    @ViewBuilder
+    private var actionButtons: some View
+    {
+        if #available(iOS 26.0, *) {
+            HStack(spacing: 12) {
+                SwiftUI.Button("取消") { onCancel() }
+                    .foregroundColor(theme)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                    .buttonStyle(.glass)
+                SwiftUI.Button("安装") { onConfirm(selectedBaseID) }
+                    .fontWeight(.semibold)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                    .buttonStyle(.glassProminent)
+                    .tint(theme)
+                    .disabled(choice == .reuse && reused == nil)
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 14)
+            .padding(.bottom, 16)
+        } else {
+            divider
+            HStack(spacing: 0) {
+                SwiftUI.Button("取消") { onCancel() }
+                    .foregroundColor(theme)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                SwiftUI.Divider().frame(height: 24)
+                SwiftUI.Button("安装") { onConfirm(selectedBaseID) }
+                    .fontWeight(.semibold)
+                    .foregroundColor(theme)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .disabled(choice == .reuse && reused == nil)
+                    .opacity(choice == .reuse && reused == nil ? 0.4 : 1)
+            }
+        }
+    }
+
+    private var reusePage: some View
+    {
+        VStack(spacing: 0) {
+            ZStack {
+                Text("复用 App ID")
+                    .font(.headline)
+                HStack {
+                    SwiftUI.Button {
+                        showingReuse = false
+                    } label: {
+                        HStack(spacing: 2) {
+                            Image(systemName: "chevron.left")
+                            Text("返回")
+                        }
+                        .foregroundColor(theme)
+                    }
+                    Spacer()
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.bottom, 10)
+
+            Text("不在这台设备上的 App 的 App ID")
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 18)
+                .padding(.bottom, 4)
+
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(orphans) { orphan in
+                        SwiftUI.Button {
+                            reused = orphan
+                            choice = .reuse
+                            showingReuse = false
+                        } label: {
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(orphan.name).foregroundColor(.primary)
+                                    Text(orphan.bundleIdentifier)
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                }
+                                Spacer()
+                                if let date = orphan.expirationDate {
+                                    Text("至 \(date, formatter: Self.dateFormatter)")
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                }
+                                Image(systemName: "checkmark")
+                                    .foregroundColor(theme)
+                                    .opacity(reused?.id == orphan.id ? 1 : 0)
+                                    .frame(width: 20)
+                            }
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 10)
+                            .contentShape(Rectangle())
+                        }
+                        divider
+                    }
+                }
+            }
+            .frame(maxHeight: 320)
+
+            Text("已占用未安装的App ID名额可以重复使用")
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 12)
+        }
+    }
+
+    private var headerLine: String
+    {
+        if let remaining {
+            return "APP ID · \(appName) · 剩余 \(remaining)/10"
+        }
+        return "APP ID · \(appName)"
+    }
+
+    private var divider: some View
+    {
+        SwiftUI.Divider().padding(.horizontal, 18)
     }
 
     private var selectedBaseID: String
@@ -734,7 +866,6 @@ struct AppIDCustomizationView: View
         }
     }
 
-
     private static func randomBaseID() -> String
     {
         let letters = Array("abcdefghijklmnopqrstuvwxyz")
@@ -742,90 +873,40 @@ struct AppIDCustomizationView: View
         return "com.\(word()).\(word())"
     }
 
-    @ViewBuilder
-    private func row(title: String, subtitle: String, warning: String?,
-                     selected: Bool, action: @escaping () -> Void) -> some View
-    {
-        SwiftUI.Button(action: action) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).foregroundColor(.primary)
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    if let warning {
-                        Text(warning)
-                            .font(.caption)
-                            .foregroundColor(.primary)
-                    }
-                }
-                Spacer()
-                // Fixed checkmark slot so rows never shift.
-                Image(systemName: "checkmark")
-                    .foregroundColor(.accentColor)
-                    .opacity(selected ? 1 : 0)
-                    .frame(width: 20)
-            }
-        }
-    }
-
-}
-
-struct AppIDReuseListView: View
-{
-    var orphans: [AppIDChoice]
-    @Binding var reused: AppIDChoice?
-    var onPick: () -> Void
-    @Environment(\.presentationMode) private var presentationMode
-
-    var body: some View
-    {
-        SwiftUI.List {
-            SwiftUI.Section {
-                ForEach(orphans) { orphan in
-                    SwiftUI.Button {
-                        reused = orphan
-                        onPick()
-                        // Picking returns at once; no
-                        // extra back tap (Ann 2026-12-20).
-                        presentationMode.wrappedValue.dismiss()
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(orphan.name).foregroundColor(.primary)
-                                Text(orphan.bundleIdentifier)
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-                            Spacer()
-                            if let date = orphan.expirationDate {
-                                Text("至 \(date, formatter: Self.dateFormatter)")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-                            // Fixed checkmark slot after the
-                            // date (Ann 2026-12-20).
-                            Image(systemName: "checkmark")
-                                .foregroundColor(.accentColor)
-                                .opacity(reused?.id == orphan.id ? 1 : 0)
-                                .frame(width: 20)
-                        }
-                    }
-                }
-            } header: {
-                Text("不在这台设备上的 App 的 App ID")
-            } footer: {
-                Text("已占用未安装的App ID名额可以重复使用")
-            }
-        }
-        .listStyle(.insetGrouped)
-        .navigationTitle("复用 App ID")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
     private static let dateFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "M月d日"
         return formatter
     }()
+
+    @ViewBuilder
+    private func row(title: String, subtitle: String,
+                     chevron: Bool = false,
+                     selected: Bool, action: @escaping () -> Void) -> some View
+    {
+        SwiftUI.Button(action: action) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).foregroundColor(.primary)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+                if chevron {
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.secondary)
+                }
+                // Fixed checkmark slot so rows never shift.
+                Image(systemName: "checkmark")
+                    .foregroundColor(theme)
+                    .opacity(selected ? 1 : 0)
+                    .frame(width: 20)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+        }
+    }
 }

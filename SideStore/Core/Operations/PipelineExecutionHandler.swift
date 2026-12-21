@@ -67,7 +67,6 @@ enum ProfileCustomizationChoice: Sendable {
 protocol UserCustomizationHandler: AnyObject, Sendable {
     func resolveBundleIDOverride(initialBundleID: String,
                                  appName: String,
-                                 isInstalled: Bool,
                                  installedBundleIDs: Set<String>) async throws -> (customID: String, appendTeamID: Bool)?
     func resolveInfoPlistCustomization(
         targets: [InfoPlistTarget],

@@ -406,6 +406,16 @@ final class PipelineRunner: Sendable
             context.useMainProfile = app.useMainProfile
             context.customBundleIdentifier = app.customBundleIdentifier
             context.targetAppBundle = ALTApplication(fileURL: app.fileURL)
+            // Ann's fork (2026-12-23): refreshing the host
+            // itself failed with targetAppBundle nil when
+            // the combined build was installed by another
+            // tool (siboot etc.) — SideStore never downloaded
+            // the package, so no cached bundle exists. The
+            // running app IS that bundle; read it directly.
+            if context.targetAppBundle == nil,
+               app.resignedBundleIdentifier == Bundle.main.bundleIdentifier {
+                context.targetAppBundle = ALTApplication(fileURL: Bundle.main.bundleURL)
+            }
         }
         
         context.beginInstallationHandler = { (installedApp) in

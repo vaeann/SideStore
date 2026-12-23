@@ -218,7 +218,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         #endif
         
         self.prepareForBackgroundFetch()
-        
+
+        // Ann's fork (2026-12-23): GitHub加速 speed test
+        // on launch, only when enabled and past cooldown.
+        Task { @MainActor in GitHubProxyManager.shared.testOnLaunchIfNeeded() }
+
         return true
     }
     

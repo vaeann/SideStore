@@ -508,21 +508,44 @@ final class ResumeDataCache: @unchecked Sendable {
     private var storage = [String: (data: Data, generation: UUID)]()
 
     func take(_ key: String) -> Data? {
-        lock.withLock { storage.removeValue(forKey: key)?.data }
+        let data = lock.withLock { storage.removeValue(forKey: key)?.data }
+        // Ann's fork (2026-12-23 audit): GitHub加速 partial
+        // downloads ride this cache as encoded file state;
+        // a vanished/truncated partial is no resume at all.
+        if let data, let partial = GitHubProxyDownload.decodePartial(data) {
+            let size = (try? FileManager.default.attributesOfItem(atPath: partial.path)[.size] as? NSNumber)??.int64Value ?? 0
+            if size < partial.offset {
+                try? FileManager.default.removeItem(atPath: partial.path)
+                return nil
+            }
+        }
+        return data
     }
 
     @discardableResult
     func store(_ data: Data, for key: String) -> UUID {
         let generation = UUID()
-        lock.withLock { storage[key] = (data, generation) }
+        let replaced = lock.withLock { () -> Data? in
+            let old = storage[key]?.data
+            storage[key] = (data, generation)
+            return old
+        }
+        // Replacing a partial deletes its file unless the
+        // new entry points at the same one.
+        if let replaced, let old = GitHubProxyDownload.decodePartial(replaced),
+           GitHubProxyDownload.decodePartial(data)?.path != old.path {
+            try? FileManager.default.removeItem(atPath: old.path)
+        }
         return generation
     }
 
     func discard(_ key: String, generation: UUID) {
-        lock.withLock {
-            if storage[key]?.generation == generation {
-                _ = storage.removeValue(forKey: key)
-            }
+        let discarded = lock.withLock { () -> Data? in
+            guard storage[key]?.generation == generation else { return nil }
+            return storage.removeValue(forKey: key)?.data
+        }
+        if let discarded, let partial = GitHubProxyDownload.decodePartial(discarded) {
+            try? FileManager.default.removeItem(atPath: partial.path)
         }
     }
 }
@@ -584,8 +607,15 @@ final class ResumableDownload: NSObject, URLSessionDownloadDelegate, @unchecked 
 
     /// Resume data left over after final failure, for
     /// the failure card's retry (Ann 2026-12-16).
+    /// Ann's fork (2026-12-23 audit): in proxy mode the
+    /// leftover is the encoded partial file state; a
+    /// system resumeData from before the switch was
+    /// turned on is kept as fallback, never discarded.
     var leftoverResumeData: Data? {
-        lock.withLock { resumeData }
+        if let proxyDownload, let partial = proxyDownload.leftoverPartialData {
+            return partial
+        }
+        return lock.withLock { resumeData }
     }
 
     private var rawResponse: URLResponse?
@@ -595,15 +625,44 @@ final class ResumableDownload: NSObject, URLSessionDownloadDelegate, @unchecked 
         lock.withLock { rawResponse }
     }
 
+    /// Ann's fork (2026-12-23): GitHub加速 plan, decided
+    /// once at download start. Non-nil only when the
+    /// switch is on and the link is GitHub; the segmented
+    /// engine below then owns the download (system resume
+    /// data is tied to one URL and cannot cross mirrors).
+    /// Nil keeps the original download-task path untouched.
+    private let proxyDownload: GitHubProxyDownload?
+
     init(url: URL, progress: Progress, initialResumeData: Data?, onBytes: @escaping (Int64, Int64) -> Void) {
         self.url = url
         self.progress = progress
-        self.resumeData = initialResumeData
         self.onBytes = onBytes
+        let partial = initialResumeData.flatMap { GitHubProxyDownload.decodePartial($0) }
+        if let plan = GitHubProxyManager.candidatePlan(for: url) {
+            self.proxyDownload = GitHubProxyDownload(candidates: plan, progress: progress, onBytes: onBytes, initialPartial: partial)
+            // System resume data cannot cross mirrors, but
+            // keep it: if the proxy run fails before making
+            // progress it goes back to the cache untouched.
+            self.resumeData = partial == nil ? initialResumeData : nil
+        } else if let partial {
+            // Switch turned off between retries: finish the
+            // partial over direct Range instead of feeding
+            // encoded state to downloadTask(withResumeData:).
+            self.proxyDownload = GitHubProxyDownload(
+                candidates: [GitHubProxyCandidate(base: nil, url: url)],
+                progress: progress, onBytes: onBytes, initialPartial: partial)
+            self.resumeData = nil
+        } else {
+            self.proxyDownload = nil
+            self.resumeData = initialResumeData
+        }
         super.init()
     }
 
     func run() async throws -> URL {
+        if let proxyDownload {
+            return try await proxyDownload.run()
+        }
         try await withCheckedThrowingContinuation { continuation in
             let pending = lock.withLock { () -> Result<URL, Error>? in
                 if let pendingResult {
@@ -624,6 +683,10 @@ final class ResumableDownload: NSObject, URLSessionDownloadDelegate, @unchecked 
     }
 
     func cancel() {
+        if let proxyDownload {
+            proxyDownload.cancel()
+            return
+        }
         let (taskToCancel, pauseInFlight) = lock.withLock { () -> (URLSessionDownloadTask?, Bool) in
             cancelled = true
             paused = false
@@ -649,6 +712,10 @@ final class ResumableDownload: NSObject, URLSessionDownloadDelegate, @unchecked 
     }
 
     func setPaused(_ paused: Bool) {
+        if let proxyDownload {
+            proxyDownload.setPaused(paused)
+            return
+        }
         if paused {
             let taskToPause = lock.withLock { () -> URLSessionDownloadTask? in
                 guard !self.cancelled, !self.finished else { return nil }
@@ -958,5 +1025,725 @@ final class ResumableDownload: NSObject, URLSessionDownloadDelegate, @unchecked 
                 finish(with: .failure(error))
             }
         }
+    }
+}
+
+/// Ann's fork (2026-12-23): segmented download through
+/// GitHub mirror candidates, direct last. Bytes land in
+/// one temp file; switching mirrors continues with a
+/// Range request from the byte offset (system resume
+/// data cannot cross URLs). Rotation triggers: connect
+/// failure / no bytes in 5s, 30s without new bytes,
+/// mid-download drop, speed under 200 KB/s after the
+/// first 10s (at most two slow switches), or a non-zip
+/// head (fake file). Pause keeps the file and offset;
+/// cancel deletes it; other failures keep the partial
+/// for the failure card's retry (encoded into the same
+/// resume-data cache). Needs proper testing on device.
+final class GitHubProxyDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    /// Partial-download state encoded into the resume
+    /// cache in place of system resumeData.
+    struct PartialState: Codable {
+        var path: String
+        var offset: Int64
+        var total: Int64
+    }
+
+    private static let partialPrefix = Data("SSGitHubProxyPartial.v1\n".utf8)
+
+    static func encodePartial(_ state: PartialState) -> Data? {
+        guard let json = try? JSONEncoder().encode(state) else { return nil }
+        return partialPrefix + json
+    }
+
+    static func decodePartial(_ data: Data) -> PartialState? {
+        guard data.starts(with: partialPrefix) else { return nil }
+        return try? JSONDecoder().decode(PartialState.self, from: data.dropFirst(partialPrefix.count))
+    }
+
+    private let candidates: [GitHubProxyCandidate]
+    private let progress: Progress
+    private let onBytes: (Int64, Int64) -> Void
+    private let fileURL: URL
+
+    private let lock = NSLock()
+    /// One session for every segment (Ann 2026-12-23
+    /// audit: per-segment sessions leaked delegates).
+    private var session: URLSession!
+    private var task: URLSessionDataTask?
+    /// Task cancelled on purpose (pause/switch/cancel);
+    /// its completion must be ignored.
+    private var retiringTask: URLSessionDataTask?
+    private var fileHandle: FileHandle?
+    private var continuation: CheckedContinuation<URL, Error>?
+    private var pendingResult: Result<URL, Error>?
+    private var finished = false
+    private var cancelled = false
+    private var paused = false
+    private var started = false
+    /// A switch is in flight; a second trigger for the
+    /// same candidate is stale and must not skip one.
+    private var switching = false
+    private var startingSegment = false
+    /// Fake file detected but pause landed first; the
+    /// truncate+rotate happens on resume instead of
+    /// failing a download the user only paused.
+    private var pendingFakeFile = false
+
+    private var candidateIndex = 0
+    private var offset: Int64 = 0
+    private var total: Int64 = 0
+    private var zipChecked = false
+    private var slowSwitches = 0
+    private var directRetries = 0
+    private var restartedForCandidate = false
+    private var segmentStart = CFAbsoluteTimeGetCurrent()
+    private var segmentStartOffset: Int64 = 0
+    private var lastByteTime = CFAbsoluteTimeGetCurrent()
+    /// (time, offset) samples for the rolling speed.
+    private var samples: [(CFAbsoluteTime, Int64)] = []
+    private var watchdog: Task<Void, Never>?
+
+    init(candidates: [GitHubProxyCandidate], progress: Progress, onBytes: @escaping (Int64, Int64) -> Void, initialPartial: PartialState? = nil) {
+        self.candidates = candidates
+        self.progress = progress
+        self.onBytes = onBytes
+        if let initialPartial {
+            self.fileURL = URL(fileURLWithPath: initialPartial.path)
+            self.offset = initialPartial.offset
+            self.total = initialPartial.total
+            self.zipChecked = initialPartial.offset >= 4
+        } else {
+            self.fileURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent(UUID().uuidString + ".tmp")
+        }
+        super.init()
+        let configuration = URLSessionConfiguration.default
+        configuration.timeoutIntervalForRequest = 300
+        self.session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+    }
+
+    private var current: GitHubProxyCandidate {
+        candidates[min(candidateIndex, candidates.count - 1)]
+    }
+    private var isDirect: Bool { current.base == nil }
+
+    /// Encoded partial for the retry cache, when bytes
+    /// worth keeping exist.
+    var leftoverPartialData: Data? {
+        let state = lock.withLock { PartialState(path: fileURL.path, offset: offset, total: total) }
+        guard state.offset > 0, FileManager.default.fileExists(atPath: state.path) else { return nil }
+        return Self.encodePartial(state)
+    }
+
+    func run() async throws -> URL {
+        // Cancel may have settled before run() (Ann
+        // 2026-12-23 audit): do not create the file then.
+        let preSettled = lock.withLock { () -> Result<URL, Error>? in
+            if let pendingResult {
+                self.pendingResult = nil
+                return pendingResult
+            }
+            return cancelled ? .failure(URLError(.cancelled)) : nil
+        }
+        if let preSettled {
+            if case .failure = preSettled {
+                try? FileManager.default.removeItem(at: fileURL)
+            }
+            return try preSettled.get()
+        }
+        prepareFile()
+        onBytes(lock.withLock { offset }, lock.withLock { total })
+        return try await withCheckedThrowingContinuation { continuation in
+            let pending = lock.withLock { () -> Result<URL, Error>? in
+                started = true
+                if let pendingResult {
+                    self.pendingResult = nil
+                    return pendingResult
+                }
+                self.continuation = continuation
+                return nil
+            }
+            if let pending {
+                continuation.resume(with: pending)
+            } else if lock.withLock({ cancelled }) {
+                finish(with: .failure(URLError(.cancelled)))
+            } else {
+                startWatchdog()
+                if !lock.withLock({ paused }) {
+                    startSegment()
+                }
+            }
+        }
+    }
+
+    /// Ensure the file exists and matches the offset we
+    /// claim to hold (initial partial may have shrunk).
+    private func prepareFile() {
+        if !FileManager.default.fileExists(atPath: fileURL.path) {
+            FileManager.default.createFile(atPath: fileURL.path, contents: nil)
+            lock.withLock {
+                offset = 0
+                total = 0
+                zipChecked = false
+            }
+            return
+        }
+        let size = (try? FileManager.default.attributesOfItem(atPath: fileURL.path)[.size] as? NSNumber)??.int64Value ?? 0
+        lock.withLock {
+            if size < offset {
+                offset = size
+            }
+        }
+        if size > lock.withLock({ offset }), let handle = try? FileHandle(forWritingTo: fileURL) {
+            try? handle.truncate(atOffset: UInt64(lock.withLock { offset }))
+            try? handle.close()
+        }
+    }
+
+    func cancel() {
+        let taskToCancel = lock.withLock { () -> URLSessionDataTask? in
+            cancelled = true
+            paused = false
+            retiringTask = task
+            let current = task
+            task = nil
+            return current
+        }
+        taskToCancel?.cancel()
+        finish(with: .failure(URLError(.cancelled)))
+    }
+
+    func setPaused(_ paused: Bool) {
+        if paused {
+            let taskToPause = lock.withLock { () -> URLSessionDataTask? in
+                guard !cancelled, !finished else { return nil }
+                self.paused = true
+                retiringTask = task
+                let current = task
+                task = nil
+                return current
+            }
+            taskToPause?.cancel()
+        } else {
+            let action = lock.withLock { () -> Int in
+                guard !cancelled, !finished, self.paused else { return 0 }
+                self.paused = false
+                // Resume tapped before run() (Ann
+                // 2026-12-23 audit): run() starts it.
+                guard started else { return 0 }
+                if pendingFakeFile {
+                    pendingFakeFile = false
+                    return 2
+                }
+                return task == nil ? 1 : 0
+            }
+            if action == 1 {
+                startSegment()
+            } else if action == 2 {
+                truncateToZero()
+                let fromIndex = lock.withLock { candidateIndex }
+                if switchCandidate(reason: "not a zip file", fromIndex: fromIndex) == .exhausted {
+                    finish(with: .failure(URLError(.badServerResponse)))
+                }
+            }
+        }
+    }
+
+    private func startSegment() {
+        // Claim the start under the lock so resume and
+        // rotation cannot both launch a segment (orphan
+        // task eating bandwidth, Ann 2026-12-23 audit).
+        let claim = lock.withLock { () -> (GitHubProxyCandidate, Int64, Int)? in
+            guard started, !cancelled, !finished, !paused, task == nil, !startingSegment else { return nil }
+            startingSegment = true
+            return (current, offset, candidateIndex)
+        }
+        guard let (candidate, startOffset, claimIndex) = claim else {
+            lock.withLock { switching = false }
+            return
+        }
+        var request = URLRequest(url: candidate.url)
+        if startOffset > 0 {
+            request.setValue("bytes=\(startOffset)-", forHTTPHeaderField: "Range")
+        }
+        // Range offsets are meaningless in a gzip stream.
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        let task = session.dataTask(with: request)
+        let shouldRun = lock.withLock { () -> Bool in
+            startingSegment = false
+            switching = false
+            guard !cancelled, !finished, !paused, candidateIndex == claimIndex, self.task == nil else { return false }
+            self.task = task
+            segmentStart = CFAbsoluteTimeGetCurrent()
+            segmentStartOffset = offset
+            lastByteTime = segmentStart
+            samples = [(segmentStart, offset)]
+            return true
+        }
+        if shouldRun {
+            debugLog("[GitHubProxy] downloading via \(candidate.base ?? "direct") from byte \(startOffset)")
+            task.resume()
+        } else {
+            task.cancel()
+            // Paused in the race window: resume restarts.
+        }
+    }
+
+    enum SwitchOutcome {
+        case switched
+        case exhausted
+        /// Paused/cancelled/finished or a switch for this
+        /// candidate already happened: caller does nothing.
+        case deferred
+    }
+
+    /// Move to the next candidate, keeping downloaded
+    /// bytes. fromIndex is the candidate the trigger
+    /// fired on; if we already moved past it, defer.
+    @discardableResult
+    private func switchCandidate(reason: String, fromIndex: Int) -> SwitchOutcome {
+        let (outcome, old, next) = lock.withLock { () -> (SwitchOutcome, URLSessionDataTask?, GitHubProxyCandidate?) in
+            guard !cancelled, !finished, !paused, !switching, candidateIndex == fromIndex else {
+                return (.deferred, nil, nil)
+            }
+            switching = true
+            retiringTask = task
+            let old = task
+            task = nil
+            candidateIndex += 1
+            restartedForCandidate = false
+            guard candidateIndex < candidates.count else {
+                switching = false
+                return (.exhausted, old, nil)
+            }
+            return (.switched, old, candidates[candidateIndex])
+        }
+        // Cancel outside the lock: a synchronous delegate
+        // callback must not wait on it.
+        old?.cancel()
+        guard outcome == .switched, let next else { return outcome }
+        debugLog("[GitHubProxy] switching (\(reason)) to \(next.base ?? "direct")")
+        if let base = next.base {
+            GitHubProxyManager.recordRotatedBase(base)
+        }
+        startSegment()
+        return .switched
+    }
+
+    /// Mark the current task retired before cancelling
+    /// it via a response disposition, so its completion
+    /// error cannot race in and fail the download.
+    private func retireCurrentTask() {
+        lock.withLock {
+            retiringTask = task
+            task = nil
+        }
+    }
+
+    /// Restart from zero on the same candidate. The old
+    /// task is cancelled (watchdog stall path has no
+    /// response disposition to do it); cancelling twice
+    /// on the disposition path is harmless.
+    private func restartSameCandidate(reason: String) {
+        let old = lock.withLock { () -> URLSessionDataTask? in
+            retiringTask = task
+            let old = task
+            task = nil
+            return old
+        }
+        old?.cancel()
+        debugLog("[GitHubProxy] restarting on same candidate (\(reason))")
+        startSegment()
+    }
+
+    private func truncateToZero() {
+        lock.withLock {
+            offset = 0
+            zipChecked = false
+            samples = [(CFAbsoluteTimeGetCurrent(), 0)]
+            segmentStartOffset = 0
+            segmentStart = CFAbsoluteTimeGetCurrent()
+            lastByteTime = segmentStart
+            try? fileHandle?.truncate(atOffset: 0)
+            try? fileHandle?.seek(toOffset: 0)
+        }
+    }
+
+    private func finish(with result: Result<URL, Error>) {
+        let (continuation, preservePartial) = lock.withLock { () -> (CheckedContinuation<URL, Error>?, Bool) in
+            guard !finished else { return (nil, false) }
+            finished = true
+            let continuation = self.continuation
+            self.continuation = nil
+            if continuation == nil {
+                pendingResult = result
+            }
+            // Failure (not user cancel) keeps the partial
+            // for the failure card's retry.
+            let preserve = !cancelled && offset > 0
+            return (continuation, preserve)
+        }
+        watchdog?.cancel()
+        session.invalidateAndCancel()
+        try? lock.withLock { fileHandle }?.close()
+        lock.withLock { fileHandle = nil }
+        if case .failure = result, !preservePartial {
+            try? FileManager.default.removeItem(at: fileURL)
+        }
+        continuation?.resume(with: result)
+    }
+
+    private func startWatchdog() {
+        watchdog = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self else { return }
+                self.watchdogTick()
+            }
+        }
+    }
+
+    private func watchdogTick() {
+        enum Action { case none, switchNoStart, switchSlow, stall }
+        let (action, fromIndex) = lock.withLock { () -> (Action, Int) in
+            guard !cancelled, !finished, !paused, task != nil else { return (.none, candidateIndex) }
+            let now = CFAbsoluteTimeGetCurrent()
+            if !isDirect, offset == segmentStartOffset, now - segmentStart >= 5 {
+                return (.switchNoStart, candidateIndex)
+            }
+            // 30s without a single new byte is a dead
+            // connection, not slowness (Ann 2026-12-23
+            // audit): rotate/retry without spending a
+            // slow-switch. Direct segment included.
+            if now - lastByteTime >= 30 {
+                return (.stall, candidateIndex)
+            }
+            if !isDirect, now - segmentStart >= 10, slowSwitches < 2 {
+                // Rolling 5-second speed.
+                let windowStart = now - 5
+                let base = samples.last(where: { $0.0 <= windowStart }) ?? samples.first
+                if let base {
+                    let speed = Double(offset - base.1) / max(now - base.0, 0.001)
+                    if speed < 200 * 1024 {
+                        slowSwitches += 1
+                        return (.switchSlow, candidateIndex)
+                    }
+                }
+            }
+            return (.none, candidateIndex)
+        }
+        switch action {
+        case .none:
+            break
+        case .switchNoStart:
+            if switchCandidate(reason: "no bytes in 5s", fromIndex: fromIndex) == .exhausted {
+                finish(with: .failure(URLError(.timedOut)))
+            }
+        case .switchSlow:
+            if switchCandidate(reason: "under 200 KB/s", fromIndex: fromIndex) == .exhausted {
+                finish(with: .failure(URLError(.timedOut)))
+            }
+        case .stall:
+            if lock.withLock({ isDirect }) {
+                if directRetries < 3 {
+                    directRetries += 1
+                    restartSameCandidate(reason: "no bytes for 30s")
+                } else {
+                    finish(with: .failure(URLError(.timedOut)))
+                }
+            } else if switchCandidate(reason: "no bytes for 30s", fromIndex: fromIndex) == .exhausted {
+                finish(with: .failure(URLError(.timedOut)))
+            }
+        }
+    }
+
+    // MARK: URLSessionDataDelegate
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        let state = lock.withLock { () -> (isCurrent: Bool, index: Int, offset: Int64, paused: Bool, finished: Bool, cancelled: Bool) in
+            (dataTask === task, candidateIndex, offset, paused, finished, cancelled)
+        }
+        guard state.isCurrent, !state.paused, !state.finished, !state.cancelled else {
+            completionHandler(.cancel)
+            return
+        }
+        guard let http = response as? HTTPURLResponse else {
+            completionHandler(.allow)
+            return
+        }
+
+        if http.statusCode == 416 {
+            retireCurrentTask()
+            completionHandler(.cancel)
+            let complete = lock.withLock { total > 0 && offset >= total }
+            if complete {
+                if let base = current.base { GitHubProxyManager.recordRotatedBase(base) }
+                finish(with: .success(fileURL))
+            } else if !restartedForCandidate {
+                lock.withLock { restartedForCandidate = true }
+                truncateToZero()
+                restartSameCandidate(reason: "HTTP 416")
+            } else if switchCandidate(reason: "HTTP 416", fromIndex: state.index) == .exhausted {
+                finish(with: .failure(URLError(.badServerResponse)))
+            }
+            return
+        }
+
+        guard (200...299).contains(http.statusCode) else {
+            retireCurrentTask()
+            completionHandler(.cancel)
+            handleHTTPError(status: http.statusCode, fromIndex: state.index)
+            return
+        }
+
+        // Parse Content-Range "bytes start-end/total".
+        // Ann's fork (2026-12-23 audit): a 206 whose start
+        // is not our offset would splice wrong bytes onto
+        // the partial; verify before allowing the body.
+        var responseTotal: Int64 = 0
+        var rangeStart: Int64?
+        if let range = http.value(forHTTPHeaderField: "Content-Range") {
+            let parts = range.replacingOccurrences(of: "bytes ", with: "").split(separator: "/")
+            if parts.count == 2 {
+                rangeStart = parts[0].split(separator: "-").first.flatMap { Int64($0) }
+                responseTotal = Int64(parts[1]) ?? 0
+            }
+        } else if http.statusCode == 200, http.expectedContentLength > 0 {
+            responseTotal = http.expectedContentLength
+        }
+
+        if http.statusCode == 206, rangeStart != state.offset {
+            retireCurrentTask()
+            completionHandler(.cancel)
+            if !restartedForCandidate {
+                lock.withLock {
+                    restartedForCandidate = true
+                    if responseTotal > 0 { total = responseTotal }
+                }
+                truncateToZero()
+                restartSameCandidate(reason: "range start \(rangeStart ?? -1) != offset \(state.offset)")
+            } else if switchCandidate(reason: "range start mismatch", fromIndex: state.index) == .exhausted {
+                finish(with: .failure(URLError(.badServerResponse)))
+            }
+            return
+        }
+
+        let mismatch = lock.withLock { () -> Bool in
+            if responseTotal > 0 {
+                if total > 0, responseTotal != total {
+                    return true
+                }
+                total = responseTotal
+            }
+            return false
+        }
+        if mismatch {
+            // Different file than the bytes we hold:
+            // restart once from zero on this candidate,
+            // then give up on it.
+            retireCurrentTask()
+            completionHandler(.cancel)
+            if !restartedForCandidate {
+                lock.withLock {
+                    restartedForCandidate = true
+                    total = responseTotal
+                }
+                truncateToZero()
+                restartSameCandidate(reason: "size mismatch")
+            } else if switchCandidate(reason: "size mismatch", fromIndex: state.index) == .exhausted {
+                finish(with: .failure(URLError(.badServerResponse)))
+            }
+            return
+        }
+
+        if http.statusCode == 200, state.offset > 0 {
+            // Range ignored: body starts from zero.
+            // truncateToZero also resets speed samples
+            // (stale offsets read as negative speed).
+            truncateToZero()
+        }
+        completionHandler(.allow)
+    }
+
+    private func handleHTTPError(status: Int, fromIndex: Int) {
+        if !isDirect {
+            if switchCandidate(reason: "HTTP \(status)", fromIndex: fromIndex) == .exhausted {
+                finish(with: .failure(URLError(.badServerResponse)))
+            }
+            return
+        }
+        // Direct: same meaning as the original path.
+        if status == 403 {
+            finish(with: .failure(URLError(.noPermissionsToReadFile)))
+        } else if status == 404 {
+            finish(with: .failure(CocoaError(.fileNoSuchFile, userInfo: [NSURLErrorKey: current.url])))
+        } else if status == 429 || (500...599).contains(status), directRetries < 3 {
+            directRetries += 1
+            restartSameCandidate(reason: "HTTP \(status)")
+        } else {
+            finish(with: .failure(URLError(.badServerResponse)))
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        enum Outcome {
+            case ignored
+            case written(Int64, Int64)
+            case fakeFile(Int)
+            case writeFailed(Error)
+        }
+        let outcome = lock.withLock { () -> Outcome in
+            // Recheck inside the lock (Ann 2026-12-23
+            // audit): pause/finish may have landed since
+            // the task check, and late callbacks after
+            // finish must not write into a file the
+            // caller is already unpacking.
+            guard dataTask === task, !paused, !finished, !cancelled else { return .ignored }
+            do {
+                if fileHandle == nil {
+                    fileHandle = try FileHandle(forWritingTo: fileURL)
+                }
+                try fileHandle?.seek(toOffset: UInt64(offset))
+                try fileHandle?.write(contentsOf: data)
+            } catch {
+                // Never swallow a write failure and claim
+                // the bytes (disk full would deliver a
+                // corrupt package as success). Roll the
+                // file back to the claimed offset so the
+                // preserved partial stays consistent.
+                try? fileHandle?.truncate(atOffset: UInt64(offset))
+                return .writeFailed(error)
+            }
+            offset += Int64(data.count)
+            lastByteTime = CFAbsoluteTimeGetCurrent()
+            samples.append((lastByteTime, offset))
+            if samples.count > 30 {
+                samples.removeFirst(samples.count - 30)
+            }
+            if !zipChecked, offset >= 4 {
+                zipChecked = true
+                if let head = try? Data(contentsOf: fileURL, options: .mappedIfSafe).prefix(4),
+                   head.count == 4,
+                   !(head[head.startIndex] == 0x50 && head[head.startIndex + 1] == 0x4B) {
+                    return .fakeFile(candidateIndex)
+                }
+            }
+            return .written(offset, total)
+        }
+
+        switch outcome {
+        case .ignored:
+            return
+        case .writeFailed(let error):
+            retireCurrentTask()
+            finish(with: .failure(error))
+        case .fakeFile(let fromIndex):
+            // Error page, not an IPA: drop the bytes and
+            // rotate; direct fake means a real failure.
+            // If pause landed first, defer to resume
+            // instead of failing the download.
+            truncateToZero()
+            switch switchCandidate(reason: "not a zip file", fromIndex: fromIndex) {
+            case .exhausted:
+                finish(with: .failure(URLError(.badServerResponse)))
+            case .deferred:
+                lock.withLock {
+                    if paused, !cancelled, !finished {
+                        pendingFakeFile = true
+                    }
+                }
+            case .switched:
+                break
+            }
+        case .written(let written, let expected):
+            onBytes(written, expected)
+            let fraction: Double
+            if expected > 0 {
+                fraction = min(1.0, Double(written) / Double(expected))
+            } else {
+                fraction = min(0.95, Double(written) / (1024.0 * 1024.0) / 100.0)
+            }
+            let units = Int64(fraction * 75.0)
+            if units > progress.completedUnitCount {
+                progress.completedUnitCount = units
+            }
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let (isCurrent, fromIndex) = lock.withLock { () -> (Bool, Int) in
+            if task === retiringTask {
+                retiringTask = nil
+                return (false, candidateIndex)
+            }
+            guard task === self.task else { return (false, candidateIndex) }
+            self.task = nil
+            return (true, candidateIndex)
+        }
+        guard isCurrent else { return }
+        if lock.withLock({ cancelled || finished || paused }) { return }
+
+        if let error {
+            if (error as? URLError)?.code == .cancelled {
+                finish(with: .failure(error))
+            } else if !isDirect {
+                if switchCandidate(reason: error.localizedDescription, fromIndex: fromIndex) == .exhausted {
+                    finish(with: .failure(error))
+                }
+            } else if directRetries < 3 {
+                directRetries += 1
+                startSegment()
+            } else {
+                finish(with: .failure(error))
+            }
+            return
+        }
+
+        // Clean finish: complete only if size checks out.
+        // Unknown total (chunked): verify the zip end
+        // record instead of trusting a short body (Ann
+        // 2026-12-23 audit).
+        let (written, expected) = lock.withLock { (offset, total) }
+        let complete = expected > 0 ? written == expected : Self.hasZipEndRecord(fileURL)
+        if !complete {
+            if !isDirect {
+                if switchCandidate(reason: "short body \(written)/\(expected)", fromIndex: fromIndex) == .exhausted {
+                    finish(with: .failure(URLError(.badServerResponse)))
+                }
+            } else if directRetries < 3 {
+                directRetries += 1
+                startSegment()
+            } else {
+                finish(with: .failure(URLError(.badServerResponse)))
+            }
+        } else {
+            if let base = current.base { GitHubProxyManager.recordRotatedBase(base) }
+            finish(with: .success(fileURL))
+        }
+    }
+
+    /// Zip end-of-central-directory record sits at the
+    /// very end (plus optional comment up to 64 KB).
+    private static func hasZipEndRecord(_ fileURL: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: fileURL) else { return false }
+        defer { try? handle.close() }
+        guard let size = try? handle.seekToEnd(), size >= 22 else { return false }
+        let tailLength = min(size, 22 + 65535)
+        guard (try? handle.seek(toOffset: size - tailLength)) != nil,
+              let tail = try? handle.read(upToCount: Int(tailLength)), tail.count >= 22
+        else { return false }
+        let bytes = [UInt8](tail)
+        // Scan backwards for PK\x05\x06 with a comment
+        // length that lands exactly on EOF.
+        for i in stride(from: bytes.count - 22, through: 0, by: -1) {
+            if bytes[i] == 0x50, bytes[i + 1] == 0x4B, bytes[i + 2] == 0x05, bytes[i + 3] == 0x06 {
+                let commentLength = Int(bytes[i + 20]) | (Int(bytes[i + 21]) << 8)
+                if i + 22 + commentLength == bytes.count {
+                    return true
+                }
+            }
+        }
+        return false
     }
 }

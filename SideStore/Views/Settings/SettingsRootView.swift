@@ -466,6 +466,9 @@ struct SettingsRootView: View
     // in-flight flag, and the one-line result alert's text.
     @State private var hasSelfUpdate: Bool = false
     @AppStorage("isAutoCheckUpdatesEnabled") private var isAutoCheckUpdatesEnabled: Bool = true
+    // Ann's fork (2026-12-23): GitHub加速 switch + current
+    // proxy row, under 自动检查更新 in the footer section.
+    @ObservedObject private var gitHubProxy = GitHubProxyManager.shared
     @State private var currentVersionText: String = ""
     @State private var isCheckingForUpdates: Bool = false
     @State private var checkFeedback: String?
@@ -1113,6 +1116,17 @@ struct SettingsRootView: View
                     Text("关闭后不提示任何新版本")
                         .font(.footnote)
                         .foregroundColor(.secondary)
+                }
+
+                // Ann's fork (2026-12-23): GitHub加速.
+                // Current-proxy row only while enabled.
+                Toggle("GitHub加速", isOn: Binding(
+                    get: { self.gitHubProxy.isEnabled },
+                    set: { self.gitHubProxy.setEnabled($0) }
+                ))
+                if self.gitHubProxy.isEnabled
+                {
+                    GitHubProxyCurrentRow()
                 }
 
                 SwiftUI.Button

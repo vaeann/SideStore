@@ -663,7 +663,7 @@ final class ResumableDownload: NSObject, URLSessionDownloadDelegate, @unchecked 
         if let proxyDownload {
             return try await proxyDownload.run()
         }
-        try await withCheckedThrowingContinuation { continuation in
+        return try await withCheckedThrowingContinuation { continuation in
             let pending = lock.withLock { () -> Result<URL, Error>? in
                 if let pendingResult {
                     self.pendingResult = nil

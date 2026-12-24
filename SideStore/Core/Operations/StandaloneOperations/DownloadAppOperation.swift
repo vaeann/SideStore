@@ -1034,9 +1034,9 @@ final class ResumableDownload: NSObject, URLSessionDownloadDelegate, @unchecked 
 /// Range request from the byte offset (system resume
 /// data cannot cross URLs). Rotation triggers: connect
 /// failure / no bytes in 5s, 30s without new bytes,
-/// mid-download drop, speed under 200 KB/s after the
-/// first 10s (at most two slow switches), or a non-zip
-/// head (fake file). Pause keeps the file and offset;
+/// mid-download drop, or a non-zip head (fake file).
+/// Slow alone never rotates (Ann 2026-12-24). Pause
+/// keeps the file and offset;
 /// cancel deletes it; other failures keep the partial
 /// for the failure card's retry (encoded into the same
 /// resume-data cache). Needs proper testing on device.
@@ -1094,14 +1094,11 @@ final class GitHubProxyDownload: NSObject, URLSessionDataDelegate, @unchecked Se
     private var offset: Int64 = 0
     private var total: Int64 = 0
     private var zipChecked = false
-    private var slowSwitches = 0
     private var directRetries = 0
     private var restartedForCandidate = false
     private var segmentStart = CFAbsoluteTimeGetCurrent()
     private var segmentStartOffset: Int64 = 0
     private var lastByteTime = CFAbsoluteTimeGetCurrent()
-    /// (time, offset) samples for the rolling speed.
-    private var samples: [(CFAbsoluteTime, Int64)] = []
     private var watchdog: Task<Void, Never>?
 
     init(candidates: [GitHubProxyCandidate], progress: Progress, onBytes: @escaping (Int64, Int64) -> Void, initialPartial: PartialState? = nil) {
@@ -1127,6 +1124,14 @@ final class GitHubProxyDownload: NSObject, URLSessionDataDelegate, @unchecked Se
         candidates[min(candidateIndex, candidates.count - 1)]
     }
     private var isDirect: Bool { current.base == nil }
+    /// Direct with mirrors still behind it (manual
+    /// direct pick): failure rotates to the mirrors
+    /// instead of retrying direct to death. Only a
+    /// final direct segment keeps the original
+    /// retry/fail meaning (2026-12-24 audit).
+    private var directIsFinal: Bool {
+        isDirect && candidateIndex >= candidates.count - 1
+    }
 
     /// Encoded partial for the retry cache, when bytes
     /// worth keeping exist.
@@ -1278,7 +1283,6 @@ final class GitHubProxyDownload: NSObject, URLSessionDataDelegate, @unchecked Se
             segmentStart = CFAbsoluteTimeGetCurrent()
             segmentStartOffset = offset
             lastByteTime = segmentStart
-            samples = [(segmentStart, offset)]
             return true
         }
         if shouldRun {
@@ -1361,7 +1365,6 @@ final class GitHubProxyDownload: NSObject, URLSessionDataDelegate, @unchecked Se
         lock.withLock {
             offset = 0
             zipChecked = false
-            samples = [(CFAbsoluteTimeGetCurrent(), 0)]
             segmentStartOffset = 0
             segmentStart = CFAbsoluteTimeGetCurrent()
             lastByteTime = segmentStart
@@ -1405,31 +1408,18 @@ final class GitHubProxyDownload: NSObject, URLSessionDataDelegate, @unchecked Se
     }
 
     private func watchdogTick() {
-        enum Action { case none, switchNoStart, switchSlow, stall }
+        enum Action { case none, switchNoStart, stall }
         let (action, fromIndex) = lock.withLock { () -> (Action, Int) in
             guard !cancelled, !finished, !paused, task != nil else { return (.none, candidateIndex) }
             let now = CFAbsoluteTimeGetCurrent()
-            if !isDirect, offset == segmentStartOffset, now - segmentStart >= 5 {
+            if !directIsFinal, offset == segmentStartOffset, now - segmentStart >= 5 {
                 return (.switchNoStart, candidateIndex)
             }
             // 30s without a single new byte is a dead
-            // connection, not slowness (Ann 2026-12-23
-            // audit): rotate/retry without spending a
-            // slow-switch. Direct segment included.
+            // connection, not slowness: rotate/retry.
+            // Direct segment included.
             if now - lastByteTime >= 30 {
                 return (.stall, candidateIndex)
-            }
-            if !isDirect, now - segmentStart >= 10, slowSwitches < 2 {
-                // Rolling 5-second speed.
-                let windowStart = now - 5
-                let base = samples.last(where: { $0.0 <= windowStart }) ?? samples.first
-                if let base {
-                    let speed = Double(offset - base.1) / max(now - base.0, 0.001)
-                    if speed < 200 * 1024 {
-                        slowSwitches += 1
-                        return (.switchSlow, candidateIndex)
-                    }
-                }
             }
             return (.none, candidateIndex)
         }
@@ -1440,12 +1430,8 @@ final class GitHubProxyDownload: NSObject, URLSessionDataDelegate, @unchecked Se
             if switchCandidate(reason: "no bytes in 5s", fromIndex: fromIndex) == .exhausted {
                 finish(with: .failure(URLError(.timedOut)))
             }
-        case .switchSlow:
-            if switchCandidate(reason: "under 200 KB/s", fromIndex: fromIndex) == .exhausted {
-                finish(with: .failure(URLError(.timedOut)))
-            }
         case .stall:
-            if lock.withLock({ isDirect }) {
+            if lock.withLock({ directIsFinal }) {
                 if directRetries < 3 {
                     directRetries += 1
                     restartSameCandidate(reason: "no bytes for 30s")
@@ -1559,7 +1545,7 @@ final class GitHubProxyDownload: NSObject, URLSessionDataDelegate, @unchecked Se
 
         if http.statusCode == 200, state.offset > 0 {
             // Range ignored: body starts from zero.
-            // truncateToZero also resets speed samples
+            // truncateToZero also resets segment state
             // (stale offsets read as negative speed).
             truncateToZero()
         }
@@ -1567,7 +1553,7 @@ final class GitHubProxyDownload: NSObject, URLSessionDataDelegate, @unchecked Se
     }
 
     private func handleHTTPError(status: Int, fromIndex: Int) {
-        if !isDirect {
+        if !directIsFinal {
             if switchCandidate(reason: "HTTP \(status)", fromIndex: fromIndex) == .exhausted {
                 finish(with: .failure(URLError(.badServerResponse)))
             }
@@ -1617,10 +1603,6 @@ final class GitHubProxyDownload: NSObject, URLSessionDataDelegate, @unchecked Se
             }
             offset += Int64(data.count)
             lastByteTime = CFAbsoluteTimeGetCurrent()
-            samples.append((lastByteTime, offset))
-            if samples.count > 30 {
-                samples.removeFirst(samples.count - 30)
-            }
             if !zipChecked, offset >= 4 {
                 zipChecked = true
                 if let head = try? Data(contentsOf: fileURL, options: .mappedIfSafe).prefix(4),
@@ -1687,7 +1669,7 @@ final class GitHubProxyDownload: NSObject, URLSessionDataDelegate, @unchecked Se
         if let error {
             if (error as? URLError)?.code == .cancelled {
                 finish(with: .failure(error))
-            } else if !isDirect {
+            } else if !directIsFinal {
                 if switchCandidate(reason: error.localizedDescription, fromIndex: fromIndex) == .exhausted {
                     finish(with: .failure(error))
                 }
@@ -1707,7 +1689,7 @@ final class GitHubProxyDownload: NSObject, URLSessionDataDelegate, @unchecked Se
         let (written, expected) = lock.withLock { (offset, total) }
         let complete = expected > 0 ? written == expected : Self.hasZipEndRecord(fileURL)
         if !complete {
-            if !isDirect {
+            if !directIsFinal {
                 if switchCandidate(reason: "short body \(written)/\(expected)", fromIndex: fromIndex) == .exhausted {
                     finish(with: .failure(URLError(.badServerResponse)))
                 }

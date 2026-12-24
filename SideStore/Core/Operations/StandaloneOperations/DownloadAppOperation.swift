@@ -1124,14 +1124,6 @@ final class GitHubProxyDownload: NSObject, URLSessionDataDelegate, @unchecked Se
         candidates[min(candidateIndex, candidates.count - 1)]
     }
     private var isDirect: Bool { current.base == nil }
-    /// Direct with mirrors still behind it (manual
-    /// direct pick): failure rotates to the mirrors
-    /// instead of retrying direct to death. Only a
-    /// final direct segment keeps the original
-    /// retry/fail meaning (2026-12-24 audit).
-    private var directIsFinal: Bool {
-        isDirect && candidateIndex >= candidates.count - 1
-    }
 
     /// Encoded partial for the retry cache, when bytes
     /// worth keeping exist.
@@ -1328,9 +1320,6 @@ final class GitHubProxyDownload: NSObject, URLSessionDataDelegate, @unchecked Se
         old?.cancel()
         guard outcome == .switched, let next else { return outcome }
         debugLog("[GitHubProxy] switching (\(reason)) to \(next.base ?? "direct")")
-        if let base = next.base {
-            GitHubProxyManager.recordRotatedBase(base)
-        }
         startSegment()
         return .switched
     }
@@ -1412,7 +1401,7 @@ final class GitHubProxyDownload: NSObject, URLSessionDataDelegate, @unchecked Se
         let (action, fromIndex) = lock.withLock { () -> (Action, Int) in
             guard !cancelled, !finished, !paused, task != nil else { return (.none, candidateIndex) }
             let now = CFAbsoluteTimeGetCurrent()
-            if !directIsFinal, offset == segmentStartOffset, now - segmentStart >= 5 {
+            if !isDirect, offset == segmentStartOffset, now - segmentStart >= 5 {
                 return (.switchNoStart, candidateIndex)
             }
             // 30s without a single new byte is a dead
@@ -1431,7 +1420,7 @@ final class GitHubProxyDownload: NSObject, URLSessionDataDelegate, @unchecked Se
                 finish(with: .failure(URLError(.timedOut)))
             }
         case .stall:
-            if lock.withLock({ directIsFinal }) {
+            if lock.withLock({ isDirect }) {
                 if directRetries < 3 {
                     directRetries += 1
                     restartSameCandidate(reason: "no bytes for 30s")
@@ -1464,7 +1453,6 @@ final class GitHubProxyDownload: NSObject, URLSessionDataDelegate, @unchecked Se
             completionHandler(.cancel)
             let complete = lock.withLock { total > 0 && offset >= total }
             if complete {
-                if let base = current.base { GitHubProxyManager.recordRotatedBase(base) }
                 finish(with: .success(fileURL))
             } else if !restartedForCandidate {
                 lock.withLock { restartedForCandidate = true }
@@ -1553,7 +1541,7 @@ final class GitHubProxyDownload: NSObject, URLSessionDataDelegate, @unchecked Se
     }
 
     private func handleHTTPError(status: Int, fromIndex: Int) {
-        if !directIsFinal {
+        if !isDirect {
             if switchCandidate(reason: "HTTP \(status)", fromIndex: fromIndex) == .exhausted {
                 finish(with: .failure(URLError(.badServerResponse)))
             }
@@ -1669,7 +1657,7 @@ final class GitHubProxyDownload: NSObject, URLSessionDataDelegate, @unchecked Se
         if let error {
             if (error as? URLError)?.code == .cancelled {
                 finish(with: .failure(error))
-            } else if !directIsFinal {
+            } else if !isDirect {
                 if switchCandidate(reason: error.localizedDescription, fromIndex: fromIndex) == .exhausted {
                     finish(with: .failure(error))
                 }
@@ -1689,7 +1677,7 @@ final class GitHubProxyDownload: NSObject, URLSessionDataDelegate, @unchecked Se
         let (written, expected) = lock.withLock { (offset, total) }
         let complete = expected > 0 ? written == expected : Self.hasZipEndRecord(fileURL)
         if !complete {
-            if !directIsFinal {
+            if !isDirect {
                 if switchCandidate(reason: "short body \(written)/\(expected)", fromIndex: fromIndex) == .exhausted {
                     finish(with: .failure(URLError(.badServerResponse)))
                 }
@@ -1700,7 +1688,6 @@ final class GitHubProxyDownload: NSObject, URLSessionDataDelegate, @unchecked Se
                 finish(with: .failure(URLError(.badServerResponse)))
             }
         } else {
-            if let base = current.base { GitHubProxyManager.recordRotatedBase(base) }
             finish(with: .success(fileURL))
         }
     }

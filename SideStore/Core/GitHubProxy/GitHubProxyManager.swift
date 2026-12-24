@@ -1,32 +1,32 @@
 //
 //  GitHubProxyManager.swift
 //  SideStore
-//
-//  Ann's fork (2026-12-23, simplified 2026-12-24):
+//  Ann's fork (2026-12-23, simplest version 2026-12-25):
 //  "GitHub加速" — downloads of github.com /
 //  raw.githubusercontent.com links go through a public
-//  mirror prefix (mirror + original URL) when the switch
-//  is on. The mirror list comes from git.hiwiki.org and
-//  is sorted by the speed/latency published there; the
-//  list is cached, and five built-in mirrors cover the
-//  case where the list was never fetched. Opening the
-//  switch / launching the app refreshes the list (shared
-//  4-hour cooldown, never on cellular); the manual 测速
-//  button refreshes the list and measures each mirror's
-//  latency on this device. No history ledger, no speed
-//  accounting: a download only rotates on failure or a
-//  stall, never for being slow: sync the published
-//  list, manual latency test, candidate list with
-//  direct fallback. Needs device testing.
+//  mirror prefix when the switch is on (default off).
+//  Opening the switch / launching re-fetches the
+//  git.hiwiki.org mirror list on any network (28 KB)
+//  when the last fetch is over 4 hours old; cached
+//  list, then five built-ins, when it cannot be fetched.
+//  Only the five fastest mirrors are shown, for manual
+//  picking; the pick is remembered while it stays in
+//  the five (back to the first when it falls out).
+//  Manual 测速 tests every mirror in the list (256 KB each)
+//  and re-picks the five fastest measured; dead ones
+//  are marked 暂不可用 and stay out of the five, and a
+//  pick outside the new five falls back to the fastest.
+//  Downloads use the pick, rotate to the next of the
+//  five only on failure or a stall (never for being
+//  slow), and go direct when all five fail.
+//  Needs device testing.
 //
-
 import Foundation
-import Network
 import SwiftUI
 
 /// One mirror from the list file. Speed/latency are the
-/// values published by git.hiwiki.org; pingMs/reachable
-/// come from the manual latency test on this device.
+/// values published by git.hiwiki.org; measuredSpeedMBs
+/// and reachable come from the manual speed test here.
 struct GitHubProxyEntry: Codable, Identifiable, Equatable, Sendable
 {
     /// Mirror prefix, e.g. "https://git.yylx.win/".
@@ -38,18 +38,12 @@ struct GitHubProxyEntry: Codable, Identifiable, Equatable, Sendable
     var speedMBs: Double?
     /// Published latency in ms; nil when not published.
     var latencyMs: Int?
-    /// Latency measured here by the manual test.
-    var pingMs: Int?
+    /// Real speed measured here by the manual test.
+    var measuredSpeedMBs: Double?
     /// false = manual test could not reach it.
     var reachable: Bool?
-    /// User-added mirror (Ann 2026-12-24): kept across
-    /// list refreshes, editable/deletable, unlike the
-    /// fetched entries. Optional for old-cache decoding.
-    var customName: String?
-    var isCustom: Bool { customName != nil }
-
     var id: String { base }
-    var name: String { customName ?? URL(string: base)?.host ?? base }
+    var name: String { URL(string: base)?.host ?? base }
 
     /// Splice by the list's pathPrefix shape: most mirrors
     /// want base + "https://github.com/...", a few want
@@ -69,7 +63,8 @@ struct GitHubProxyEntry: Codable, Identifiable, Equatable, Sendable
         return URL(string: base + stripped)
     }
 
-    /// Published speed first, published latency as the
+    /// Mirrors measured here first, fastest first; the
+    /// rest by published speed, published latency as
     /// tie-break; unreachable mirrors sink to the bottom.
     static func sorted(_ entries: [GitHubProxyEntry]) -> [GitHubProxyEntry]
     {
@@ -77,6 +72,16 @@ struct GitHubProxyEntry: Codable, Identifiable, Equatable, Sendable
             if (lhs.reachable == false) != (rhs.reachable == false)
             {
                 return rhs.reachable == false
+            }
+            if (lhs.measuredSpeedMBs != nil) != (rhs.measuredSpeedMBs != nil)
+            {
+                return lhs.measuredSpeedMBs != nil
+            }
+            if let lhsMeasured = lhs.measuredSpeedMBs,
+               let rhsMeasured = rhs.measuredSpeedMBs,
+               lhsMeasured != rhsMeasured
+            {
+                return lhsMeasured > rhsMeasured
             }
             let lhsSpeed = lhs.speedMBs ?? -1
             let rhsSpeed = rhs.speedMBs ?? -1
@@ -86,6 +91,14 @@ struct GitHubProxyEntry: Codable, Identifiable, Equatable, Sendable
             }
             return (lhs.latencyMs ?? Int.max) < (rhs.latencyMs ?? Int.max)
         }
+    }
+
+    /// The five shown for manual picking: fastest
+    /// measured after a test, fastest published before
+    /// one; dead mirrors never enter (Ann 2026-12-25).
+    static func fastestFive(_ entries: [GitHubProxyEntry]) -> [GitHubProxyEntry]
+    {
+        Array(sorted(entries).filter { $0.reachable != false }.prefix(5))
     }
 }
 
@@ -103,18 +116,14 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
     private enum Keys
     {
         static let enabled = "GitHubProxyEnabled"
-        static let autoRotate = "GitHubProxyAutoRotate"
-        static let currentBase = "GitHubProxyCurrentBase"
-        static let currentIsDirect = "GitHubProxyCurrentIsDirect"
         static let entries = "GitHubProxyEntries"
-        static let cachedList = "GitHubProxyCachedList"
-        static let lastTestTime = "GitHubProxyLastTestTime"
-        static let customEntries = "GitHubProxyCustomEntries"
+        static let lastFetchTime = "GitHubProxyLastFetchTime"
+        static let selectedBase = "GitHubProxyCurrentBase"
     }
 
     private static let listURL = URL(string: "https://git.hiwiki.org/data/mirror-speeds.json")!
     private static let cooldown: TimeInterval = 4 * 60 * 60
-    /// Latency probe target: our own nightly IPA.
+    /// Speed probe target: our own nightly IPA.
     private static let probeURL = URL(string: "https://github.com/vaeann/SideStore/releases/download/nightly/SideStore.ipa")!
 
     /// Last-resort mirrors when the list was never fetched
@@ -125,12 +134,11 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
     ].map { GitHubProxyEntry(base: "https://\($0)/", pathPrefix: "https://github.com") }
 
     @Published private(set) var isEnabled: Bool
-    @Published private(set) var autoRotate: Bool
-    @Published private(set) var currentBase: String?
-    @Published private(set) var currentIsDirect: Bool
     @Published private(set) var entries: [GitHubProxyEntry]
-    @Published private(set) var customEntries: [GitHubProxyEntry]
-    @Published private(set) var isTesting = false
+    @Published private(set) var selectedBase: String?
+    @Published private(set) var isRefreshingList = false
+    @Published private(set) var isMeasuringSpeed = false
+    var isTesting: Bool { isRefreshingList || isMeasuringSpeed }
 
     /// In-flight list refresh / manual test, so turning
     /// the switch off can cancel it instead of letting
@@ -139,59 +147,37 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
     /// of a newer one.
     private var refreshTask: Task<Void, Never>?
     private var refreshGeneration = 0
-
     /// Serializes mirror-state reads/writes between the
-    /// UI (manual pick, custom edit/delete, refresh
-    /// merge) and downloads (candidate snapshot, rotation
-    /// landing), so nobody reads a half-updated snapshot
-    /// or overwrites a manual pick made in between
-    /// (2026-12-24 audit). Recursive: multi-step writes
-    /// hold it while inner helpers take it again.
+    /// UI and the download-plan snapshot.
     private static let defaultsLock = NSRecursiveLock()
-
-    /// nil until the system reports the network kind.
-    /// Auto refresh only runs on a known non-expensive
-    /// path: cellular and personal hotspot never trigger
-    /// it (Ann 2026-12-24).
-    private let pathMonitor = NWPathMonitor()
-    private let pathLock = NSLock()
-    private var pathIsExpensive: Bool?
 
     private init()
     {
         let defaults = UserDefaults.standard
         self.isEnabled = defaults.bool(forKey: Keys.enabled)
-        // Auto-rotate defaults on; only a stored value turns it off.
-        self.autoRotate = defaults.object(forKey: Keys.autoRotate) as? Bool ?? true
-        self.currentBase = defaults.string(forKey: Keys.currentBase)
-        self.currentIsDirect = defaults.bool(forKey: Keys.currentIsDirect)
-        let loadedCustom = Self.loadEntries(key: Keys.customEntries) ?? []
-        self.customEntries = loadedCustom
-        // A fetched entry duplicating a custom mirror is
-        // dropped; the custom one wins (2026-12-24 audit).
-        let customBases = Set(loadedCustom.map(\.base))
         self.entries = GitHubProxyEntry.sorted(
-            (Self.loadEntries(key: Keys.entries)
-                ?? Self.loadEntries(key: Keys.cachedList)
+            Self.loadEntries(key: Keys.entries)
                 ?? Self.builtInEntries)
-                .filter { !customBases.contains($0.base) })
-        pathMonitor.pathUpdateHandler = { [weak self] path in
-            guard let self else { return }
-            pathLock.withLock { pathIsExpensive = path.isExpensive }
-            Task { @MainActor in self.refreshAutomaticallyIfNeeded() }
-        }
-        pathMonitor.start(queue: DispatchQueue(label: "GitHubProxyPathMonitor"))
+        self.selectedBase = defaults.string(forKey: Keys.selectedBase)
     }
 
+    /// The five fastest shown for manual picking.
+    var fastestFive: [GitHubProxyEntry]
+    {
+        GitHubProxyEntry.fastestFive(entries)
+    }
+
+    /// The manual pick while it stays in the five;
+    /// the first of the five when there is no pick or
+    /// it fell out of the five (Ann 2026-12-25).
     var currentEntry: GitHubProxyEntry?
     {
-        Self.defaultsLock.withLock { () -> GitHubProxyEntry? in
-            guard !currentIsDirect, let currentBase else { return nil }
-            // A manual pick the refreshed list dropped still
-            // shows (and downloads) instead of "未选择".
-            return (entries + customEntries).first { $0.base == currentBase }
-                ?? GitHubProxyEntry(base: currentBase, pathPrefix: "https://github.com")
+        if let selectedBase,
+           let picked = fastestFive.first(where: { $0.base == selectedBase })
+        {
+            return picked
         }
+        return fastestFive.first
     }
 
     // MARK: - Settings actions
@@ -213,353 +199,117 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
             refreshGeneration += 1
             refreshTask?.cancel()
             refreshTask = nil
-            isTesting = false
+            isRefreshingList = false
+            isMeasuringSpeed = false
         }
     }
 
-    @MainActor func setAutoRotate(_ enabled: Bool)
+    /// Manual pick from the five; remembered until the
+    /// user picks another or a speed test re-picks the
+    /// five without it (Ann 2026-12-25).
+    @MainActor func select(_ entry: GitHubProxyEntry)
     {
         Self.defaultsLock.withLock {
-            autoRotate = enabled
-            UserDefaults.standard.set(enabled, forKey: Keys.autoRotate)
-            if enabled
-            {
-                selectFirstAvailable()
-            }
+            selectedBase = entry.base
+            UserDefaults.standard.set(entry.base, forKey: Keys.selectedBase)
         }
     }
 
-    /// Manual pick: auto-rotate turns off (Ann 2026-12-23).
-    /// Current + auto-rotate are written under the same
-    /// lock a download's rotation write takes, so the
-    /// rotation cannot slip in between and overwrite
-    /// the pick (2026-12-24 audit).
-    @MainActor func selectManually(_ entry: GitHubProxyEntry)
-    {
-        applyManualSelection(base: entry.base, isDirect: false)
-    }
-
-    @MainActor func selectDirectManually()
-    {
-        applyManualSelection(base: nil, isDirect: true)
-    }
-
-    @MainActor private func applyManualSelection(base: String?, isDirect: Bool)
-    {
-        Self.defaultsLock.withLock {
-            currentBase = base
-            currentIsDirect = isDirect
-            autoRotate = false
-            let defaults = UserDefaults.standard
-            if let base
-            {
-                defaults.set(base, forKey: Keys.currentBase)
-            }
-            else
-            {
-                defaults.removeObject(forKey: Keys.currentBase)
-            }
-            defaults.set(isDirect, forKey: Keys.currentIsDirect)
-            defaults.set(false, forKey: Keys.autoRotate)
-        }
-    }
-
-    // MARK: - Custom mirrors
-
-    /// Add or edit a custom mirror. Returns an error
-    /// message for the editor alert, nil on success.
-    /// Address gets https:// and a trailing slash added;
-    /// an empty name falls back to the host. An address
-    /// the fetched list already carries cannot be added
-    /// (Ann 2026-12-24); the one exception is renaming a
-    /// pre-existing custom copy of a listed mirror, which
-    /// stays deduped in its favour until edited away or
-    /// deleted, when the listed entry comes back.
-    @MainActor func saveCustomMirror(name: String, address: String,
-                                     replacing oldBase: String?) -> String?
-    {
-        Self.defaultsLock.withLock { () -> String? in
-            var base = address.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !base.isEmpty else { return "地址不能为空" }
-            if !base.contains("://")
-            {
-                base = "https://" + base
-            }
-            if !base.hasSuffix("/")
-            {
-                base += "/"
-            }
-            guard let url = URL(string: base),
-                  url.scheme == "https" || url.scheme == "http",
-                  let host = url.host, !host.isEmpty
-            else { return "地址不正确" }
-            // The raw cached list still holds entries hidden
-            // behind a duplicate custom copy, so check both.
-            let fetchedBases = Set(entries.map(\.base))
-                .union(Self.loadEntries(key: Keys.cachedList)?.map(\.base) ?? [])
-            if base != oldBase, fetchedBases.contains(base)
-            {
-                return "列表里已经有了"
-            }
-            let duplicateCustom = customEntries.contains {
-                $0.base == base && $0.base != oldBase
-            }
-            guard !duplicateCustom else { return "这个镜像已存在" }
-            let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            let entry = GitHubProxyEntry(base: base,
-                                         pathPrefix: "https://github.com",
-                                         customName: trimmedName.isEmpty ? host : trimmedName)
-            if let oldBase, let index = customEntries.firstIndex(where: { $0.base == oldBase })
-            {
-                let oldEntry = customEntries[index]
-                var updated = entry
-                if oldBase == base
-                {
-                    updated.pingMs = oldEntry.pingMs
-                    updated.reachable = oldEntry.reachable
-                }
-                customEntries[index] = updated
-                if currentBase == oldBase, !currentIsDirect
-                {
-                    setCurrent(base: base, isDirect: false)
-                }
-                persistCustomEntries()
-                if oldBase != base
-                {
-                    // Editing away from an address the list
-                    // also carries: the hidden listed entry
-                    // returns at once instead of vanishing
-                    // until the next refresh (2026-12-24 audit).
-                    restoreFetchedEntry(base: oldBase,
-                                        pingMs: oldEntry.pingMs,
-                                        reachable: oldEntry.reachable)
-                }
-            }
-            else
-            {
-                customEntries.append(entry)
-                persistCustomEntries()
-            }
-            return nil
-        }
-    }
-
-    @MainActor func deleteCustomMirror(_ entry: GitHubProxyEntry)
-    {
-        Self.defaultsLock.withLock {
-            customEntries.removeAll { $0.base == entry.base }
-            persistCustomEntries()
-            // If the fetched list also carries this address
-            // (deduped out in favour of the custom entry),
-            // bring the fetched entry back: deleting the
-            // custom copy must not lose a manual pick of
-            // the same mirror (2026-12-24 audit).
-            let restoredFetched = restoreFetchedEntry(base: entry.base,
-                                                      pingMs: entry.pingMs,
-                                                      reachable: entry.reachable)
-            // Deleting the current mirror falls back to
-            // auto-rotate's first available (Ann 2026-12-24),
-            // unless the same mirror survives as a fetched
-            // entry and the pick was manual.
-            if currentBase == entry.base, !currentIsDirect,
-               autoRotate || !restoredFetched
-            {
-                if !autoRotate
-                {
-                    autoRotate = true
-                    UserDefaults.standard.set(true, forKey: Keys.autoRotate)
-                }
-                selectFirstAvailable()
-                if currentBase == entry.base, !restoredFetched
-                {
-                    setCurrent(base: nil, isDirect: true)
-                }
-            }
-        }
-    }
-
-    /// Bring back a fetched entry that was deduped out
-    /// behind a custom copy of the same address, keeping
-    /// the last measured verdict. Returns whether one
-    /// was restored.
-    @MainActor @discardableResult
-    private func restoreFetchedEntry(base: String, pingMs: Int?,
-                                     reachable: Bool?) -> Bool
-    {
-        Self.defaultsLock.withLock { () -> Bool in
-            guard !entries.contains(where: { $0.base == base }),
-                  let fetched = Self.loadEntries(key: Keys.cachedList)?
-                      .first(where: { $0.base == base })
-            else { return false }
-            var restored = fetched
-            restored.pingMs = pingMs
-            restored.reachable = reachable
-            entries = GitHubProxyEntry.sorted(entries + [restored])
-            persistEntries()
-            return true
-        }
-    }
-
-    @MainActor private func persistCustomEntries()
-    {
-        Self.defaultsLock.withLock {
-            if let data = try? JSONEncoder().encode(customEntries)
-            {
-                UserDefaults.standard.set(data, forKey: Keys.customEntries)
-            }
-        }
-    }
-
-    @MainActor private func persistEntries()
+    @MainActor private func persistState()
     {
         Self.defaultsLock.withLock {
             if let data = try? JSONEncoder().encode(entries)
             {
                 UserDefaults.standard.set(data, forKey: Keys.entries)
             }
-        }
-    }
-
-    @MainActor private func selectFirstAvailable()
-    {
-        if let first = (entries + customEntries).first(where: { $0.reachable != false })
-        {
-            setCurrent(base: first.base, isDirect: false)
-        }
-    }
-
-    @MainActor private func setCurrent(base: String?, isDirect: Bool)
-    {
-        Self.defaultsLock.withLock {
-            currentBase = base
-            currentIsDirect = isDirect
-            let defaults = UserDefaults.standard
-            if let base
+            if let selectedBase
             {
-                defaults.set(base, forKey: Keys.currentBase)
+                UserDefaults.standard.set(selectedBase, forKey: Keys.selectedBase)
             }
             else
             {
-                defaults.removeObject(forKey: Keys.currentBase)
+                UserDefaults.standard.removeObject(forKey: Keys.selectedBase)
             }
-            defaults.set(isDirect, forKey: Keys.currentIsDirect)
         }
     }
 
-    /// Rotation landed on a new mirror mid-download. Only
-    /// auto-rotate mode adopts it as current; a manual pick
-    /// is never overwritten by a download (Ann 2026-12-24).
-    /// The download runs off the main actor, so it writes
-    /// UserDefaults directly and the UI re-reads.
-    static let currentBaseDidChange = Notification.Name("GitHubProxyCurrentBaseDidChange")
-
-    nonisolated static func recordRotatedBase(_ base: String)
-    {
-        // Check + write under the same lock manual picks
-        // take, so a pick made in between is not
-        // overwritten (2026-12-24 audit).
-        let wrote = defaultsLock.withLock { () -> Bool in
-            let defaults = UserDefaults.standard
-            guard defaults.object(forKey: Keys.autoRotate) as? Bool ?? true else { return false }
-            defaults.set(base, forKey: Keys.currentBase)
-            defaults.set(false, forKey: Keys.currentIsDirect)
-            return true
-        }
-        if wrote
-        {
-            NotificationCenter.default.post(name: currentBaseDidChange, object: nil)
-        }
-    }
-
-    @MainActor func refreshFromDefaults()
-    {
-        // Same lock rotation writes take, so the pair is
-        // never read half-updated (2026-12-24 audit).
-        Self.defaultsLock.withLock {
-            currentBase = UserDefaults.standard.string(forKey: Keys.currentBase)
-            currentIsDirect = UserDefaults.standard.bool(forKey: Keys.currentIsDirect)
-        }
-    }
-
-    // MARK: - List refresh / manual latency test
+    // MARK: - List refresh / manual speed test
 
     /// App launch hook.
-    @MainActor func testOnLaunchIfNeeded()
+    @MainActor func refreshOnLaunchIfNeeded()
     {
         refreshAutomaticallyIfNeeded()
     }
 
-    /// Auto refresh: fetch the list only, on Wi-Fi only,
-    /// at most once per cooldown. On cellular nothing
-    /// happens until the user taps 测速.
+
+    /// On switch-on / launch: re-fetch the list on any
+    /// network (it is 28 KB) when the last fetch is
+    /// over 4 hours old (Ann 2026-12-25).
     @MainActor private func refreshAutomaticallyIfNeeded()
     {
         guard isEnabled, !isTesting else { return }
-        let expensive = pathLock.withLock { pathIsExpensive }
-        guard expensive == false else { return }
-        let last = UserDefaults.standard.double(forKey: Keys.lastTestTime)
-        guard Date().timeIntervalSince1970 - last >= Self.cooldown else { return }
-        startRefresh(measureLatency: false)
+        let last = UserDefaults.standard.double(forKey: Keys.lastFetchTime)
+        if Date().timeIntervalSince1970 - last >= Self.cooldown
+        {
+            startRefresh(measureSpeed: false)
+        }
     }
 
-    /// Manual 测速: refresh the list and measure every
-    /// mirror's latency here, on any network.
+    /// Manual 测速: re-fetch the list, test every
+    /// mirror in it, re-pick the five fastest measured.
     @MainActor func testManually()
     {
-        startRefresh(measureLatency: true)
+        startRefresh(measureSpeed: true)
     }
 
-    @MainActor private func startRefresh(measureLatency: Bool)
+    @MainActor private func startRefresh(measureSpeed: Bool)
     {
         guard isEnabled, !isTesting else { return }
-        isTesting = true
+        isRefreshingList = true
+        isMeasuringSpeed = measureSpeed
         refreshGeneration += 1
         let generation = refreshGeneration
-        refreshTask = Task { await refresh(measureLatency: measureLatency,
+        refreshTask = Task { await refresh(measureSpeed: measureSpeed,
                                            generation: generation) }
     }
 
-    @MainActor private func refresh(measureLatency: Bool, generation: Int) async
+    @MainActor private func refresh(measureSpeed: Bool, generation: Int) async
     {
         defer {
             if generation == refreshGeneration
             {
-                isTesting = false
+                isRefreshingList = false
+                isMeasuringSpeed = false
                 refreshTask = nil
             }
         }
 
-        // Auto refresh never uses cellular, even if Wi-Fi
-        // drops between the path check and the fetch
-        // (2026-12-24 audit); a manual test may. The raw
-        // list is kept whole until the merge below: custom
-        // mirrors may be added/edited/deleted while the
-        // fetch and probes run, and the dedupe has to use
-        // the custom set as it stands at apply time, not
-        // a snapshot from before (2026-12-24 audit). The
-        // raw list also stays cached so deleting a custom
-        // copy can restore the fetched entry.
-        let rawList = await Self.fetchList(allowsCellularAccess: measureLatency)
-            ?? Self.loadEntries(key: Keys.cachedList)
-            ?? Self.builtInEntries
+        let fetched = await Self.fetchList()
         guard !Task.isCancelled, generation == refreshGeneration else { return }
-        Self.defaultsLock.withLock {
-            if let data = try? JSONEncoder().encode(rawList)
-            {
-                UserDefaults.standard.set(data, forKey: Keys.cachedList)
-            }
-        }
-
-        var measuredList: [GitHubProxyEntry]?
-        var measuredCustom: [GitHubProxyEntry]?
-        if measureLatency
+        if fetched == nil, !measureSpeed
         {
-            // Probe the whole raw list, including entries
-            // currently hidden behind a duplicate custom
-            // copy, so one restored mid-test still lands
-            // with a verdict.
-            measuredList = await Self.measureLatencies(rawList)
-            measuredCustom = await Self.measureLatencies(customEntries)
+            // List fetch failed: keep the current list
+            // as-is. The 4 hours still apply, so a dead
+            // network is not retried on every launch.
+            UserDefaults.standard.set(Date().timeIntervalSince1970,
+                                      forKey: Keys.lastFetchTime)
+            return
+        }
+        // A speed test with no fresh list tests the
+        // current entries.
+        var list = fetched ?? entries
+
+        if measureSpeed
+        {
+            // Test every mirror with stale verdicts
+            // stripped (Ann 2026-12-25).
+            let stripped = list.map { entry -> GitHubProxyEntry in
+                var entry = entry
+                entry.measuredSpeedMBs = nil
+                entry.reachable = nil
+                return entry
+            }
+            list = await Self.measureAllSpeeds(stripped)
         }
 
         // Switched off / cancelled mid-refresh: results
@@ -568,77 +318,31 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
               generation == refreshGeneration else { return }
 
         Self.defaultsLock.withLock {
-            // Fetched entries duplicating a custom mirror
-            // are dropped; the custom one wins. Recomputed
-            // here, so a custom added during the test does
-            // not leave a duplicate row, and one deleted or
-            // edited away during the test lets the fetched
-            // entry back in instead of vanishing.
-            let customBasesNow = Set(customEntries.map(\.base))
-            var list = rawList.filter { !customBasesNow.contains($0.base) }
-            if let measuredList
-            {
-                let verdicts = Dictionary(measuredList.map { ($0.base, $0) },
-                                          uniquingKeysWith: { first, _ in first })
-                for index in list.indices
-                {
-                    list[index].pingMs = verdicts[list[index].base]?.pingMs
-                    list[index].reachable = verdicts[list[index].base]?.reachable
-                }
-            }
-            else
-            {
-                // Keep the last manual verdicts across an auto
-                // list refresh; fresh mirrors start unknown.
-                // Read at apply time so an entry restored
-                // mid-refresh keeps its verdict too.
-                let known = Dictionary(entries.map { ($0.base, $0) },
-                                       uniquingKeysWith: { first, _ in first })
-                for index in list.indices
-                {
-                    list[index].pingMs = known[list[index].base]?.pingMs
-                    list[index].reachable = known[list[index].base]?.reachable
-                }
-            }
             entries = GitHubProxyEntry.sorted(list)
-            if let measuredCustom
+            let five = fastestFive
+            // A pick outside the five falls back to the
+            // first, after a list update and after a
+            // speed test alike (Ann 2026-12-25).
+            if !five.contains(where: { $0.base == selectedBase })
             {
-                // Merge by base into the custom set as it
-                // stands now, so edits/deletes made during
-                // the test are not overwritten or resurrected
-                // and a manual pick is never touched here.
-                let verdicts = Dictionary(measuredCustom.map { ($0.base, $0) },
-                                          uniquingKeysWith: { first, _ in first })
-                for index in customEntries.indices
-                {
-                    if let verdict = verdicts[customEntries[index].base]
-                    {
-                        customEntries[index].pingMs = verdict.pingMs
-                        customEntries[index].reachable = verdict.reachable
-                    }
-                }
-                persistCustomEntries()
+                selectedBase = five.first?.base
             }
-            persistEntries()
-            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Keys.lastTestTime)
-
-            // Auto-rotate: first available mirror is current.
-            // A manual pick (mirror or direct) is left alone,
-            // even when it is currently unreachable; downloads
-            // fall back through the candidate list instead.
-            if autoRotate
+            persistState()
+            if fetched != nil
             {
-                selectFirstAvailable()
+                // A speed test that could not fetch the
+                // list does not start the 4-hour cooldown.
+                UserDefaults.standard.set(Date().timeIntervalSince1970,
+                                          forKey: Keys.lastFetchTime)
             }
         }
-        debugLog("[GitHubProxy] list refreshed: \(entries.count) mirrors, current \(currentIsDirect ? "direct" : currentBase ?? "none")")
+        debugLog("[GitHubProxy] list refreshed: \(entries.count) mirrors, current \(currentEntry?.base ?? "none")")
     }
 
-    private nonisolated static func fetchList(allowsCellularAccess: Bool) async -> [GitHubProxyEntry]?
+    private nonisolated static func fetchList() async -> [GitHubProxyEntry]?
     {
         var request = URLRequest(url: listURL)
         request.timeoutInterval = 10
-        request.allowsCellularAccess = allowsCellularAccess
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let payload = try? JSONDecoder().decode(ListPayload.self, from: data)
@@ -670,63 +374,181 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
         var mirrors: [Mirror]
     }
 
-    /// Manual latency test: one tiny range request per
-    /// mirror, six at a time, 3.5s timeout. Reachable =
-    /// answered 200/206 in time.
-    private nonisolated static func measureLatencies(_ list: [GitHubProxyEntry]) async -> [GitHubProxyEntry]
+    /// Manual speed test: download 256 KB through every
+    /// mirror in the list (Ann 2026-12-25), one at a
+    /// time so probes do not share bandwidth and skew
+    /// the ranking. The Range request plus cutting the
+    /// stream at 256 KB keeps a mirror that ignores
+    /// Range from sending the whole IPA.
+    private nonisolated static func measureAllSpeeds(_ list: [GitHubProxyEntry]) async -> [GitHubProxyEntry]
     {
         var measured: [GitHubProxyEntry] = []
-        var index = 0
-        while index < list.count
+        for entry in list
         {
-            let batch = Array(list[index..<min(index + 6, list.count)])
-            index += batch.count
-            let results = await withTaskGroup(of: GitHubProxyEntry.self) { group in
-                for entry in batch
-                {
-                    group.addTask { await Self.measureLatency(entry) }
-                }
-                var collected: [GitHubProxyEntry] = []
-                for await result in group
-                {
-                    collected.append(result)
-                }
-                return collected
-            }
-            measured.append(contentsOf: results)
             if Task.isCancelled { break }
+            measured.append(await Self.measureSpeed(entry))
         }
         return measured
     }
 
-    private nonisolated static func measureLatency(_ entry: GitHubProxyEntry) async -> GitHubProxyEntry
+    private nonisolated static func measureSpeed(_ entry: GitHubProxyEntry) async -> GitHubProxyEntry
     {
         var result = entry
-        result.pingMs = nil
+        result.measuredSpeedMBs = nil
         result.reachable = false
         guard let url = entry.proxiedURL(for: probeURL) else { return result }
+        let targetBytes = 256 * 1024
         var request = URLRequest(url: url)
-        request.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+        request.setValue("bytes=0-\(targetBytes - 1)", forHTTPHeaderField: "Range")
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
-        request.timeoutInterval = 3.5
+        request.timeoutInterval = 10
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 3.5
-        configuration.timeoutIntervalForResource = 3.5
-        let session = URLSession(configuration: configuration)
-        defer { session.invalidateAndCancel() }
+        configuration.timeoutIntervalForRequest = 10
+        configuration.timeoutIntervalForResource = 10
         let start = CFAbsoluteTimeGetCurrent()
-        // bytes(for:) returns once the response head is
-        // in; the deferred invalidateAndCancel then cuts
-        // the transfer before the body. A mirror ignoring
-        // Range must not make the probe download the
-        // whole IPA (2026-12-24 audit).
-        guard let (_, response) = try? await session.bytes(for: request),
-              let http = response as? HTTPURLResponse,
-              http.statusCode == 200 || http.statusCode == 206
-        else { return result }
+        // Count received data chunks, not bytes: byte-by-
+        // byte counting throttles the probe itself.
+        let probe = SpeedProbeDelegate(targetBytes: targetBytes)
+        let probeSession = URLSession(configuration: configuration,
+                                      delegate: probe,
+                                      delegateQueue: nil)
+        // Turning the switch off cancels the test;
+        // stop the probe download too.
+        let received = await withTaskCancellationHandler {
+            await probe.run(session: probeSession, request: request)
+        } onCancel: {
+            probe.cancel(session: probeSession)
+        }
+        probeSession.invalidateAndCancel()
+        // Only a full 256 KB counts as a measurement;
+        // a mirror that cuts off early is unreachable.
+        guard let received, received >= targetBytes else { return result }
+        let elapsed = max(CFAbsoluteTimeGetCurrent() - start, 0.001)
         result.reachable = true
-        result.pingMs = Int((CFAbsoluteTimeGetCurrent() - start) * 1000)
+        result.measuredSpeedMBs = Double(received) / elapsed / 1_000_000
         return result
+    }
+
+    /// Counts data chunks for one speed probe and stops
+    /// it at the target size; resumes once with the
+    /// received count, or nil on a bad status, a non-zip
+    /// header, or an error.
+    private final class SpeedProbeDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable
+    {
+        private let targetBytes: Int
+        private let lock = NSLock()
+        private var received = 0
+        /// First bytes seen, checked against the zip
+        /// local-file header: a mirror answering with
+        /// an ad/error page must not count as reachable
+        /// (Ann 2026-12-25).
+        private var header = Data()
+        private var hasBadHeader: Bool
+        {
+            header.count == 4
+                && header != Data([0x50, 0x4B, 0x03, 0x04])
+        }
+        private var cancelled = false
+        private var continuation: CheckedContinuation<Int?, Never>?
+
+        init(targetBytes: Int)
+        {
+            self.targetBytes = targetBytes
+        }
+
+        func run(session: URLSession, request: URLRequest) async -> Int?
+        {
+            await withCheckedContinuation { continuation in
+                let alreadyCancelled = lock.withLock { () -> Bool in
+                    self.continuation = continuation
+                    return cancelled
+                }
+                if alreadyCancelled
+                {
+                    finish(nil)
+                }
+                else
+                {
+                    session.dataTask(with: request).resume()
+                }
+            }
+        }
+
+        func cancel(session: URLSession)
+        {
+            lock.withLock { cancelled = true }
+            session.invalidateAndCancel()
+            finish(nil)
+        }
+
+        private func finish(_ value: Int?)
+        {
+            let continuation = lock.withLock { () -> CheckedContinuation<Int?, Never>? in
+                defer { self.continuation = nil }
+                return self.continuation
+            }
+            continuation?.resume(returning: value)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                        didReceive response: URLResponse,
+                        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void)
+        {
+            let status = (response as? HTTPURLResponse)?.statusCode
+            if status == 200 || status == 206
+            {
+                completionHandler(.allow)
+            }
+            else
+            {
+                completionHandler(.cancel)
+                finish(nil)
+            }
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                        didReceive data: Data)
+        {
+            let verdict = lock.withLock { () -> (total: Int, badHeader: Bool) in
+                received += data.count
+                if header.count < 4
+                {
+                    header.append(data.prefix(4 - header.count))
+                }
+                return (received, hasBadHeader)
+            }
+            if verdict.badHeader
+            {
+                // Not an IPA: mark unreachable, keep it
+                // out of the five.
+                dataTask.cancel()
+                finish(nil)
+                return
+            }
+            if verdict.total >= targetBytes
+            {
+                dataTask.cancel()
+                finish(verdict.total)
+            }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        didCompleteWithError error: Error?)
+        {
+            if error == nil
+            {
+                let verdict = lock.withLock {
+                    (total: received, badHeader: hasBadHeader)
+                }
+                finish(verdict.badHeader ? nil : verdict.total)
+            }
+            else
+            {
+                // Cancelled at the target already finished
+                // above; any other error is a failed probe.
+                finish(nil)
+            }
+        }
     }
 
     private nonisolated static func loadEntries(key: String) -> [GitHubProxyEntry]?
@@ -740,86 +562,39 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
 
     // MARK: - Download plan (called off the main actor)
 
-    /// Ordered candidates for a download, or nil when the
-    /// feature is off / the link is not GitHub (direct,
-    /// exactly as before). Order: current first, then the
-    /// rest of the list, direct last — a manual direct
-    /// pick puts direct first with mirrors as fallback.
-    /// Snapshot at download start; mid-download setting
-    /// changes do not apply.
+    /// The download plan, or nil when the feature is
+    /// off / the link is not GitHub (direct, exactly as
+    /// before). The manual pick first, then the rest
+    /// of the five, then direct (Ann 2026-12-25).
+    /// Snapshot at download start; mid-download changes
+    /// do not apply.
     nonisolated static func candidatePlan(for url: URL) -> [GitHubProxyCandidate]?
     {
-        // One locked snapshot of every stored value the
-        // plan depends on, under the same lock the UI
-        // writes take: a download starting mid-edit or
-        // mid-rotation never mixes half-old, half-new
-        // state (2026-12-24 audit).
         let snapshot = defaultsLock.withLock {
-            () -> (enabled: Bool, custom: [GitHubProxyEntry],
-                   stored: [GitHubProxyEntry]?, currentBase: String?,
-                   currentIsDirect: Bool, autoRotate: Bool) in
-            let defaults = UserDefaults.standard
-            return (enabled: defaults.bool(forKey: Keys.enabled),
-                    custom: loadEntries(key: Keys.customEntries) ?? [],
-                    stored: loadEntries(key: Keys.entries)
-                        ?? loadEntries(key: Keys.cachedList),
-                    currentBase: defaults.string(forKey: Keys.currentBase),
-                    currentIsDirect: defaults.bool(forKey: Keys.currentIsDirect),
-                    autoRotate: defaults.object(forKey: Keys.autoRotate) as? Bool ?? true)
+            () -> (enabled: Bool, stored: [GitHubProxyEntry]?, selected: String?) in
+            (enabled: UserDefaults.standard.bool(forKey: Keys.enabled),
+             stored: loadEntries(key: Keys.entries),
+             selected: UserDefaults.standard.string(forKey: Keys.selectedBase))
         }
         guard snapshot.enabled,
               let host = url.host?.lowercased(),
               host == "github.com" || host == "raw.githubusercontent.com"
         else { return nil }
 
-        let custom = snapshot.custom
-        let customBases = Set(custom.map(\.base))
-        let entries = GitHubProxyEntry.sorted(
-            (snapshot.stored ?? builtInEntries)
-                .filter { !customBases.contains($0.base) })
-        let currentBase = snapshot.currentBase
-        let currentIsDirect = snapshot.currentIsDirect
-        let autoRotate = snapshot.autoRotate
-        let available = entries.filter { $0.reachable != false }
-        let availableCustom = custom.filter { $0.reachable != false }
-
-        // Order: current first, then the fetched list,
-        // then custom mirrors, direct last (manual direct
-        // puts direct first). Custom mirrors survive list
-        // refreshes and join as fallback (Ann 2026-12-24).
-        var ordered: [GitHubProxyEntry] = []
-        if !(currentIsDirect && !autoRotate), let currentBase
+        let entries = snapshot.stored ?? builtInEntries
+        let five = GitHubProxyEntry.fastestFive(entries)
+        var ordered = five
+        if let selected = snapshot.selected,
+           let picked = five.first(where: { $0.base == selected })
         {
-            let current = (entries + custom).first(where: { $0.base == currentBase })
-                ?? GitHubProxyEntry(base: currentBase, pathPrefix: "https://github.com")
-            // Auto mode skips a current mirror already
-            // known unreachable; a manual pick is tried
-            // first and falls back through the list.
-            if !autoRotate || current.reachable != false
-            {
-                ordered.append(current)
+            ordered = [picked] + five.filter { $0.base != selected }
+        }
+        let candidates = ordered.compactMap { entry in
+            entry.proxiedURL(for: url).map {
+                GitHubProxyCandidate(base: entry.base, url: $0)
             }
         }
-        for entry in available + availableCustom
-        where !ordered.contains(where: { $0.base == entry.base })
-        {
-            ordered.append(entry)
-        }
-
-        var plan = ordered.compactMap { entry -> GitHubProxyCandidate? in
-            guard let proxied = entry.proxiedURL(for: url) else { return nil }
-            return GitHubProxyCandidate(base: entry.base, url: proxied)
-        }
-        let direct = GitHubProxyCandidate(base: nil, url: url)
-        if currentIsDirect && !autoRotate
-        {
-            plan.insert(direct, at: 0)
-        }
-        else
-        {
-            plan.append(direct)
-        }
-        return plan
+        return candidates + [GitHubProxyCandidate(base: nil, url: url)]
     }
 }
 
@@ -857,27 +632,21 @@ struct GitHubProxyCurrentRow: View
             .buttonStyle(.borderless)
             .disabled(manager.isTesting)
         }
-        .onAppear { manager.refreshFromDefaults() }
-
-        .onReceive(NotificationCenter.default.publisher(for: GitHubProxyManager.currentBaseDidChange))
-        { _ in
-            manager.refreshFromDefaults()
-        }
     }
 
     private var subtitle: String
     {
-        if manager.isTesting
+        if manager.isMeasuringSpeed
         {
             return "测速中…"
         }
-        if manager.currentIsDirect
+        if manager.isRefreshingList
         {
-            return "直连"
+            return "更新列表中…"
         }
         guard let entry = manager.currentEntry else
         {
-            return "未选择，下载时自动选"
+            return "暂不可用，下载时直连"
         }
         return ([entry.name] + detailParts(for: entry)).joined(separator: " · ")
     }
@@ -887,164 +656,50 @@ struct GitHubProxyCurrentRow: View
 private func detailParts(for entry: GitHubProxyEntry) -> [String]
 {
     var parts: [String] = []
-    if let speed = entry.speedMBs
+    if let speed = entry.measuredSpeedMBs ?? entry.speedMBs
     {
         parts.append(String(format: "%.1f MB/s", speed))
     }
-    if let ping = entry.pingMs ?? entry.latencyMs
+    if let latency = entry.latencyMs
     {
-        parts.append("\(ping) ms")
+        parts.append("\(latency) ms")
     }
     return parts
 }
 
-/// All mirrors, auto-rotate switch on the first row.
+/// The five fastest mirrors; tap one to pick it.
 struct GitHubProxyListView: View
 {
     @ObservedObject var manager = GitHubProxyManager.shared
-    @State private var editingEntry: GitHubProxyEntry?
-    @State private var showingEditor = false
-
     var body: some View
     {
         List
         {
             Section
             {
-                Toggle("自动轮换", isOn: Binding(
-                    get: { manager.autoRotate },
-                    set: { manager.setAutoRotate($0) }
-                ))
-            } footer: {
-                Text("手动选择镜像后，自动轮换会关闭。下载连不上或卡住时，按列表顺序自动换下一个，最后直连。")
-            }
-
-            Section
-            {
-                SwiftUI.Button
-                {
-                    manager.selectDirectManually()
-                } label: {
-                    HStack
-                    {
-                        checkmark(visible: manager.currentIsDirect)
-                        Text("直连")
-                            .foregroundStyle(.primary)
-                        Spacer()
-                    }
-                }
-
-                ForEach(manager.entries)
+                ForEach(manager.fastestFive)
                 { entry in
                     SwiftUI.Button
                     {
-                        manager.selectManually(entry)
+                        manager.select(entry)
                     } label: {
                         HStack
                         {
-                            checkmark(visible: !manager.currentIsDirect
-                                      && entry.base == manager.currentBase)
+                            checkmark(visible: entry.base == manager.currentEntry?.base)
                             Text(entry.name)
-                                .foregroundStyle(entry.reachable == false ? .secondary : .primary)
+                                .foregroundStyle(.primary)
                             Spacer()
-                            Text(detail(for: entry))
+                            Text(detailParts(for: entry).joined(separator: " · "))
                                 .font(.subheadline)
                                 .foregroundColor(.secondary)
                         }
                     }
                 }
+            } footer: {
+                Text("只显示最快的 5 个镜像，点一个选用。启动和打开开关时检查更新，列表超过 4 小时就更新，点测速测全部镜像后重新选最快的 5 个。下载连不上或卡住时换下一个，5 个全挂就直连。")
             }
-
-            Section("自定义镜像")
-            {
-                ForEach(manager.customEntries)
-                { entry in
-                    SwiftUI.Button
-                    {
-                        manager.selectManually(entry)
-                    } label: {
-                        HStack
-                        {
-                            checkmark(visible: !manager.currentIsDirect
-                                      && entry.base == manager.currentBase)
-                            VStack(alignment: .leading, spacing: 2)
-                            {
-                                HStack(spacing: 6)
-                                {
-                                    Text(entry.name)
-                                        .foregroundStyle(entry.reachable == false ? .secondary : .primary)
-                                    Text("自定义")
-                                        .font(.caption2)
-                                        .foregroundColor(.secondary)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(Color.secondary.opacity(0.15), in: Capsule())
-                                }
-                                Text(entry.base)
-                                    .font(.footnote)
-                                    .foregroundColor(.secondary)
-                            }
-                            Spacer()
-                            Text(detail(for: entry))
-                                .font(.subheadline)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                    .swipeActions(edge: .trailing)
-                    {
-                        SwiftUI.Button(role: .destructive)
-                        {
-                            manager.deleteCustomMirror(entry)
-                        } label: {
-                            Label("删除", systemImage: "trash")
-                        }
-                        SwiftUI.Button
-                        {
-                            editingEntry = entry
-                            showingEditor = true
-                        } label: {
-                            Label("编辑", systemImage: "pencil")
-                        }
-                        .tint(.orange)
-                    }
-                    .contextMenu
-                    {
-                        SwiftUI.Button
-                        {
-                            editingEntry = entry
-                            showingEditor = true
-                        } label: {
-                            Label("编辑", systemImage: "pencil")
-                        }
-                        SwiftUI.Button(role: .destructive)
-                        {
-                            manager.deleteCustomMirror(entry)
-                        } label: {
-                            Label("删除", systemImage: "trash")
-                        }
-                    }
-                }
-
-                SwiftUI.Button
-                {
-                    editingEntry = nil
-                    showingEditor = true
-                } label: {
-                    Label("添加自定义镜像", systemImage: "plus")
-                }
-            }
-        }
-        .sheet(isPresented: $showingEditor)
-        {
-            GitHubProxyCustomEditor(entry: editingEntry)
         }
         .navigationTitle("GitHub镜像")
-        .onAppear { manager.refreshFromDefaults() }
-
-        .onReceive(NotificationCenter.default.publisher(for: GitHubProxyManager.currentBaseDidChange))
-        { _ in
-            manager.refreshFromDefaults()
-        }
     }
 
     private func checkmark(visible: Bool) -> some View
@@ -1052,91 +707,5 @@ struct GitHubProxyListView: View
         Image(systemName: "checkmark")
             .foregroundColor(.accentColor)
             .opacity(visible ? 1 : 0)
-
-    }
-
-    private func detail(for entry: GitHubProxyEntry) -> String
-    {
-        if entry.reachable == false
-        {
-            return "暂不可用"
-        }
-        return detailParts(for: entry).joined(separator: " · ")
-    }
-}
-
-
-/// Add/edit sheet for a custom mirror.
-struct GitHubProxyCustomEditor: View
-{
-    @ObservedObject var manager = GitHubProxyManager.shared
-    @Environment(\.dismiss) private var dismiss
-
-    var entry: GitHubProxyEntry?
-
-    @State private var name = ""
-    @State private var address = ""
-    @State private var errorMessage: String?
-
-    var body: some View
-    {
-        NavigationView
-        {
-            Form
-            {
-                Section
-                {
-                    TextField("名称", text: $name)
-                    TextField("地址，如 git.example.com", text: $address)
-                        .keyboardType(.URL)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                } footer: {
-                    Text("地址会自动补 https:// 和末尾的 /。名称留空会用域名。")
-                }
-            }
-            .navigationTitle(entry == nil ? "添加自定义镜像" : "编辑自定义镜像")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar
-            {
-                ToolbarItem(placement: .cancellationAction)
-                {
-                    SwiftUI.Button("取消") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction)
-                {
-                    SwiftUI.Button("保存")
-                    {
-                        if let error = manager.saveCustomMirror(
-                            name: name, address: address,
-                            replacing: entry?.base)
-                        {
-                            errorMessage = error
-                        }
-                        else
-                        {
-                            dismiss()
-                        }
-                    }
-                }
-            }
-            .alert("无法保存", isPresented: Binding(
-                get: { errorMessage != nil },
-                set: { if !$0 { errorMessage = nil } }
-            ))
-            {
-                SwiftUI.Button("好", role: .cancel) {}
-            } message: {
-                Text(errorMessage ?? "")
-            }
-            .onAppear
-            {
-                if let entry
-                {
-                    name = entry.customName ?? ""
-                    address = entry.base
-                }
-            }
-        }
     }
 }

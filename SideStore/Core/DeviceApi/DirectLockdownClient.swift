@@ -31,6 +31,7 @@ import Darwin
 import OpenSSL
 import CryptoKit
 import MinimuxerCommon
+import Minimuxer
 
 struct DirectLockdownError: Error, CustomStringConvertible {
     let stage: String
@@ -105,7 +106,7 @@ final class DirectConnection {
         var ok = false
         defer {
             if !ok {
-                close(sock)
+                Darwin.close(sock)
             }
         }
 

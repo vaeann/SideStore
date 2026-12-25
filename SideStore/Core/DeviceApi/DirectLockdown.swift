@@ -8,12 +8,16 @@
 //  probe lockdownd directly (the socket shape siboot V proved
 //  on device 2026-12-24: IPv4-mapped IPv6, bound to lo0,
 //  sourced from the Wi-Fi/bridge address, aimed at
-//  ::ffff:0.0.0.0:62078). If the probe answers, point
-//  minimuxer's endpoint at this device's own address
-//  (::ffff:<ip>, the shape Gnoix uses) with the Lockdown
-//  record, so the existing install/refresh/remove pipeline
-//  runs unchanged. Any failure restores the loopback path.
-//  minimuxer itself is not modified.
+//  ::ffff:0.0.0.0:62078). If the probe answers, direct
+//  mode is live: minimuxer's endpoint is pointed at this
+//  device (::ffff:<ip>) with the Lockdown record for the
+//  calls that still go through it (fetchUDID), and the
+//  actual refresh/install work runs in
+//  DirectLockdownClient — pointing minimuxer at the device
+//  for the work itself proved broken on device
+//  (2026-12-25, its misagent connection is closed).
+//  Any failure restores the loopback path. minimuxer
+//  itself is not modified.
 //
 
 import Foundation
@@ -50,7 +54,13 @@ enum DirectLockdown {
     private static var _activeEndpoint: String?
     private static var _previousProtocol: PairingProtocol?
     private static var _cachedStatus: (status: DirectLockdownStatus, at: Date, sources: [String])?
-    private static var _lastHotspotAttempt: Date = .distantPast
+    /// Last FAILED hotspot attempt. Ann (2026-12-25):
+    /// cooldown counts failure only — a successful
+    /// hotspot direct run must not block the next
+    /// operation 10 minutes later from opening the
+    /// hotspot again. Failure still cools down so a
+    /// broken shortcut does not jump every operation.
+    private static var _lastHotspotFailure: Date = .distantPast
     /// We ran 开热点 this session. The full flow turns
     /// it off once at the end; a missed turn-off is
     /// fine (no device connected, iOS closes it), so
@@ -101,7 +111,18 @@ enum DirectLockdown {
         lock.lock()
         guard _operationCount > 0 else { lock.unlock(); releaseActivation(); return }
         _operationCount -= 1; let last = _operationCount == 0; lock.unlock()
-        if last { await deactivateLocked(reason: "操作结束") }
+        if last {
+            await deactivateLocked(reason: "操作结束")
+            lock.lock()
+            _directFailedThisRun = false
+            let closeLoopback = _fallbackLoopbackStarted
+            _fallbackLoopbackStarted = false
+            lock.unlock()
+            if closeLoopback {
+                debugLog("[DirectLockdown] 本批结束，关退回环时开的回环")
+                await LocalDevVPNLoopbackManager.shared.endIfNeeded()
+            }
+        }
         releaseActivation()
     }
     /// "::ffff:<ip>" while direct mode is live, else nil.
@@ -112,6 +133,67 @@ enum DirectLockdown {
     }
 
     static var isActive: Bool { activeEndpoint != nil }
+
+    /// Source address (Wi-Fi/bridge IPv4) while direct mode
+    /// is live: DirectLockdownClient binds every socket to
+    /// it. Nil when not in direct mode.
+    static var activeSource: String? {
+        guard let endpoint = activeEndpoint, endpoint.hasPrefix("::ffff:") else { return nil }
+        return String(endpoint.dropFirst("::ffff:".count))
+    }
+
+    /// Set while a direct failure (or delete/deactivate,
+    /// which has no direct client) falls back to the
+    /// loopback: beginIfNeeded/ensureMinimuxerReady must
+    /// not re-enter direct mode under the fallback.
+    private static var _suppressDirectCount = 0
+    /// Ann (2026-12-25): after a direct failure (or a
+    /// no-direct-client op) falls back to the loopback,
+    /// do not re-enter direct for the rest of this run:
+    /// a batch would otherwise jump 开回环/关回环 once
+    /// per app. Cleared when the last operation ends.
+    private static var _directFailedThisRun = false
+    /// The fallback started the loopback and left it up
+    /// for the rest of the run; endUse (last one out)
+    /// closes it, so a batch jumps 开回环 only once.
+    private static var _fallbackLoopbackStarted = false
+    static func markDirectFailedThisRun() {
+        lock.lock(); _directFailedThisRun = true; lock.unlock()
+        debugLog("[DirectLockdown] 本批不再进直连，退回环跑完")
+    }
+    static func markFallbackLoopbackStarted() {
+        lock.lock(); _fallbackLoopbackStarted = true; lock.unlock()
+    }
+    private static func noteHotspotFailure(reason: String) {
+        lock.lock(); _lastHotspotFailure = Date(); lock.unlock()
+        debugLog("[DirectLockdown] 热点尝试失败（\(reason)），10 分钟内不再跳开热点")
+    }
+    private static func clearHotspotFailure() {
+        lock.lock(); _lastHotspotFailure = .distantPast; lock.unlock()
+    }
+    /// Direct work failed after we opened the hotspot:
+    /// that attempt counts as failed, so the next
+    /// operation does not jump 开热点 again right away
+    /// (e.g. the JIT retry loop). Wi-Fi direct failure
+    /// (hotspot not ours) does not cool the hotspot down.
+    static func noteDirectWorkFailure() {
+        lock.lock(); let ours = _hotspotStartedByUs; lock.unlock()
+        if ours { noteHotspotFailure(reason: "直连干活失败") }
+    }
+    static var operationInFlight: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return _operationCount > 0
+    }
+    static func beginSuppressDirect() {
+        lock.lock(); _suppressDirectCount += 1; lock.unlock()
+    }
+    static func endSuppressDirect() {
+        lock.lock(); _suppressDirectCount = max(0, _suppressDirectCount - 1); lock.unlock()
+    }
+    private static var isDirectSuppressed: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return _suppressDirectCount > 0
+    }
 
     private static func setActive(endpoint: String?, previousProtocol: PairingProtocol?) {
         lock.lock(); defer { lock.unlock() }
@@ -423,6 +505,15 @@ enum DirectLockdown {
     private enum ActivateOutcome { case done(Bool), needsManualPrompt }
 
     static func activateIfPossible(allowHotspotShortcut: Bool) async -> Bool {
+        if isDirectSuppressed {
+            debugLog("[DirectLockdown] 直连被抑制（退回环中），不进入直连")
+            return false
+        }
+        lock.lock(); let failedThisRun = _directFailedThisRun; lock.unlock()
+        if failedThisRun {
+            debugLog("[DirectLockdown] 本批直连已失败过，不再进直连")
+            return false
+        }
         await acquireActivation()
         var outcome = await activateLocked(allowHotspotShortcut: allowHotspotShortcut, manualPromptOwner: false)
         releaseActivation()
@@ -447,6 +538,9 @@ enum DirectLockdown {
                 // user toggled by hand, so there is nothing
                 // of ours to turn off; a hotspot left on
                 // closes itself when idle (Ann 2026-12-25).
+                // This attempt failed, so it cools down:
+                // no repeat prompt for 10 minutes.
+                noteHotspotFailure(reason: "手动开关热点取消/没地址")
                 lock.lock(); _hotspotStartedByUs = false; _promptInProgress = false; lock.unlock()
                 return false
             }
@@ -458,15 +552,21 @@ enum DirectLockdown {
     private static func activateLocked(allowHotspotShortcut: Bool, manualPromptOwner: Bool) async -> ActivateOutcome {
         var status = await evaluateAsync()
 
-        // At most one hotspot attempt per 10 minutes so
-        // repeated operations on cellular don't keep
-        // jumping to Shortcuts when direct cannot work.
+        // Cooldown counts failure only (Ann 2026-12-25):
+        // after a failed hotspot attempt, repeated
+        // operations on cellular don't keep jumping to
+        // Shortcuts for 10 minutes. A successful run
+        // leaves no cooldown, so the next operation
+        // opens the hotspot again as usual.
         lock.lock()
-        let attemptDue = Date().timeIntervalSince(_lastHotspotAttempt) > 600
+        let attemptDue = Date().timeIntervalSince(_lastHotspotFailure) > 600
         lock.unlock()
+        var attemptedHotspot = manualPromptOwner
+        if status == .noAddress, allowHotspotShortcut, !attemptDue {
+            debugLog("[DirectLockdown] 热点尝试失败冷却中，本次不跳开热点，走回环")
+        }
         if status == .noAddress, allowHotspotShortcut, attemptDue {
-            // Interval counts only a real hotspot attempt.
-            lock.lock(); _lastHotspotAttempt = Date(); lock.unlock()
+            attemptedHotspot = true
             if await runHotspotShortcut(input: "开热点") {
                 lock.lock(); _hotspotStartedByUs = true; lock.unlock()
                 let appeared = await waitForSourceAddress(timeout: 6)
@@ -496,8 +596,10 @@ enum DirectLockdown {
                 // don't touch its hotspot, just loopback.
                 // The prompt owner itself must still clean
                 // up on failure.
+                if attemptedHotspot { noteHotspotFailure(reason: "直连没成：\(status.healthText)") }
                 return .done(false)
             }
+            if attemptedHotspot { noteHotspotFailure(reason: "直连没成：\(status.healthText)") }
             if isActive {
                 await deactivateLocked(reason: "条件不再满足：\(status.healthText)")
             } else {
@@ -509,6 +611,7 @@ enum DirectLockdown {
         let endpoint = "::ffff:\(source)"
         if activeEndpoint == endpoint, minimuxerPairingProtocol() == .lockdown {
             debugLog("[DirectLockdown] 已在直连 \(endpoint)")
+            clearHotspotFailure()
             return .done(true)
         }
 
@@ -520,6 +623,7 @@ enum DirectLockdown {
                 debugLog("[DirectLockdown] 已切到 Lockdown 记录")
             } catch {
                 debugLog("[DirectLockdown] 切 Lockdown 记录失败：\(error)，退回回环")
+                if attemptedHotspot { noteHotspotFailure(reason: "切 Lockdown 记录失败") }
                 await turnOffHotspotIfStartedByUs(reason: "切 Lockdown 记录失败")
                 return .done(false)
             }
@@ -533,9 +637,12 @@ enum DirectLockdown {
         // real work; failure restores the loopback path.
         if case .success = await isMinimuxerReady() {
             debugLog("[DirectLockdown] 直连就绪 \(endpoint)")
+            // Success leaves no cooldown (Ann 2026-12-25).
+            clearHotspotFailure()
             return .done(true)
         }
         debugLog("[DirectLockdown] 直连就绪检查失败，退回回环")
+        if attemptedHotspot { noteHotspotFailure(reason: "就绪检查失败") }
         await deactivateLocked(reason: "就绪检查失败")
         return .done(false)
     }

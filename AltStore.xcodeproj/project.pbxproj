@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		A84596F62F7DC4C90000B8CD /* SideStore.conf in Resources */ = {isa = PBXBuildFile; fileRef = A84596F52F7DC4C90000B8CD /* SideStore.conf */; };
 		A87939D3303A89CA004D9227 /* Minimuxer in Frameworks */ = {isa = PBXBuildFile; productRef = A87939D2303A89CA004D9227 /* Minimuxer */; };
+		D1EC70033060AA0100D1EC03 /* OpenSSL in Frameworks */ = {isa = PBXBuildFile; productRef = D1EC70023060AA0100D1EC02 /* OpenSSL */; };
 		A8C37029302DA7F30010213A /* MarkdownKit in Frameworks */ = {isa = PBXBuildFile; platformFilter = ios; productRef = A8C37028302DA7F30010213A /* MarkdownKit */; };
 		A8C3702C302DA80D0010213A /* KeychainAccess in Frameworks */ = {isa = PBXBuildFile; productRef = A8C3702B302DA80D0010213A /* KeychainAccess */; };
 		A8C3702F302DA82A0010213A /* Nuke in Frameworks */ = {isa = PBXBuildFile; productRef = A8C3702E302DA82A0010213A /* Nuke */; };
@@ -247,6 +248,7 @@
 				A8C37035302DA84D0010213A /* Starscream in Frameworks */,
 				A8C37039302DA8D90010213A /* SemanticVersion in Frameworks */,
 				A87939D3303A89CA004D9227 /* Minimuxer in Frameworks */,
+				D1EC70033060AA0100D1EC03 /* OpenSSL in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -368,6 +370,7 @@
 				A8C37038302DA8D90010213A /* SemanticVersion */,
 				A87939D2303A89CA004D9227 /* Minimuxer */,
 				A8F5E9AE30422E3600DBD7E1 /* SideSign */,
+				D1EC70023060AA0100D1EC02 /* OpenSSL */,
 			);
 			productName = AltStore;
 			productReference = BFD2476A2284B9A500981D42 /* SideStore.app */;
@@ -424,6 +427,7 @@
 				A8C37037302DA8D90010213A /* XCRemoteSwiftPackageReference "SemanticVersion" */,
 				A87939D1303A89C9004D9227 /* XCLocalSwiftPackageReference "Dependencies/minimuxer" */,
 				A8E8DEA43059BC8800F69B47 /* XCRemoteSwiftPackageReference "CodeSignKit" */,
+				D1EC70013060AA0100D1EC01 /* XCRemoteSwiftPackageReference "RemotePairingKit" */,
 			);
 			productRefGroup = BFD2476B2284B9A500981D42 /* Products */;
 			projectDirPath = "";
@@ -1021,6 +1025,14 @@
 				kind = branch;
 			};
 		};
+		D1EC70013060AA0100D1EC01 /* XCRemoteSwiftPackageReference "RemotePairingKit" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/mahee96/RemotePairingKit.git";
+			requirement = {
+				kind = revision;
+				revision = e3f70d16c0c551540a533a39d540e78e5b0a60a8;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -1067,6 +1079,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = A8C37021302DA7A70010213A /* XCLocalSwiftPackageReference "Dependencies/SideSign" */;
 			productName = SideSign;
+		};
+		D1EC70023060AA0100D1EC02 /* OpenSSL */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = D1EC70013060AA0100D1EC01 /* XCRemoteSwiftPackageReference "RemotePairingKit" */;
+			productName = OpenSSL;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

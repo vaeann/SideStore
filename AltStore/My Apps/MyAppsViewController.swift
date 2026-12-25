@@ -572,6 +572,12 @@ class MyAppsViewController: UICollectionViewController
         NotificationCenter.default.addObserver(self, selector: #selector(MyAppsViewController.themeColorDidChange(_:)), name: ThemeManager.themeDidChangeNotification, object: nil)
         #endif
 
+        // Failure cards live in memory only, so any
+        // kept local package from a previous run has
+        // no retry left to serve; clear the directory
+        // before anything installs (Ann 2026-12-25).
+        try? FileManager.default.removeItem(at: Self.retryPackagesDirectory)
+
         self.startRowProgressTracking()
 
         self.collectionView.register(PendingInstallsFooterView.self, forSupplementaryViewOfKind: UICollectionView.elementKindSectionFooter, withReuseIdentifier: "PendingInstallsFooter")
@@ -2253,16 +2259,54 @@ class MyAppsViewController: UICollectionViewController
     /// retry. Only our own temporary download
     /// directory goes; the installed app and its
     /// Payloads resign cache are elsewhere
-    /// (Ann 2026-12-20).
+    /// (Ann 2026-12-20). A kept local package
+    /// (below) goes the same way.
     private func discardDownloadedPackage(at fileURL: URL?)
     {
         guard let fileURL else { return }
         let directory = fileURL.deletingLastPathComponent()
         let temporaryDirectory = FileManager.default.temporaryDirectory
-        guard directory.path.hasPrefix(temporaryDirectory.path),
-              directory.path != temporaryDirectory.path
+        let retryDirectory = Self.retryPackagesDirectory
+        guard (directory.path.hasPrefix(temporaryDirectory.path) && directory.path != temporaryDirectory.path)
+                || (directory.path.hasPrefix(retryDirectory.path) && directory.path != retryDirectory.path)
         else { return }
         try? FileManager.default.removeItem(at: directory)
+    }
+
+    /// Local packages kept for failure retry live
+    /// here, in a directory we own: the file
+    /// picker's and share sheet's copies sit in
+    /// the system temporary directory, which the
+    /// system clears whenever it likes, so a
+    /// retry tapped later found no package
+    /// (Ann 2026-12-25). Application Support is
+    /// not purged and not user-visible.
+    private static var retryPackagesDirectory: URL
+    {
+        FileManager.default.applicationSupportDirectory.appendingPathComponent("RetryPackages", isDirectory: true)
+    }
+
+    /// Copies a local package into the retry
+    /// directory before it enters the pipeline.
+    /// Runs off the main thread; nil on failure,
+    /// and the caller falls back to the original
+    /// file (the old behaviour).
+    private static func keepLocalPackageForRetry(at url: URL) -> URL?
+    {
+        let directory = Self.retryPackagesDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let destination = directory.appendingPathComponent(url.lastPathComponent)
+        do
+        {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: nil)
+            try FileManager.default.copyItem(at: url, to: destination)
+            return destination
+        }
+        catch
+        {
+            debugLog("[MyApps] Failed to keep local package for retry: \(error)")
+            try? FileManager.default.removeItem(at: directory)
+            return nil
+        }
     }
 
     /// The installed row a link package's expected
@@ -2303,6 +2347,10 @@ class MyAppsViewController: UICollectionViewController
                 {
                     self.discardDownloadedPackage(at: fileURL)
                 }
+                else if case .localFile(let fileURL) = self.failureRetries[bundleID]
+                {
+                    self.discardDownloadedPackage(at: fileURL)
+                }
                 self.failureRetries[bundleID] = nil
             }
             self.rowProgressFailures[bundleID] = nil
@@ -2333,6 +2381,10 @@ class MyAppsViewController: UICollectionViewController
         if !keepRetry
         {
             if case .downloadedLink(let fileURL, _, _) = self.failureRetries[bundleID]
+            {
+                self.discardDownloadedPackage(at: fileURL)
+            }
+            else if case .localFile(let fileURL) = self.failureRetries[bundleID]
             {
                 self.discardDownloadedPackage(at: fileURL)
             }
@@ -2429,7 +2481,7 @@ class MyAppsViewController: UICollectionViewController
                 // failure re-registers as downloadedLink
                 // so closing its card still deletes the
                 // temporary package (Ann 2026-12-20).
-                self.sideloadApp(at: fileURL, presentingViewController: host) { [weak self] result in
+                self.sideloadApp(at: fileURL, presentingViewController: host, keepPackageForRetry: false) { [weak self] result in
                     guard let self else { return }
                     switch result
                     {
@@ -3884,8 +3936,58 @@ private extension MyAppsViewController
     /// is returned so the caller can book it under the
     /// card's synthetic key, and the completion settles
     /// that card (Ann 2026-12-13, one card).
+    ///
+    /// A local package is first copied into the retry
+    /// directory we own, off the main thread, and the
+    /// copy is what installs and what a failure retry
+    /// reuses; it is deleted on success, on cancel, or
+    /// when its failure card is dismissed. The file
+    /// picker's and share sheet's temporary copies can
+    /// be cleared by the system before a retry tap
+    /// (Ann 2026-12-25). A downloaded link package
+    /// already sits in our own directory and its
+    /// caller owns deleting it, so its retry passes
+    /// `keepPackageForRetry: false`.
     @discardableResult
-    func sideloadApp(at url: URL, expected: LinkExpectedIdentity? = nil, linkCardID: String? = nil, linkJobToken: String? = nil, presentingViewController: UIViewController? = nil, completion: @escaping (Result<Void, Error>) -> Void) -> RefreshGroup?
+    func sideloadApp(at url: URL, expected: LinkExpectedIdentity? = nil, linkCardID: String? = nil, linkJobToken: String? = nil, presentingViewController: UIViewController? = nil, keepPackageForRetry: Bool = true, completion: @escaping (Result<Void, Error>) -> Void) -> RefreshGroup?
+    {
+        guard url.isFileURL, linkCardID == nil, keepPackageForRetry else
+        {
+            return self.beginSideloadApp(at: url, expected: expected, linkCardID: linkCardID, linkJobToken: linkJobToken, presentingViewController: presentingViewController, completion: completion)
+        }
+        if url.path.hasPrefix(Self.retryPackagesDirectory.path)
+        {
+            // Already the kept copy (a failure retry).
+            return self.beginSideloadApp(at: url, keptPackageURL: url, expected: expected, presentingViewController: presentingViewController, completion: completion)
+        }
+        // Hold the plus spinner across the copy; the
+        // install itself takes its own hold below.
+        self.leftSpinnerHolds += 1
+        self.refreshDownloadProgressBarAndSpinner()
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let keptPackageURL = Self.keepLocalPackageForRetry(at: url)
+            await MainActor.run {
+                guard let self else
+                {
+                    if let keptPackageURL
+                    {
+                        try? FileManager.default.removeItem(at: keptPackageURL.deletingLastPathComponent())
+                    }
+                    completion(.failure(OperationError.cancelled))
+                    return
+                }
+                self.leftSpinnerHolds = max(0, self.leftSpinnerHolds - 1)
+                self.refreshDownloadProgressBarAndSpinner()
+                // Copy failed: install from the original
+                // file, the old behaviour.
+                self.beginSideloadApp(at: keptPackageURL ?? url, keptPackageURL: keptPackageURL, expected: expected, presentingViewController: presentingViewController, completion: completion)
+            }
+        }
+        return nil
+    }
+
+    @discardableResult
+    private func beginSideloadApp(at url: URL, keptPackageURL: URL? = nil, expected: LinkExpectedIdentity? = nil, linkCardID: String? = nil, linkJobToken: String? = nil, presentingViewController: UIViewController? = nil, completion: @escaping (Result<Void, Error>) -> Void) -> RefreshGroup?
     {
         // Remote link: download first, then install
         // from the local file so the real bundle ID
@@ -3935,6 +4037,9 @@ private extension MyAppsViewController
                     {
                         self?.failureRetries[doneID] = nil
                     }
+                    // Installed: the kept local package
+                    // has done its job (Ann 2026-12-25).
+                    self?.discardDownloadedPackage(at: keptPackageURL)
                     completion(.success(()))
                     installedApp.managedObjectContext?.perform {
                         debugLog("Successfully installed app: \(installedApp.bundleIdentifier)")
@@ -3955,6 +4060,7 @@ private extension MyAppsViewController
                         {
                             self.failureRetries[failedID] = nil
                         }
+                        self?.discardDownloadedPackage(at: keptPackageURL)
                         completion(.failure(OperationError.cancelled))
                     } else {
                         // Local-file install (not a link
@@ -3964,12 +4070,22 @@ private extension MyAppsViewController
                         // retry, keyed by the bundle ID
                         // the pipeline read from the
                         // package (Ann 2026-12-14). The
-                        // file may be gone by retry time;
-                        // the tap checks and says so.
+                        // URL is our kept copy in the
+                        // retry directory, so the system
+                        // clearing its temporary copies
+                        // cannot take it before the tap
+                        // (Ann 2026-12-25).
                         if linkCardID == nil, let self,
                            let failedID = group.results.keys.first ?? group.sharedContext.pendingAppBundleID
                         {
                             self.failureRetries[failedID] = .localFile(url)
+                        }
+                        else
+                        {
+                            // No failure card will offer a
+                            // retry, so nothing may keep
+                            // the package around.
+                            self?.discardDownloadedPackage(at: keptPackageURL)
                         }
                         if let self {
                             // Link unpack failure counts

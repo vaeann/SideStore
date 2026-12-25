@@ -346,6 +346,20 @@ public final class CellularRefreshManager: @unchecked Sendable {
             return false
         }
 
+        // Ann (2026-12-25): direct first, before any data
+        // toggle. Deactivate/JIT reach this call before
+        // anything tried direct mode, so on pure cellular
+        // they jumped 关蜂窝 first and never went direct.
+        // Direct live (hotspot bridge) -> no toggle, data
+        // stays on; direct unsupported -> old path below
+        // unchanged. Suppressed/failed-this-run direct
+        // (loopback fallback) returns false at once.
+        let allowHotspotShortcut = await MainActor.run { UIApplication.shared.applicationState == .active }
+        if await DirectLockdown.activateIfPossible(allowHotspotShortcut: allowHotspotShortcut) {
+            debugLog("[CellularRefreshManager] Direct mode live after probe, skipping turnOff shortcut.")
+            return false
+        }
+
         // 工作流模式（阶段 2）：有进行中的工作流会话时，不打开链接喊
         // 快捷指令，改为向协调员登记期望（关）并挂起，等工头用「下一步」
         // 确认。等不到确认就回退到下面原有的打开链接办法，绝不无限等；

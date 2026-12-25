@@ -729,13 +729,13 @@ struct AppIDCustomizationView: View
             SwiftUI.Button("取消") { onCancel() }
                 .foregroundColor(theme)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 14)
+                .padding(.vertical, 25)
             SwiftUI.Divider().frame(height: 24)
             SwiftUI.Button("安装") { onConfirm(selectedBaseID) }
                 .font(.body.weight(.semibold))
                 .foregroundColor(theme)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 14)
+                .padding(.vertical, 25)
                 .disabled(choice == .reuse && reused == nil)
                 .opacity(choice == .reuse && reused == nil ? 0.4 : 1)
         }

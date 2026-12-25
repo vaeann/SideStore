@@ -152,7 +152,15 @@ final class HealthCheckViewModel: ObservableObject {
         // if the loopback is dead the rest would
         // only fail slowly, so skip them.
         let pairingVerified = hasLoopback ? await verifyLoopback() : false
-        let ddi = pairingVerified ? ((try? await minimuxer.core.isDDIMounted()) ?? false) : false
+        // Ann (2026-12-25): direct supported -> ask the
+        // direct client whether the DDI is mounted, not
+        // minimuxer (its second connection dies direct).
+        let ddi: Bool
+        if case .supported(let source) = await DirectLockdown.evaluateAsync() {
+            ddi = (try? await DirectLockdownClient.isDDIMounted(source: source)) ?? false
+        } else {
+            ddi = pairingVerified ? ((try? await minimuxer.core.isDDIMounted()) ?? false) : false
+        }
         let isRpPairing = minimuxer.core.pairingFileType == .rppairing
         let isPairingLoaded = minimuxer.core.isPairingFileLoaded
         let readyResult: Result<Bool, MinimuxerError> = pairingVerified

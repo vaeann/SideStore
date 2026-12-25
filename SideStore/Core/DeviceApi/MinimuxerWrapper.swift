@@ -353,15 +353,109 @@ func minimuxerStop() async throws {
     #endif
 }
 
+/// Ann (2026-12-25): direct-mode work runs in
+/// DirectLockdownClient, not minimuxer (its second
+/// connection is closed by the system on device). A
+/// direct failure exits direct mode and retries once on
+/// the loopback path: suppress direct so beginIfNeeded
+/// opens the loopback instead of re-entering direct,
+/// run the minimuxer call, close what we opened. When
+/// direct is not live this is exactly the old path.
+private func directOrLoopback<T>(
+    _ name: String,
+    direct: (String) async throws -> T,
+    loopback: () async throws -> T
+) async throws -> T {
+    // Ann (2026-12-25): direct first at the work entry
+    // too. Deactivate on Wi-Fi with the loopback manager
+    // off never activated direct before removeProfile,
+    // so it always ran minimuxer. Only while an
+    // operation lease is held, so direct mode (and a
+    // hotspot we opened) always has an endUse to close
+    // it. Suppressed/failed-this-run returns at once.
+    if DirectLockdown.activeSource == nil, DirectLockdown.operationInFlight {
+        let allowHotspotShortcut = await MainActor.run { UIApplication.shared.applicationState == .active }
+        _ = await DirectLockdown.activateIfPossible(allowHotspotShortcut: allowHotspotShortcut)
+    }
+    guard let source = DirectLockdown.activeSource else {
+        if Task.isCancelled { throw CancellationError() }
+        return try await loopback()
+    }
+    do {
+        debugLog("[SideStore] \(name)：直连执行（源 \(source)）")
+        return try await direct(source)
+    } catch {
+        // Cancelled by the user: stop, do not fall back
+        // to the loopback and install anyway.
+        if error is CancellationError || Task.isCancelled {
+            debugLog("[SideStore] \(name)：已取消，不退回环")
+            throw CancellationError()
+        }
+        debugLog("[SideStore] \(name)：直连失败（\(error)），退回环重试")
+        DirectLockdown.noteDirectWorkFailure()
+        await DirectLockdown.deactivate(reason: "\(name) 直连失败")
+        return try await loopbackAfterDirect(name, loopback)
+    }
+}
+
+/// Loopback retry after leaving direct mode: open the
+/// loopback if the manager is enabled, run the
+/// minimuxer call, close only what this call opened.
+private func loopbackAfterDirect<T>(_ name: String, _ body: () async throws -> T) async throws -> T {
+    // Ann (2026-12-25): one fallback per run. Marking
+    // direct failed stops later apps in the batch from
+    // re-entering direct and jumping 开回环 again; the
+    // loopback this call starts stays up until the run
+    // ends (DirectLockdown.endUse closes it).
+    DirectLockdown.markDirectFailedThisRun()
+    DirectLockdown.beginSuppressDirect()
+    var loopbackStarted = false
+    do {
+        loopbackStarted = try await LocalDevVPNLoopbackManager.shared.beginIfNeeded()
+    } catch {
+        DirectLockdown.endSuppressDirect()
+        debugLog("[SideStore] \(name)：退回环开回环失败（\(error)）")
+        throw error
+    }
+    // Pure cellular: the operation's own turnOffData was
+    // skipped while direct was live, so do it here (no-op
+    // on Wi-Fi); turnOn after, the operation's own turnOn
+    // then no-ops.
+    await CellularRefreshManager.shared.turnOffDataIfNeeded()
+    // Leave a fallback-started loopback up for the rest
+    // of the run (endUse closes it); only close here
+    // when no operation lease is held.
+    let leaveLoopbackUp = loopbackStarted && DirectLockdown.operationInFlight
+    if leaveLoopbackUp { DirectLockdown.markFallbackLoopbackStarted() }
+    do {
+        let result = try await body()
+        await CellularRefreshManager.shared.turnOnDataIfNeeded()
+        if loopbackStarted && !leaveLoopbackUp { await LocalDevVPNLoopbackManager.shared.endIfNeeded() }
+        DirectLockdown.endSuppressDirect()
+        return result
+    } catch {
+        await CellularRefreshManager.shared.turnOnDataIfNeeded()
+        if loopbackStarted && !leaveLoopbackUp { await LocalDevVPNLoopbackManager.shared.endIfNeeded() }
+        DirectLockdown.endSuppressDirect()
+        throw error
+    }
+}
+
 func installProvisioningProfiles(_ profileData: Data) async throws {
     defer { debugLog("[SideStore] installProvisioningProfiles(profileData) completed") }
     #if targetEnvironment(simulator)
     debugLog("[SideStore] installProvisioningProfiles(profileData) is no-op on simulator")
     #else
     debugLog("[SideStore] installProvisioningProfiles(profileData) invoked")
-    try await withRemotePairingRetry {
-        try await minimuxer.core.installProvisioningProfile(profile: profileData)
-    }
+    try await directOrLoopback("installProvisioningProfiles",
+        direct: { source in
+            try await DirectLockdownClient.installProvisioningProfile(profileData, source: source)
+        },
+        loopback: {
+            try await withRemotePairingRetry {
+                try await minimuxer.core.installProvisioningProfile(profile: profileData)
+            }
+        })
     #endif
 }
 
@@ -371,9 +465,17 @@ func removeProvisioningProfile(_ id: String) async throws {
     debugLog("[SideStore] removeProvisioningProfile(id) is no-op on simulator")
     #else
     debugLog("[SideStore] removeProvisioningProfile(id) invoked")
-    try await withRemotePairingRetry {
-        try await minimuxer.core.removeProvisioningProfile(id: id)
-    }
+    // Ann (2026-12-25): direct supported -> all direct;
+    // loopback only when direct truly fails.
+    try await directOrLoopback("removeProvisioningProfile",
+        direct: { source in
+            try await DirectLockdownClient.removeProvisioningProfile(id: id, source: source)
+        },
+        loopback: {
+            try await withRemotePairingRetry {
+                try await minimuxer.core.removeProvisioningProfile(id: id)
+            }
+        })
     #endif
 }
 
@@ -383,9 +485,15 @@ func removeApp(_ bundleId: String) async throws {
     debugLog("[SideStore] removeApp(bundleId) is no-op on simulator")
     #else
     debugLog("[SideStore] removeApp(bundleId) invoked")
-    try await withRemotePairingRetry {
-        try await minimuxer.core.removeApp(bundleId: bundleId)
-    }
+    try await directOrLoopback("removeApp",
+        direct: { source in
+            try await DirectLockdownClient.removeApp(bundleId: bundleId, source: source)
+        },
+        loopback: {
+            try await withRemotePairingRetry {
+                try await minimuxer.core.removeApp(bundleId: bundleId)
+            }
+        })
     #endif
 }
 
@@ -395,9 +503,15 @@ func sendIpaAfc(_ bundleId: String, _ rawBytes: Data) async throws {
     debugLog("[SideStore] sendIpaAfc(bundleId, rawBytes) is no-op on simulator")
     #else
     debugLog("[SideStore] sendIpaAfc(bundleId, rawBytes) invoked")
-    try await withRemotePairingRetry {
-        try await minimuxer.core.sendIpaAfc(bundleId: bundleId, ipaBytes: rawBytes)
-    }
+    try await directOrLoopback("sendIpaAfc",
+        direct: { source in
+            try await DirectLockdownClient.sendIpa(bundleId: bundleId, data: rawBytes, source: source)
+        },
+        loopback: {
+            try await withRemotePairingRetry {
+                try await minimuxer.core.sendIpaAfc(bundleId: bundleId, ipaBytes: rawBytes)
+            }
+        })
     #endif
 }
 
@@ -407,9 +521,15 @@ func sendAppBundleAfc(_ bundleId: String, at appURL: URL) async throws {
     debugLog("[SideStore] sendAppBundleAfc(bundleId, appURL) is no-op on simulator")
     #else
     debugLog("[SideStore] sendAppBundleAfc(bundleId, appURL) invoked")
-    try await withRemotePairingRetry {
-        try await minimuxer.core.sendAppBundleAfc(bundleId: bundleId, appURL: appURL)
-    }
+    try await directOrLoopback("sendAppBundleAfc",
+        direct: { source in
+            try await DirectLockdownClient.sendAppBundle(bundleId: bundleId, appURL: appURL, source: source)
+        },
+        loopback: {
+            try await withRemotePairingRetry {
+                try await minimuxer.core.sendAppBundleAfc(bundleId: bundleId, appURL: appURL)
+            }
+        })
     #endif
 }
 
@@ -419,9 +539,17 @@ func installIPA(_ bundleId: String) async throws {
     debugLog("[SideStore] installIPA(bundleId) is no-op on simulator")
     #else
     debugLog("[SideStore] installIPA(bundleId) invoked")
-    try await withRemotePairingRetry {
-        try await minimuxer.core.installIpa(bundleId: bundleId)
-    }
+    try await directOrLoopback("installIPA",
+        direct: { source in
+            try await DirectLockdownClient.installPackage(
+                path: "PublicStaging/\(bundleId)/app.ipa", source: source,
+                isSelfReinstall: bundleId.isAltStoreAppID)
+        },
+        loopback: {
+            try await withRemotePairingRetry {
+                try await minimuxer.core.installIpa(bundleId: bundleId)
+            }
+        })
     #endif
 }
 
@@ -431,9 +559,17 @@ func installAppBundle(_ bundleId: String, appName: String) async throws {
     debugLog("[SideStore] installAppBundle(bundleId, appName) is no-op on simulator")
     #else
     debugLog("[SideStore] installAppBundle(bundleId, appName) invoked")
-    try await withRemotePairingRetry {
-        try await minimuxer.core.installAppBundle(bundleId: bundleId, appName: appName)
-    }
+    try await directOrLoopback("installAppBundle",
+        direct: { source in
+            try await DirectLockdownClient.installPackage(
+                path: "PublicStaging/\(bundleId)/\(appName)", source: source,
+                isSelfReinstall: bundleId.isAltStoreAppID)
+        },
+        loopback: {
+            try await withRemotePairingRetry {
+                try await minimuxer.core.installAppBundle(bundleId: bundleId, appName: appName)
+            }
+        })
     #endif
 }
 
@@ -450,6 +586,19 @@ func fetchUDID(forceLive: Bool = false) async throws -> String {
         return cachedUDID
     }
     debugLog("[SideStore] fetchUDID() invoked (forceLive: \(forceLive))")
+    // Direct when live, but a probe failure here must not
+    // tear direct mode down or jump the loopback shortcut
+    // (health/boot checks call this); fall through to the
+    // minimuxer query, which reaches the same endpoint.
+    if let source = DirectLockdown.activeSource {
+        do {
+            let udid = try await DirectLockdownClient.fetchUDID(source: source)
+            Keychain.shared.deviceUDID = udid
+            return udid
+        } catch {
+            debugLog("[SideStore] fetchUDID 直连失败（\(error)），改问 minimuxer")
+        }
+    }
     return try await withRemotePairingRetry {
         let udid = try await minimuxer.core.fetchUDID()
         guard !udid.isEmpty else {
@@ -481,9 +630,15 @@ func debugApp(_ appId: String) async throws {
     debugLog("[SideStore] debugApp(appId) is no-op on simulator")
     #else
     debugLog("[SideStore] debugApp(appId) invoked")
-    try await withRemotePairingRetry {
-        try await minimuxer.core.debugApp(appId: appId)
-    }
+    try await directOrLoopback("debugApp",
+        direct: { source in
+            try await DirectLockdownClient.debugApp(appId: appId, source: source)
+        },
+        loopback: {
+            try await withRemotePairingRetry {
+                try await minimuxer.core.debugApp(appId: appId)
+            }
+        })
     #endif
 }
 
@@ -505,9 +660,15 @@ func attachDebugger(_ pid: UInt32) async throws {
     debugLog("[SideStore] attachDebugger(pid) is no-op on simulator")
     #else
     debugLog("[SideStore] attachDebugger(pid) invoked")
-    try await withRemotePairingRetry {
-        try await minimuxer.core.attachDebugger(pid: pid)
-    }
+    try await directOrLoopback("attachDebugger",
+        direct: { source in
+            try await DirectLockdownClient.attachDebugger(pid: pid, source: source)
+        },
+        loopback: {
+            try await withRemotePairingRetry {
+                try await minimuxer.core.attachDebugger(pid: pid)
+            }
+        })
     #endif
 }
 
@@ -530,9 +691,15 @@ func dumpProfiles(_ docsPath: String, mode: ProfileDumpMode = .zip) async throws
     return ""
     #else
     debugLog("[SideStore] dumpProfiles(docsPath) invoked")
-    return try await withRemotePairingRetry {
-        try await minimuxer.core.dumpProfiles(docsPath: docsPath, mode: mode)
-    }
+    return try await directOrLoopback("dumpProfiles",
+        direct: { source in
+            try await DirectLockdownClient.dumpProfiles(docsPath: docsPath, mode: mode, source: source)
+        },
+        loopback: {
+            try await withRemotePairingRetry {
+                try await minimuxer.core.dumpProfiles(docsPath: docsPath, mode: mode)
+            }
+        })
     #endif
 }
 

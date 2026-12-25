@@ -717,6 +717,7 @@ struct GitHubProxyListView: View
                     manager.testManually()
                 }
                 .disabled(manager.isTesting)
+                .frame(maxWidth: .infinity, alignment: .center)
             }
             Section
             {

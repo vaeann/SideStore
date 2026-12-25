@@ -644,6 +644,7 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
         connect: @escaping (OpaquePointer?, UnsafeMutablePointer<OpaquePointer?>?) -> UnsafeMutablePointer<IdeviceFfiError>?,
         cleanup: @escaping (OpaquePointer?) -> Void,
         serviceName: String,
+        classicHeartbeat: Bool = false,
         action: (OpaquePointer) throws -> T
     ) throws -> T {
         verboseLog("[IdeviceGateway] performWithTcpService(\(serviceName)) started")
@@ -697,10 +698,35 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
             }
         }
 
+        // Classic direct services need heartbeat answering
+        // Marco/Polo or lockdownd hangs them up; writes
+        // inside an RSD tunnel time out instead, so
+        // misagent/AFC/installation_proxy stay classic
+        // (Gnoix/siboot V, Ann 2026-12-26).
+        var heartbeat: LockdownHeartbeat? = nil
+        if classicHeartbeat {
+            var heartbeatClient: OpaquePointer? = nil
+            if let hbErr = heartbeat_connect(provider, &heartbeatClient) {
+                let msg = getErrorMessage(from: hbErr)
+                safeFreeError(hbErr)
+                debugLog("[IdeviceGateway] direct classic: heartbeat_connect failed (\(msg)), continuing")
+            } else if let heartbeatClient = heartbeatClient {
+                let hb = LockdownHeartbeat(client: heartbeatClient, providerToFree: provider)
+                providerToFree = nil
+                heartbeat = hb
+                if hb.waitUntilAnswered(timeout: 5.0) {
+                    debugLog("[IdeviceGateway] direct classic: heartbeat answering")
+                } else {
+                    debugLog("[IdeviceGateway] direct classic: no Marco in 5s, continuing")
+                }
+            }
+        }
+        defer { heartbeat?.stop() }
+
         var client: OpaquePointer? = nil
         let connectErr = connect(provider, &client)
         if let connectErr = connectErr {
-            providerToFree = nil
+            if heartbeat == nil { providerToFree = nil }
             let msg = self.getErrorMessage(from: connectErr)
             debugLog("[IdeviceGateway] error: \(serviceName) connect failed: code=\(connectErr.pointee.code), message=\(msg)")
             defer { safeFreeError(connectErr) }
@@ -720,23 +746,23 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
         cleanup: @escaping (OpaquePointer?) -> Void,
         serviceName: String,
         lockdownViaRsd: Bool = false,
+        lockdownClassicHeartbeat: Bool = false,
         action: (OpaquePointer) throws -> T
     ) throws -> T {
         debugLog("[IdeviceGateway] performWithEitherService(\(serviceName)) started, mode = .\(pairingFileType)")
         if pairingFileType == .rppairing {
             return try performWithService(connect: connectRP, cleanup: cleanup, serviceName: serviceName, action: action)
         } else if lockdownViaRsd, isDirectEndpoint {
-            // Ann (2026-12-26): iOS 17.4+ closes classic
-            // 62078 services; every loopback-free client
-            // (Gnoix/PPSign/SideInstaller) runs them inside
-            // a CoreDeviceProxy RSD tunnel instead. Only
+            // Ann (2026-12-26): services flagged here run
+            // inside a CoreDeviceProxy RSD tunnel (JIT/DDI/
+            // delete). Only
             // the direct endpoint (::ffff:<own address>)
             // takes this road: a lockdown record over the
             // loopback (10.7.0.1, incl. pre-17.4 systems
             // with no CoreDeviceProxy) stays classic.
             return try performWithLockdownRsdService(connect: connectRP, cleanup: cleanup, serviceName: serviceName, action: action)
         } else {
-            return try performWithTcpService(connect: connectLockdown, cleanup: cleanup, serviceName: serviceName, action: action)
+            return try performWithTcpService(connect: connectLockdown, cleanup: cleanup, serviceName: serviceName, classicHeartbeat: lockdownClassicHeartbeat && isDirectEndpoint, action: action)
         }
     }
 
@@ -949,7 +975,7 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
             connectLockdown: misagent_connect,
             cleanup: misagent_client_free,
             serviceName: "misagent",
-            lockdownViaRsd: true
+            lockdownClassicHeartbeat: true
         ) { client in
             try profile.withUnsafeBytes { (buf: UnsafeRawBufferPointer) in
                 if let baseAddress = buf.baseAddress?.assumingMemoryBound(to: UInt8.self) {
@@ -975,7 +1001,7 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
             connectLockdown: misagent_connect,
             cleanup: misagent_client_free,
             serviceName: "misagent",
-            lockdownViaRsd: true
+            lockdownClassicHeartbeat: true
         ) { client in
             try id.withCString { idPtr in
                 verboseLog("[IdeviceGateway] removeProvisioningProfile() calling misagent_remove")
@@ -1053,7 +1079,7 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
             connectLockdown: afc_client_connect,
             cleanup: afc_client_free,
             serviceName: "AFC client",
-            lockdownViaRsd: true
+            lockdownClassicHeartbeat: true
         ) { client in
             // Ensure directory
             let stagingDir = MinimuxerConstants.pkgPath
@@ -1097,7 +1123,7 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
             connectLockdown: installation_proxy_connect,
             cleanup: installation_proxy_client_free,
             serviceName: "instproxy",
-            lockdownViaRsd: true
+            lockdownClassicHeartbeat: true
         ) { client in
             let path = "PublicStaging/\(bundleId)/app.ipa"
             try path.withCString { pathPtr in
@@ -1122,7 +1148,7 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
             connectLockdown: afc_client_connect,
             cleanup: afc_client_free,
             serviceName: "AFC client",
-            lockdownViaRsd: true
+            lockdownClassicHeartbeat: true
         ) { client in
             let stagingDir = MinimuxerConstants.pkgPath
             verboseLog("[IdeviceGateway] sendAppBundleAfc() creating directory: \(stagingDir)")
@@ -1194,7 +1220,7 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
             connectLockdown: installation_proxy_connect,
             cleanup: installation_proxy_client_free,
             serviceName: "instproxy",
-            lockdownViaRsd: true
+            lockdownClassicHeartbeat: true
         ) { client in
             let path = "\(MinimuxerConstants.pkgPath)/\(bundleId)/\(appName)"
             try path.withCString { pathPtr in
@@ -1222,7 +1248,7 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
             connectLockdown: installation_proxy_connect,
             cleanup: installation_proxy_client_free,
             serviceName: "instproxy",
-            lockdownViaRsd: true
+            lockdownClassicHeartbeat: true
         ) { client in
             var outResult: UnsafeMutableRawPointer? = nil
             var outLen: Int = 0
@@ -1564,7 +1590,7 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
             connectLockdown: misagent_connect,
             cleanup: misagent_client_free,
             serviceName: "misagent",
-            lockdownViaRsd: true
+            lockdownClassicHeartbeat: true
         ) { client in
             var outProfiles: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>? = nil
             var outProfilesLen: UnsafeMutablePointer<Int>? = nil

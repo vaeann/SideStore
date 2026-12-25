@@ -721,6 +721,7 @@ struct AppIDCustomizationView: View
         }
     }
 
+    @ViewBuilder
     private var actionButtons: some View
     {
         divider

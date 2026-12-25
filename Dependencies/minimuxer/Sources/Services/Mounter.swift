@@ -91,12 +91,50 @@ final internal class Mounter {
             return try Data(contentsOf: localURL)
         }
         verboseLog("[minimuxer] Downloading \(localURL.lastPathComponent)...")
-        guard let data = try? Data(contentsOf: url) else {
-            debugLog("[minimuxer] ERROR: Failed to download \(localURL.lastPathComponent)")
-            throw MinimuxerError.downloadImage("Failed to download file from \(url.absoluteString)")
-        }
+        let data = try downloadData(url: url)
         try data.write(to: localURL)
         return data
+    }
+
+    /// URLSession with a timeout and task-cancellation
+    /// (Ann 2026-12-26): Data(contentsOf:) has neither,
+    /// a stuck DDI download blocked JIT with cancel
+    /// doing nothing. Blocking semaphore on the mount
+    /// task, checking cancellation every second.
+    private func downloadData(url: URL) throws -> Data {
+        var request = URLRequest(url: url, timeoutInterval: 60)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        var result: Result<Data, Error>?
+        let semaphore = DispatchSemaphore(value: 0)
+        let task = URLSession.shared.dataTask(with: request) { data, _, error in
+            if let error {
+                result = .failure(error)
+            } else if let data, !data.isEmpty {
+                result = .success(data)
+            } else {
+                result = .failure(MinimuxerError.downloadImage("Empty download from \(url.absoluteString)"))
+            }
+            semaphore.signal()
+        }
+        task.resume()
+        while semaphore.wait(timeout: .now() + 1) == .timedOut {
+            if Task.isCancelled {
+                task.cancel()
+                debugLog("[minimuxer] DDI download cancelled: \(url.lastPathComponent)")
+                throw CancellationError()
+            }
+        }
+        guard let result else {
+            throw MinimuxerError.downloadImage("Failed to download file from \(url.absoluteString)")
+        }
+        do {
+            let data = try result.get()
+            debugLog("[minimuxer] Downloaded \(url.lastPathComponent) \(data.count) bytes")
+            return data
+        } catch {
+            debugLog("[minimuxer] ERROR: Failed to download \(url.lastPathComponent): \(error)")
+            throw MinimuxerError.downloadImage("Failed to download file from \(url.absoluteString)")
+        }
     }
 
     private func loadPre17Image(iosVersion: String, dmgDocsPath: String) throws -> (Data, Data) {
@@ -108,7 +146,7 @@ final internal class Mounter {
         if !FileManager.default.fileExists(atPath: dmgURL.path) || !FileManager.default.fileExists(atPath: sigURL.path) {
             verboseLog("[minimuxer] Downloading iOS \(iosVersion) DMG...")
             guard let url = URL(string: MinimuxerConstants.pre17VersionsURL),
-                  let data = try? Data(contentsOf: url),
+                  let data = try? downloadData(url: url),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: String],
                   let dmgUrlStr = json[iosVersion],
                   let dmgUrl = URL(string: dmgUrlStr) else 
@@ -124,7 +162,7 @@ final internal class Mounter {
                 try? FileManager.default.removeItem(at: tmpURL)
             }
 
-            try Data(contentsOf: dmgUrl).write(to: zipURL)
+            try downloadData(url: dmgUrl).write(to: zipURL)
             try? FileManager.default.removeItem(at: tmpURL)
             try FileManager.default.createDirectory(at: tmpURL, withIntermediateDirectories: true)
             try FileManager.default.unzipItem(at: zipURL, to: tmpURL)

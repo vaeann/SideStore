@@ -33,6 +33,92 @@ extension String {
     }
 }
 
+/// Answers lockdownd Marco/Polo on its own thread,
+/// which owns and frees the client when it exits.
+/// stop() only sets a flag: the thread notices at the
+/// next Marco or when the tunnel/provider closes
+/// under it. Freeing the client from another thread
+/// while this one reads it crashes (Ann 2026-12-26).
+private final class LockdownHeartbeat: @unchecked Sendable {
+    private let client: OpaquePointer
+    // Freed by the heartbeat thread after the client:
+    // freeing the provider from the caller while this
+    // thread reads the client is the 445 crash shape
+    // (Ann 2026-12-26).
+    private let providerToFree: OpaquePointer?
+    private let lock = NSLock()
+    private var stopped = false
+    private var answered = false
+
+    init(client: OpaquePointer, providerToFree: OpaquePointer? = nil) {
+        self.client = client
+        self.providerToFree = providerToFree
+        let thread = Thread { [self] in run() }
+        thread.name = "sidestore.lockdown.heartbeat"
+        thread.qualityOfService = .userInitiated
+        thread.start()
+    }
+
+    func waitUntilAnswered(timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            lock.lock()
+            let ok = answered
+            let isStopped = stopped
+            lock.unlock()
+            if ok { return true }
+            if isStopped { return false }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        return answered
+    }
+
+    func stop() {
+        lock.lock()
+        stopped = true
+        lock.unlock()
+    }
+
+    private var isStopped: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return stopped
+    }
+
+    private func run() {
+        defer {
+            heartbeat_client_free(client)
+            if let providerToFree { idevice_provider_free(providerToFree) }
+            debugLog("[IdeviceGateway] direct RSD: heartbeat thread exited")
+        }
+        var wait: UInt64 = 15
+        while !isStopped {
+            var interval: UInt64 = 0
+            if let err = heartbeat_get_marco(client, wait, &interval) {
+                let code = err.pointee.code
+                idevice_error_free(err)
+                if isStopped { return }
+                // 100 = device sleeping / Marco late: keep waiting.
+                if code == 100 { continue }
+                debugLog("[IdeviceGateway] direct RSD: heartbeat ended code=\(code)")
+                return
+            }
+            if isStopped { return }
+            if let err = heartbeat_send_polo(client) {
+                idevice_error_free(err)
+                debugLog("[IdeviceGateway] direct RSD: heartbeat Polo failed")
+                return
+            }
+            lock.lock()
+            answered = true
+            lock.unlock()
+            wait = min(interval + 5, 20)
+        }
+    }
+}
+
 public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @unchecked Sendable {
     public static let shared = IdeviceGateway()
     public let requiresUsbmuxd: Bool = false
@@ -98,6 +184,13 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
 
         lastError = nil
         super.cleanup()
+    }
+
+    /// Direct mode points the endpoint at this device
+    /// itself (::ffff:<Wi-Fi/hotspot address>); the
+    /// loopback is 10.7.0.1 (Ann 2026-12-26).
+    private var isDirectEndpoint: Bool {
+        deviceEndpointIp?.hasPrefix("::ffff:") == true
     }
 
     private func verifyInitialized() throws {
@@ -626,14 +719,147 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
         connectLockdown: @escaping (OpaquePointer?, UnsafeMutablePointer<OpaquePointer?>?) -> UnsafeMutablePointer<IdeviceFfiError>?,
         cleanup: @escaping (OpaquePointer?) -> Void,
         serviceName: String,
+        lockdownViaRsd: Bool = false,
         action: (OpaquePointer) throws -> T
     ) throws -> T {
         debugLog("[IdeviceGateway] performWithEitherService(\(serviceName)) started, mode = .\(pairingFileType)")
         if pairingFileType == .rppairing {
             return try performWithService(connect: connectRP, cleanup: cleanup, serviceName: serviceName, action: action)
+        } else if lockdownViaRsd, isDirectEndpoint {
+            // Ann (2026-12-26): iOS 17.4+ closes classic
+            // 62078 services; every loopback-free client
+            // (Gnoix/PPSign/SideInstaller) runs them inside
+            // a CoreDeviceProxy RSD tunnel instead. Only
+            // the direct endpoint (::ffff:<own address>)
+            // takes this road: a lockdown record over the
+            // loopback (10.7.0.1, incl. pre-17.4 systems
+            // with no CoreDeviceProxy) stays classic.
+            return try performWithLockdownRsdService(connect: connectRP, cleanup: cleanup, serviceName: serviceName, action: action)
         } else {
             return try performWithTcpService(connect: connectLockdown, cleanup: cleanup, serviceName: serviceName, action: action)
         }
+    }
+
+    /// Direct-lockdown RSD tunnel: TCP provider to this
+    /// device's own lockdownd (endpoint already set to
+    /// ::ffff:<Wi-Fi/hotspot address> by direct mode),
+    /// classic heartbeat first (without it lockdownd
+    /// hangs up the CoreDeviceProxy tunnel request),
+    /// then tunnel_create_usb builds adapter+handshake
+    /// and the service connects inside the tunnel.
+    /// Mirrors Gnoix connectCoreDeviceProxy.
+    private func performWithLockdownRsdService<T>(
+        connect: @escaping (OpaquePointer?, OpaquePointer?, UnsafeMutablePointer<OpaquePointer?>?) -> UnsafeMutablePointer<IdeviceFfiError>?,
+        cleanup: @escaping (OpaquePointer?) -> Void,
+        serviceName: String,
+        action: (OpaquePointer) throws -> T
+    ) throws -> T {
+        try performWithLockdownRsdTunnel(serviceName: serviceName) { adapter, handshake in
+            var client: OpaquePointer? = nil
+            if let connectErr = connect(adapter, handshake, &client) {
+                let msg = getErrorMessage(from: connectErr)
+                defer { safeFreeError(connectErr) }
+                throw IdeviceGatewayError(.serviceError, reason: "Failed to connect to \(serviceName) over RSD, error: (\(msg))")
+            }
+            guard let client = client else {
+                throw IdeviceGatewayError(.noConnection)
+            }
+            defer { cleanup(client) }
+            debugLog("[IdeviceGateway] direct RSD: \(serviceName) connected inside tunnel")
+            return try action(client)
+        }
+    }
+
+    private func performWithLockdownRsdTunnel<T>(
+        serviceName: String,
+        action: (OpaquePointer, OpaquePointer) throws -> T
+    ) throws -> T {
+        debugLog("[IdeviceGateway] performWithLockdownRsdService(\(serviceName)) started")
+        guard let deviceEndpointIp = deviceEndpointIp else {
+            throw IdeviceGatewayError(.deviceEndpointIpNotAvailable)
+        }
+        guard let pairingFileData = self.pairingFileData else {
+            throw IdeviceGatewayError(.connectionFailed, reason: "pairingFileData is nil")
+        }
+        var tempPairingFile: OpaquePointer? = nil
+        let parseErr = pairingFileData.withUnsafeBytes { buf in
+            idevice_pairing_file_from_bytes(buf.baseAddress?.assumingMemoryBound(to: UInt8.self), UInt(pairingFileData.count), &tempPairingFile)
+        }
+        if let parseErr = parseErr {
+            let msg = getErrorMessage(from: parseErr)
+            defer { safeFreeError(parseErr) }
+            throw IdeviceGatewayError(.connectionFailed, reason: "Failed to parse temporary pairing file: \(msg)")
+        }
+        guard let tempPairingFile = tempPairingFile else {
+            throw IdeviceGatewayError(.connectionFailed, reason: "Temporary pairing file was nil")
+        }
+        var provider: OpaquePointer? = nil
+        let provErr = try withSockaddr(ip: deviceEndpointIp, port: MinimuxerConstants.lockdowndPort) { sockaddrPtr, _ in
+            sockaddrPtr.withMemoryRebound(to: idevice_sockaddr.self, capacity: 1) { reboundPtr in
+                idevice_tcp_provider_new(reboundPtr, tempPairingFile, MinimuxerConstants.appName, &provider)
+            }
+        }
+        if let provErr = provErr {
+            // Pairing file ownership only transfers on success.
+            idevice_pairing_file_free(tempPairingFile)
+            let msg = getErrorMessage(from: provErr)
+            defer { safeFreeError(provErr) }
+            throw IdeviceGatewayError(.connectionFailed, reason: "Failed to create TCP provider: \(msg)")
+        }
+        guard let provider = provider else {
+            throw IdeviceGatewayError(.connectionFailed, reason: "TCP Provider was nil")
+        }
+        // Ownership moves to the heartbeat thread when
+        // one starts (it frees the provider after the
+        // client, never under a live read); without a
+        // heartbeat this scope frees it.
+        var providerToFree: OpaquePointer? = provider
+        defer {
+            if let providerToFree { idevice_provider_free(providerToFree) }
+        }
+        debugLog("[IdeviceGateway] direct RSD: provider to \(deviceEndpointIp):\(MinimuxerConstants.lockdowndPort)")
+
+        // Classic heartbeat, answered on its own thread
+        // which owns and frees the client (freeing it
+        // from here while the thread reads crashes).
+        var heartbeat: LockdownHeartbeat? = nil
+        var heartbeatClient: OpaquePointer? = nil
+        if let hbErr = heartbeat_connect(provider, &heartbeatClient) {
+            let msg = getErrorMessage(from: hbErr)
+            safeFreeError(hbErr)
+            debugLog("[IdeviceGateway] direct RSD: heartbeat_connect failed (\(msg)), continuing")
+        } else if let heartbeatClient = heartbeatClient {
+            let hb = LockdownHeartbeat(client: heartbeatClient, providerToFree: provider)
+            providerToFree = nil
+            heartbeat = hb
+            if hb.waitUntilAnswered(timeout: 5.0) {
+                debugLog("[IdeviceGateway] direct RSD: heartbeat answering")
+            } else {
+                debugLog("[IdeviceGateway] direct RSD: no Marco in 5s, continuing")
+            }
+        }
+        defer { heartbeat?.stop() }
+
+        var adapter: OpaquePointer? = nil
+        var handshake: OpaquePointer? = nil
+        if let tunnelErr = tunnel_create_usb(provider, &adapter, &handshake) {
+            let msg = getErrorMessage(from: tunnelErr)
+            defer { safeFreeError(tunnelErr) }
+            if let handshake = handshake { rsd_handshake_free(handshake) }
+            if let adapter = adapter { adapter_free(adapter) }
+            throw IdeviceGatewayError(.connectionFailed, reason: "CoreDeviceProxy tunnel failed: \(msg)")
+        }
+        guard let adapter = adapter, let handshake = handshake else {
+            if let handshake = handshake { rsd_handshake_free(handshake) }
+            if let adapter = adapter { adapter_free(adapter) }
+            throw IdeviceGatewayError(.connectionFailed, reason: "CoreDeviceProxy tunnel returned no handles")
+        }
+        defer {
+            rsd_handshake_free(handshake)
+            adapter_free(adapter)
+        }
+        debugLog("[IdeviceGateway] direct RSD: CoreDeviceProxy tunnel up")
+        return try action(adapter, handshake)
     }
 
     private func syncFetchUDID() throws -> String {
@@ -722,7 +948,8 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
             connectRP: misagent_connect_rsd,
             connectLockdown: misagent_connect,
             cleanup: misagent_client_free,
-            serviceName: "misagent"
+            serviceName: "misagent",
+            lockdownViaRsd: true
         ) { client in
             try profile.withUnsafeBytes { (buf: UnsafeRawBufferPointer) in
                 if let baseAddress = buf.baseAddress?.assumingMemoryBound(to: UInt8.self) {
@@ -747,7 +974,8 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
             connectRP: misagent_connect_rsd,
             connectLockdown: misagent_connect,
             cleanup: misagent_client_free,
-            serviceName: "misagent"
+            serviceName: "misagent",
+            lockdownViaRsd: true
         ) { client in
             try id.withCString { idPtr in
                 verboseLog("[IdeviceGateway] removeProvisioningProfile() calling misagent_remove")
@@ -763,6 +991,36 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
         }
     }
 
+    /// Chunked AFC write with an overall deadline and
+    /// progress logs (Ann 2026-12-26): one whole-file
+    /// FFI write has no cap and no sign of where it
+    /// stuck. 15 minutes is far past a local transfer.
+    private func afcWriteChunked(fileHandle: OpaquePointer?, data: Data, label: String) throws {
+        let deadline = Date().addingTimeInterval(15 * 60)
+        var offset = 0
+        var lastLoggedPercent = -10
+        while offset < data.count {
+            if Date() > deadline {
+                throw IdeviceGatewayError(.serviceError, reason: "AFC write \(label) exceeded overall deadline")
+            }
+            let chunkSize = min(1024 * 1024, data.count - offset)
+            let writeErr = data.withUnsafeBytes { buf in
+                afc_file_write(fileHandle, buf.baseAddress!.advanced(by: offset).assumingMemoryBound(to: UInt8.self), chunkSize)
+            }
+            if let writeErr = writeErr {
+                let msg = getErrorMessage(from: writeErr)
+                defer { idevice_error_free(writeErr) }
+                throw IdeviceGatewayError(.serviceError, reason: "Failed to write to AFC file \(label), error: (\(msg))")
+            }
+            offset += chunkSize
+            let percent = data.isEmpty ? 100 : offset * 100 / data.count
+            if percent >= lastLoggedPercent + 10 {
+                lastLoggedPercent = percent
+                debugLog("[IdeviceGateway] AFC write \(label) \(percent)% (\(offset)/\(data.count))")
+            }
+        }
+    }
+
     private func syncRemoveApp(bundleId: String) throws {
         debugLog("[IdeviceGateway] removeApp() called, bundleId: \(bundleId)")
         try verifyInitialized()
@@ -770,7 +1028,8 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
             connectRP: installation_proxy_connect_rsd,
             connectLockdown: installation_proxy_connect,
             cleanup: installation_proxy_client_free,
-            serviceName: "instproxy"
+            serviceName: "instproxy",
+            lockdownViaRsd: true
         ) { client in
             try bundleId.withCString { bundleIdPtr in
                 verboseLog("[IdeviceGateway] removeApp() calling installation_proxy_uninstall")
@@ -793,7 +1052,8 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
             connectRP: afc_client_connect_rsd,
             connectLockdown: afc_client_connect,
             cleanup: afc_client_free,
-            serviceName: "AFC client"
+            serviceName: "AFC client",
+            lockdownViaRsd: true
         ) { client in
             // Ensure directory
             let stagingDir = MinimuxerConstants.pkgPath
@@ -824,19 +1084,8 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
                 afc_file_close(fileHandle)
             }
  
-            try ipaBytes.withUnsafeBytes { (buf: UnsafeRawBufferPointer) in
-                if let baseAddress = buf.baseAddress?.assumingMemoryBound(to: UInt8.self) {
-                    verboseLog("[IdeviceGateway] sendIpaAfc() writing data to AFC file")
-                    let writeErr = afc_file_write(fileHandle, baseAddress, ipaBytes.count)
-                    if let writeErr = writeErr {
-                        let msg = self.getErrorMessage(from: writeErr)
-                        debugLog("[IdeviceGateway] sendIpaAfc() afc_file_write failed: \(msg)")
-                        defer { idevice_error_free(writeErr) }
-                        throw IdeviceGatewayError(.serviceError, reason: "Failed to write to AFC file, error: (\(msg))")
-                    }
-                    debugLog("[IdeviceGateway] sendIpaAfc() afc_file_write succeeded")
-                }
-            }
+            try self.afcWriteChunked(fileHandle: fileHandle, data: ipaBytes, label: path)
+            debugLog("[IdeviceGateway] sendIpaAfc() afc_file_write succeeded")
         }
     }
 
@@ -847,7 +1096,8 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
             connectRP: installation_proxy_connect_rsd,
             connectLockdown: installation_proxy_connect,
             cleanup: installation_proxy_client_free,
-            serviceName: "instproxy"
+            serviceName: "instproxy",
+            lockdownViaRsd: true
         ) { client in
             let path = "PublicStaging/\(bundleId)/app.ipa"
             try path.withCString { pathPtr in
@@ -871,7 +1121,8 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
             connectRP: afc_client_connect_rsd,
             connectLockdown: afc_client_connect,
             cleanup: afc_client_free,
-            serviceName: "AFC client"
+            serviceName: "AFC client",
+            lockdownViaRsd: true
         ) { client in
             let stagingDir = MinimuxerConstants.pkgPath
             verboseLog("[IdeviceGateway] sendAppBundleAfc() creating directory: \(stagingDir)")
@@ -927,16 +1178,7 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
 
                     let fileData = try Data(contentsOf: fileURL, options: .alwaysMapped)
                     if !fileData.isEmpty {
-                        try fileData.withUnsafeBytes { (buf: UnsafeRawBufferPointer) in
-                            if let baseAddress = buf.baseAddress?.assumingMemoryBound(to: UInt8.self) {
-                                let writeErr = afc_file_write(fileHandle, baseAddress, fileData.count)
-                                if let writeErr = writeErr {
-                                    let msg = self.getErrorMessage(from: writeErr)
-                                    defer { idevice_error_free(writeErr) }
-                                    throw IdeviceGatewayError(.serviceError, reason: "Failed to write to AFC file \(remoteItemPath): \(msg)")
-                                }
-                            }
-                        }
+                        try self.afcWriteChunked(fileHandle: fileHandle, data: fileData, label: remoteItemPath)
                     }
                 }
             }
@@ -951,7 +1193,8 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
             connectRP: installation_proxy_connect_rsd,
             connectLockdown: installation_proxy_connect,
             cleanup: installation_proxy_client_free,
-            serviceName: "instproxy"
+            serviceName: "instproxy",
+            lockdownViaRsd: true
         ) { client in
             let path = "\(MinimuxerConstants.pkgPath)/\(bundleId)/\(appName)"
             try path.withCString { pathPtr in
@@ -978,7 +1221,8 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
             connectRP: installation_proxy_connect_rsd,
             connectLockdown: installation_proxy_connect,
             cleanup: installation_proxy_client_free,
-            serviceName: "instproxy"
+            serviceName: "instproxy",
+            lockdownViaRsd: true
         ) { client in
             var outResult: UnsafeMutableRawPointer? = nil
             var outLen: Int = 0
@@ -1198,7 +1442,10 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
         let port = try startDebugserverService()
         let debugProxyClient = try connectDebugProxy(port: port)
         defer { debug_proxy_free(debugProxyClient) }
+        try launchUnderDebugProxy(client: debugProxyClient, container: container, bundlePath: bundlePath)
+    }
 
+    private func launchUnderDebugProxy(client debugProxyClient: OpaquePointer, container: String, bundlePath: String) throws {
         verboseLog("[IdeviceGateway] launchAppPre17() configuring debug proxy workspace")
         try self.sendDebugProxyCommand(client: debugProxyClient, name: "QSetMaxPacketSize", args: ["\(MinimuxerConstants.maxPacketSize)"])
         try self.sendDebugProxyCommand(client: debugProxyClient, name: "QSetWorkingDir", args: [container])
@@ -1231,7 +1478,19 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
         debugLog("[IdeviceGateway] debugApp() called, appId: \(appId), mode: .\(pairingFileType)")
         try verifyInitialized()
 
-        if pairingFileType == .lockdown {
+        if pairingFileType == .lockdown, isDirectEndpoint {
+            // Ann (2026-12-26): classic debugserver is
+            // closed on iOS 17+; launch inside the RSD
+            // tunnel with the same GDB commands.
+            let (container, bundlePath, _) = try getAppPaths(appId: appId)
+            try performWithLockdownRsdService(
+                connect: debug_proxy_connect_rsd,
+                cleanup: debug_proxy_free,
+                serviceName: "debug proxy"
+            ) { client in
+                try self.launchUnderDebugProxy(client: client, container: container, bundlePath: bundlePath)
+            }
+        } else if pairingFileType == .lockdown {
             verboseLog("[IdeviceGateway] debugApp() attempting legacy lockdownd debugserver via launchAppPre17")
             try launchAppPre17(appId: appId)
         } else {
@@ -1270,7 +1529,18 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
     private func syncDebugProcess(pid: UInt32) throws {
         debugLog("[IdeviceGateway] debugProcess() called, pid: \(pid), mode: .\(pairingFileType)")
         try verifyInitialized()
-        if pairingFileType == .rppairing {
+        if pairingFileType == .lockdown, isDirectEndpoint {
+            try performWithLockdownRsdService(
+                connect: debug_proxy_connect_rsd,
+                cleanup: debug_proxy_free,
+                serviceName: "debug proxy"
+            ) { client in
+                let commands = [("vAttach;\(String(format: "%x", pid))", [String]()), ("D", [String]())]
+                for (name, args) in commands {
+                    try self.sendDebugProxyCommand(client: client, name: name, args: args)
+                }
+            }
+        } else if pairingFileType == .rppairing {
             try performWithService(
                 connect: debug_proxy_connect_rsd,
                 cleanup: debug_proxy_free,
@@ -1293,7 +1563,8 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
             connectRP: misagent_connect_rsd,
             connectLockdown: misagent_connect,
             cleanup: misagent_client_free,
-            serviceName: "misagent"
+            serviceName: "misagent",
+            lockdownViaRsd: true
         ) { client in
             var outProfiles: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>? = nil
             var outProfilesLen: UnsafeMutablePointer<Int>? = nil
@@ -1379,6 +1650,13 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
             try mountPersonalizedDdiRsd(image: image, trustcache: trustcache, manifest: manifest)
             return
         }
+        if isDirectEndpoint {
+            // Ann (2026-12-26): direct DDI mount inside
+            // the RSD tunnel, same entry as RP; the
+            // hand-written classic mount/TSS is deleted.
+            try mountPersonalizedDdiDirectRsd(image: image, trustcache: trustcache, manifest: manifest)
+            return
+        }
 
         try mountPersonalizedDdiIdevice(image: image, trustcache: trustcache, manifest: manifest)
     }
@@ -1434,6 +1712,59 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
                             throw IdeviceGatewayError(.serviceError, reason: "Failed to mount personalized DDI, error: (\(msg))")
                         }
                         debugLog("[IdeviceGateway] mountPersonalizedDdiRsd() mount succeeded")
+                    }
+                }
+            }
+        }
+    }
+
+    private func mountPersonalizedDdiDirectRsd(image: Data, trustcache: Data, manifest: Data) throws {
+        var chipID: UInt64 = 0
+        try performWithLockdownRsdService(
+            connect: lockdownd_connect_rsd,
+            cleanup: { lockdownd_client_free($0) },
+            serviceName: "lockdownd"
+        ) { lockdownClient in
+            var plistVal: plist_t? = nil
+            let valErr = lockdownd_get_value(lockdownClient, "UniqueChipID", nil, &plistVal)
+            if let valErr = valErr {
+                defer { idevice_error_free(valErr) }
+                throw IdeviceGatewayError(.serviceError, reason: "Failed to get UniqueChipID")
+            }
+            if let plistVal = plistVal {
+                defer { plist_free(plistVal) }
+                plist_get_uint_val(plistVal, &chipID)
+            }
+        }
+        guard chipID != 0 else {
+            throw IdeviceGatewayError(.serviceError, reason: "UniqueChipID was empty")
+        }
+        try performWithLockdownRsdTunnel(serviceName: "image mounter") { adapter, handshake in
+            var mounterClient: OpaquePointer? = nil
+            if let connectErr = image_mounter_connect_rsd(adapter, handshake, &mounterClient) {
+                let msg = getErrorMessage(from: connectErr)
+                defer { safeFreeError(connectErr) }
+                throw IdeviceGatewayError(.serviceError, reason: "Failed to connect to image mounter over RSD, error: (\(msg))")
+            }
+            guard let mounterClient = mounterClient else {
+                throw IdeviceGatewayError(.noConnection)
+            }
+            defer { image_mounter_free(mounterClient) }
+            try image.withUnsafeBytes { imgBuf in
+                try trustcache.withUnsafeBytes { tcBuf in
+                    try manifest.withUnsafeBytes { manBuf in
+                        let mountErr = image_mounter_mount_personalized_rsd(
+                            mounterClient, adapter, handshake,
+                            imgBuf.bindMemory(to: UInt8.self).baseAddress, image.count,
+                            tcBuf.bindMemory(to: UInt8.self).baseAddress, trustcache.count,
+                            manBuf.bindMemory(to: UInt8.self).baseAddress, manifest.count,
+                            nil, chipID)
+                        if let mountErr = mountErr {
+                            let msg = getErrorMessage(from: mountErr)
+                            defer { idevice_error_free(mountErr) }
+                            throw IdeviceGatewayError(.serviceError, reason: "Failed to mount personalized DDI, error: (\(msg))")
+                        }
+                        debugLog("[IdeviceGateway] direct RSD: DDI mount succeeded")
                     }
                 }
             }
@@ -1611,7 +1942,8 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
             connectRP: image_mounter_connect_rsd,
             connectLockdown: image_mounter_connect,
             cleanup: image_mounter_free,
-            serviceName: "image mounter"
+            serviceName: "image mounter",
+            lockdownViaRsd: true
         ) { client in
             try isDeveloperDiskImageMounted(mounterClient: client)
         }
@@ -1684,7 +2016,8 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
             connectRP: image_mounter_connect_rsd,
             connectLockdown: image_mounter_connect,
             cleanup: image_mounter_free,
-            serviceName: "image mounter"
+            serviceName: "image mounter",
+            lockdownViaRsd: true
         ) { client in
             // 1. Upload
             try image.withUnsafeBytes { imgBuf in
@@ -2125,7 +2458,8 @@ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI, @uncheck
             connectRP: house_arrest_client_connect_rsd,
             connectLockdown: house_arrest_client_connect,
             cleanup: { _ in }, // no need to free, house_arrest takes ownership of the pointer
-            serviceName: "house_arrest"
+            serviceName: "house_arrest",
+            lockdownViaRsd: true
         ) { client in
             verboseLog("[IdeviceGateway] startHouseArrestAfc() calling house_arrest_vend_container")
             let err = bundleId.withCString { bundleIdPtr in

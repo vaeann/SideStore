@@ -9,16 +9,14 @@
 //  git.hiwiki.org mirror list on any network (28 KB)
 //  when the last fetch is over 4 hours old; cached
 //  list, then five built-ins, when it cannot be fetched.
-//  Only the five fastest mirrors are shown, for manual
-//  picking; the pick is remembered while it stays in
-//  the five (back to the first when it falls out).
-//  Manual 测速 tests every mirror in the list (256 KB each)
-//  and re-picks the five fastest measured; dead ones
-//  are marked 暂不可用 and stay out of the five, and a
-//  pick outside the new five falls back to the fastest.
-//  Downloads use the pick, rotate to the next of the
-//  five only on failure or a stall (never for being
-//  slow), and go direct when all five fail.
+//  All mirrors are shown for manual picking; the pick
+//  is remembered. Manual 测速 tests the current pick
+//  (1/5/10 MB, timed from the first byte), or from the
+//  pick downward through the list when 连续测速 is on;
+//  each result re-sorts the list at once, dead ones are
+//  marked 暂不可用. Downloads use the pick, rotate to
+//  the next only on failure or a stall (never for being
+//  slow), and go direct when all fail.
 //  Needs device testing.
 //
 import Foundation
@@ -93,13 +91,6 @@ struct GitHubProxyEntry: Codable, Identifiable, Equatable, Sendable
         }
     }
 
-    /// The five shown for manual picking: fastest
-    /// measured after a test, fastest published before
-    /// one; dead mirrors never enter (Ann 2026-12-25).
-    static func fastestFive(_ entries: [GitHubProxyEntry]) -> [GitHubProxyEntry]
-    {
-        Array(sorted(entries).filter { $0.reachable != false }.prefix(5))
-    }
 }
 
 /// One download candidate: a mirror, or direct (base nil).
@@ -119,6 +110,8 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
         static let entries = "GitHubProxyEntries"
         static let lastFetchTime = "GitHubProxyLastFetchTime"
         static let selectedBase = "GitHubProxyCurrentBase"
+        static let probeSizeMB = "GitHubProxyProbeSizeMB"
+        static let continuousTest = "GitHubProxyContinuousTest"
     }
 
     private static let listURL = URL(string: "https://git.hiwiki.org/data/mirror-speeds.json")!
@@ -138,6 +131,9 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
     @Published private(set) var selectedBase: String?
     @Published private(set) var isRefreshingList = false
     @Published private(set) var isMeasuringSpeed = false
+    @Published private(set) var probeSizeMB: Int
+    @Published private(set) var continuousTest: Bool
+    @Published private(set) var testingBase: String?
     var isTesting: Bool { isRefreshingList || isMeasuringSpeed }
 
     /// In-flight list refresh / manual test, so turning
@@ -159,25 +155,21 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
             Self.loadEntries(key: Keys.entries)
                 ?? Self.builtInEntries)
         self.selectedBase = defaults.string(forKey: Keys.selectedBase)
+        let size = defaults.integer(forKey: Keys.probeSizeMB)
+        self.probeSizeMB = [1, 5, 10].contains(size) ? size : 5
+        self.continuousTest = defaults.bool(forKey: Keys.continuousTest)
     }
 
-    /// The five fastest shown for manual picking.
-    var fastestFive: [GitHubProxyEntry]
-    {
-        GitHubProxyEntry.fastestFive(entries)
-    }
-
-    /// The manual pick while it stays in the five;
-    /// the first of the five when there is no pick or
-    /// it fell out of the five (Ann 2026-12-25).
+    /// The manual pick; the first reachable mirror
+    /// when there is no pick or it left the list.
     var currentEntry: GitHubProxyEntry?
     {
         if let selectedBase,
-           let picked = fastestFive.first(where: { $0.base == selectedBase })
+           let picked = entries.first(where: { $0.base == selectedBase })
         {
             return picked
         }
-        return fastestFive.first
+        return entries.first { $0.reachable != false }
     }
 
     // MARK: - Settings actions
@@ -201,12 +193,24 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
             refreshTask = nil
             isRefreshingList = false
             isMeasuringSpeed = false
+            testingBase = nil
         }
     }
 
-    /// Manual pick from the five; remembered until the
-    /// user picks another or a speed test re-picks the
-    /// five without it (Ann 2026-12-25).
+    @MainActor func setProbeSizeMB(_ size: Int)
+    {
+        probeSizeMB = size
+        UserDefaults.standard.set(size, forKey: Keys.probeSizeMB)
+    }
+
+    @MainActor func setContinuousTest(_ on: Bool)
+    {
+        continuousTest = on
+        UserDefaults.standard.set(on, forKey: Keys.continuousTest)
+    }
+
+    /// Manual pick; remembered until the user picks
+    /// another or it leaves the list.
     @MainActor func select(_ entry: GitHubProxyEntry)
     {
         Self.defaultsLock.withLock {
@@ -251,42 +255,80 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
         let last = UserDefaults.standard.double(forKey: Keys.lastFetchTime)
         if Date().timeIntervalSince1970 - last >= Self.cooldown
         {
-            startRefresh(measureSpeed: false)
+            startRefresh()
         }
     }
 
-    /// Manual 测速: re-fetch the list, test every
-    /// mirror in it, re-pick the five fastest measured.
+    /// Manual 测速: test the current pick; with
+    /// 连续测速 on, continue downward through the
+    /// list. Each result re-sorts at once, the pick
+    /// stays (Ann 2026-12-26).
     @MainActor func testManually()
     {
-        startRefresh(measureSpeed: true)
-    }
-
-    @MainActor private func startRefresh(measureSpeed: Bool)
-    {
-        guard isEnabled, !isTesting else { return }
-        isRefreshingList = true
-        isMeasuringSpeed = measureSpeed
+        guard isEnabled, !isTesting, let current = currentEntry else { return }
+        let ordered = entries
+        let start = ordered.firstIndex { $0.base == current.base } ?? 0
+        let queue = continuousTest ? Array(ordered[start...]) : [current]
+        isMeasuringSpeed = true
         refreshGeneration += 1
         let generation = refreshGeneration
-        refreshTask = Task { await refresh(measureSpeed: measureSpeed,
+        let sizeMB = probeSizeMB
+        refreshTask = Task { await measure(queue, sizeMB: sizeMB,
                                            generation: generation) }
     }
 
-    @MainActor private func refresh(measureSpeed: Bool, generation: Int) async
+    @MainActor private func measure(_ queue: [GitHubProxyEntry],
+                                    sizeMB: Int, generation: Int) async
+    {
+        defer {
+            if generation == refreshGeneration
+            {
+                isMeasuringSpeed = false
+                testingBase = nil
+                refreshTask = nil
+            }
+        }
+        for entry in queue
+        {
+            guard isEnabled, !Task.isCancelled,
+                  generation == refreshGeneration else { return }
+            testingBase = entry.base
+            let measured = await Self.measureSpeed(entry, sizeMB: sizeMB)
+            guard isEnabled, !Task.isCancelled,
+                  generation == refreshGeneration else { return }
+            Self.defaultsLock.withLock {
+                if let index = entries.firstIndex(where: { $0.base == measured.base })
+                {
+                    entries[index] = measured
+                }
+                entries = GitHubProxyEntry.sorted(entries)
+                persistState()
+            }
+        }
+    }
+
+    @MainActor private func startRefresh()
+    {
+        guard isEnabled, !isTesting else { return }
+        isRefreshingList = true
+        refreshGeneration += 1
+        let generation = refreshGeneration
+        refreshTask = Task { await refresh(generation: generation) }
+    }
+
+    @MainActor private func refresh(generation: Int) async
     {
         defer {
             if generation == refreshGeneration
             {
                 isRefreshingList = false
-                isMeasuringSpeed = false
                 refreshTask = nil
             }
         }
 
         let fetched = await Self.fetchList()
         guard !Task.isCancelled, generation == refreshGeneration else { return }
-        if fetched == nil, !measureSpeed
+        if fetched == nil
         {
             // List fetch failed: keep the current list
             // as-is. The 4 hours still apply, so a dead
@@ -295,22 +337,7 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
                                       forKey: Keys.lastFetchTime)
             return
         }
-        // A speed test with no fresh list tests the
-        // current entries.
-        var list = fetched ?? entries
-
-        if measureSpeed
-        {
-            // Test every mirror with stale verdicts
-            // stripped (Ann 2026-12-25).
-            let stripped = list.map { entry -> GitHubProxyEntry in
-                var entry = entry
-                entry.measuredSpeedMBs = nil
-                entry.reachable = nil
-                return entry
-            }
-            list = await Self.measureAllSpeeds(stripped)
-        }
+        guard let list = fetched else { return }
 
         // Switched off / cancelled mid-refresh: results
         // do not apply.
@@ -319,22 +346,13 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
 
         Self.defaultsLock.withLock {
             entries = GitHubProxyEntry.sorted(list)
-            let five = fastestFive
-            // A pick outside the five falls back to the
-            // first, after a list update and after a
-            // speed test alike (Ann 2026-12-25).
-            if !five.contains(where: { $0.base == selectedBase })
+            if !entries.contains(where: { $0.base == selectedBase })
             {
-                selectedBase = five.first?.base
+                selectedBase = entries.first { $0.reachable != false }?.base
             }
             persistState()
-            if fetched != nil
-            {
-                // A speed test that could not fetch the
-                // list does not start the 4-hour cooldown.
-                UserDefaults.standard.set(Date().timeIntervalSince1970,
-                                          forKey: Keys.lastFetchTime)
-            }
+            UserDefaults.standard.set(Date().timeIntervalSince1970,
+                                      forKey: Keys.lastFetchTime)
         }
         debugLog("[GitHubProxy] list refreshed: \(entries.count) mirrors, current \(currentEntry?.base ?? "none")")
     }
@@ -342,7 +360,7 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
     private nonisolated static func fetchList() async -> [GitHubProxyEntry]?
     {
         var request = URLRequest(url: listURL)
-        request.timeoutInterval = 10
+        request.timeoutInterval = 30
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let payload = try? JSONDecoder().decode(ListPayload.self, from: data)
@@ -374,38 +392,27 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
         var mirrors: [Mirror]
     }
 
-    /// Manual speed test: download 256 KB through every
-    /// mirror in the list (Ann 2026-12-25), one at a
-    /// time so probes do not share bandwidth and skew
-    /// the ranking. The Range request plus cutting the
-    /// stream at 256 KB keeps a mirror that ignores
-    /// Range from sending the whole IPA.
-    private nonisolated static func measureAllSpeeds(_ list: [GitHubProxyEntry]) async -> [GitHubProxyEntry]
-    {
-        var measured: [GitHubProxyEntry] = []
-        for entry in list
-        {
-            if Task.isCancelled { break }
-            measured.append(await Self.measureSpeed(entry))
-        }
-        return measured
-    }
-
-    private nonisolated static func measureSpeed(_ entry: GitHubProxyEntry) async -> GitHubProxyEntry
+    /// Manual speed test: download the chosen size
+    /// (1/5/10 MB) through one mirror, timed from the
+    /// first byte so connection time stays out
+    /// (Ann 2026-12-26). The Range request plus cutting
+    /// the stream at the target keeps a mirror that
+    /// ignores Range from sending the whole IPA.
+    private nonisolated static func measureSpeed(_ entry: GitHubProxyEntry,
+                                                 sizeMB: Int) async -> GitHubProxyEntry
     {
         var result = entry
         result.measuredSpeedMBs = nil
         result.reachable = false
         guard let url = entry.proxiedURL(for: probeURL) else { return result }
-        let targetBytes = 256 * 1024
+        let targetBytes = sizeMB * 1024 * 1024
         var request = URLRequest(url: url)
         request.setValue("bytes=0-\(targetBytes - 1)", forHTTPHeaderField: "Range")
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
-        request.timeoutInterval = 10
+        request.timeoutInterval = 30
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 10
-        configuration.timeoutIntervalForResource = 10
-        let start = CFAbsoluteTimeGetCurrent()
+        configuration.timeoutIntervalForRequest = 30
+        configuration.timeoutIntervalForResource = 30
         // Count received data chunks, not bytes: byte-by-
         // byte counting throttles the probe itself.
         let probe = SpeedProbeDelegate(targetBytes: targetBytes)
@@ -420,12 +427,11 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
             probe.cancel(session: probeSession)
         }
         probeSession.invalidateAndCancel()
-        // Only a full 256 KB counts as a measurement;
+        // Only a full download counts as a measurement;
         // a mirror that cuts off early is unreachable.
-        guard let received, received >= targetBytes else { return result }
-        let elapsed = max(CFAbsoluteTimeGetCurrent() - start, 0.001)
+        guard let received, received.total >= targetBytes else { return result }
         result.reachable = true
-        result.measuredSpeedMBs = Double(received) / elapsed / 1_000_000
+        result.measuredSpeedMBs = Double(received.bytes) / received.elapsed / 1_000_000
         return result
     }
 
@@ -449,14 +455,16 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
                 && header != Data([0x50, 0x4B, 0x03, 0x04])
         }
         private var cancelled = false
-        private var continuation: CheckedContinuation<Int?, Never>?
+        private var continuation: CheckedContinuation<(bytes: Int, total: Int, elapsed: TimeInterval)?, Never>?
+        private var firstByteTime: TimeInterval?
+        private var firstChunkBytes = 0
 
         init(targetBytes: Int)
         {
             self.targetBytes = targetBytes
         }
 
-        func run(session: URLSession, request: URLRequest) async -> Int?
+        func run(session: URLSession, request: URLRequest) async -> (bytes: Int, total: Int, elapsed: TimeInterval)?
         {
             await withCheckedContinuation { continuation in
                 let alreadyCancelled = lock.withLock { () -> Bool in
@@ -481,9 +489,9 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
             finish(nil)
         }
 
-        private func finish(_ value: Int?)
+        private func finish(_ value: (bytes: Int, total: Int, elapsed: TimeInterval)?)
         {
-            let continuation = lock.withLock { () -> CheckedContinuation<Int?, Never>? in
+            let continuation = lock.withLock { () -> CheckedContinuation<(bytes: Int, total: Int, elapsed: TimeInterval)?, Never>? in
                 defer { self.continuation = nil }
                 return self.continuation
             }
@@ -510,6 +518,11 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
                         didReceive data: Data)
         {
             let verdict = lock.withLock { () -> (total: Int, badHeader: Bool) in
+                if firstByteTime == nil
+                {
+                    firstByteTime = CFAbsoluteTimeGetCurrent()
+                    firstChunkBytes = data.count
+                }
                 received += data.count
                 if header.count < 4
                 {
@@ -519,8 +532,7 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
             }
             if verdict.badHeader
             {
-                // Not an IPA: mark unreachable, keep it
-                // out of the five.
+                // Not an IPA: mark unreachable.
                 dataTask.cancel()
                 finish(nil)
                 return
@@ -528,7 +540,18 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
             if verdict.total >= targetBytes
             {
                 dataTask.cancel()
-                finish(verdict.total)
+                finish(measured())
+            }
+        }
+
+        /// Bytes after the first chunk over the time
+        /// since the first byte arrived.
+        private func measured() -> (bytes: Int, total: Int, elapsed: TimeInterval)?
+        {
+            lock.withLock {
+                guard let firstByteTime else { return nil }
+                let elapsed = max(CFAbsoluteTimeGetCurrent() - firstByteTime, 0.001)
+                return (bytes: max(received - firstChunkBytes, 0), total: received, elapsed: elapsed)
             }
         }
 
@@ -537,10 +560,8 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
         {
             if error == nil
             {
-                let verdict = lock.withLock {
-                    (total: received, badHeader: hasBadHeader)
-                }
-                finish(verdict.badHeader ? nil : verdict.total)
+                let bad = lock.withLock { hasBadHeader }
+                finish(bad ? nil : measured())
             }
             else
             {
@@ -565,7 +586,7 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
     /// The download plan, or nil when the feature is
     /// off / the link is not GitHub (direct, exactly as
     /// before). The manual pick first, then the rest
-    /// of the five, then direct (Ann 2026-12-25).
+    /// in order, then direct.
     /// Snapshot at download start; mid-download changes
     /// do not apply.
     nonisolated static func candidatePlan(for url: URL) -> [GitHubProxyCandidate]?
@@ -582,12 +603,13 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
         else { return nil }
 
         let entries = snapshot.stored ?? builtInEntries
-        let five = GitHubProxyEntry.fastestFive(entries)
-        var ordered = five
+        var ordered = GitHubProxyEntry.sorted(entries)
+            .filter { $0.reachable != false }
         if let selected = snapshot.selected,
-           let picked = five.first(where: { $0.base == selected })
+           let picked = GitHubProxyEntry.sorted(entries)
+               .first(where: { $0.base == selected })
         {
-            ordered = [picked] + five.filter { $0.base != selected }
+            ordered = [picked] + ordered.filter { $0.base != selected }
         }
         let candidates = ordered.compactMap { entry in
             entry.proxiedURL(for: url).map {
@@ -667,7 +689,8 @@ private func detailParts(for entry: GitHubProxyEntry) -> [String]
     return parts
 }
 
-/// The five fastest mirrors; tap one to pick it.
+/// All mirrors; tap one to pick it. Top section:
+/// probe size, continuous test, test button.
 struct GitHubProxyListView: View
 {
     @ObservedObject var manager = GitHubProxyManager.shared
@@ -677,7 +700,27 @@ struct GitHubProxyListView: View
         {
             Section
             {
-                ForEach(manager.fastestFive)
+                Picker("测速大小", selection: Binding(
+                    get: { manager.probeSizeMB },
+                    set: { manager.setProbeSizeMB($0) }))
+                {
+                    Text("1MB").tag(1)
+                    Text("5MB").tag(5)
+                    Text("10MB").tag(10)
+                }
+                .pickerStyle(.segmented)
+                Toggle("连续测速", isOn: Binding(
+                    get: { manager.continuousTest },
+                    set: { manager.setContinuousTest($0) }))
+                SwiftUI.Button("测速")
+                {
+                    manager.testManually()
+                }
+                .disabled(manager.isTesting)
+            }
+            Section
+            {
+                ForEach(manager.entries)
                 { entry in
                     SwiftUI.Button
                     {
@@ -689,17 +732,28 @@ struct GitHubProxyListView: View
                             Text(entry.name)
                                 .foregroundStyle(.primary)
                             Spacer()
-                            Text(detailParts(for: entry).joined(separator: " · "))
+                            Text(detail(for: entry))
                                 .font(.subheadline)
                                 .foregroundColor(.secondary)
                         }
                     }
                 }
-            } footer: {
-                Text("只显示最快的 5 个镜像，点一个选用。启动和打开开关时检查更新，列表超过 4 小时就更新，点测速测全部镜像后重新选最快的 5 个。下载连不上或卡住时换下一个，5 个全挂就直连。")
             }
         }
         .navigationTitle("GitHub镜像")
+    }
+
+    private func detail(for entry: GitHubProxyEntry) -> String
+    {
+        if manager.testingBase == entry.base
+        {
+            return "测速中…"
+        }
+        if entry.reachable == false
+        {
+            return "暂不可用"
+        }
+        return detailParts(for: entry).joined(separator: " · ")
     }
 
     private func checkmark(visible: Bool) -> some View

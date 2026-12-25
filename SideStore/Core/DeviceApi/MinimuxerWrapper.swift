@@ -353,9 +353,9 @@ func minimuxerStop() async throws {
     #endif
 }
 
-/// Ann (2026-12-25): direct-mode work runs in
-/// DirectLockdownClient, not minimuxer (its second
-/// connection is closed by the system on device). A
+/// Ann (2026-12-26): direct-mode work runs in the
+/// gateway's CoreDeviceProxy RSD tunnel (classic
+/// 62078 services are closed by iOS 17.4+). A
 /// direct failure exits direct mode and retries once on
 /// the loopback path: suppress direct so beginIfNeeded
 /// opens the loopback instead of re-entering direct,
@@ -449,7 +449,12 @@ func installProvisioningProfiles(_ profileData: Data) async throws {
     debugLog("[SideStore] installProvisioningProfiles(profileData) invoked")
     try await directOrLoopback("installProvisioningProfiles",
         direct: { source in
-            try await DirectLockdownClient.installProvisioningProfile(profileData, source: source)
+            // Ann (2026-12-26): misagent runs inside a
+            // CoreDeviceProxy RSD tunnel built by the
+            // gateway from the direct endpoint; classic
+            // 62078 misagent is closed by iOS 17.4+.
+            debugLog("[SideStore] installProvisioningProfiles：直连 RSD 隧道（源 \(source)）")
+            try await minimuxer.core.installProvisioningProfile(profile: profileData)
         },
         loopback: {
             try await withRemotePairingRetry {
@@ -469,7 +474,8 @@ func removeProvisioningProfile(_ id: String) async throws {
     // loopback only when direct truly fails.
     try await directOrLoopback("removeProvisioningProfile",
         direct: { source in
-            try await DirectLockdownClient.removeProvisioningProfile(id: id, source: source)
+            debugLog("[SideStore] removeProvisioningProfile：直连 RSD 隧道（源 \(source)）")
+            try await minimuxer.core.removeProvisioningProfile(id: id)
         },
         loopback: {
             try await withRemotePairingRetry {
@@ -487,7 +493,8 @@ func removeApp(_ bundleId: String) async throws {
     debugLog("[SideStore] removeApp(bundleId) invoked")
     try await directOrLoopback("removeApp",
         direct: { source in
-            try await DirectLockdownClient.removeApp(bundleId: bundleId, source: source)
+            debugLog("[SideStore] removeApp：直连 RSD 隧道（源 \(source)）")
+            try await minimuxer.core.removeApp(bundleId: bundleId)
         },
         loopback: {
             try await withRemotePairingRetry {
@@ -505,7 +512,8 @@ func sendIpaAfc(_ bundleId: String, _ rawBytes: Data) async throws {
     debugLog("[SideStore] sendIpaAfc(bundleId, rawBytes) invoked")
     try await directOrLoopback("sendIpaAfc",
         direct: { source in
-            try await DirectLockdownClient.sendIpa(bundleId: bundleId, data: rawBytes, source: source)
+            debugLog("[SideStore] sendIpaAfc：直连 RSD 隧道（源 \(source)）")
+            try await minimuxer.core.sendIpaAfc(bundleId: bundleId, ipaBytes: rawBytes)
         },
         loopback: {
             try await withRemotePairingRetry {
@@ -523,7 +531,8 @@ func sendAppBundleAfc(_ bundleId: String, at appURL: URL) async throws {
     debugLog("[SideStore] sendAppBundleAfc(bundleId, appURL) invoked")
     try await directOrLoopback("sendAppBundleAfc",
         direct: { source in
-            try await DirectLockdownClient.sendAppBundle(bundleId: bundleId, appURL: appURL, source: source)
+            debugLog("[SideStore] sendAppBundleAfc：直连 RSD 隧道（源 \(source)）")
+            try await minimuxer.core.sendAppBundleAfc(bundleId: bundleId, appURL: appURL)
         },
         loopback: {
             try await withRemotePairingRetry {
@@ -541,9 +550,8 @@ func installIPA(_ bundleId: String) async throws {
     debugLog("[SideStore] installIPA(bundleId) invoked")
     try await directOrLoopback("installIPA",
         direct: { source in
-            try await DirectLockdownClient.installPackage(
-                path: "PublicStaging/\(bundleId)/app.ipa", source: source,
-                isSelfReinstall: bundleId.isAltStoreAppID)
+            debugLog("[SideStore] installIPA：直连 RSD 隧道（源 \(source)）")
+            try await minimuxer.core.installIpa(bundleId: bundleId)
         },
         loopback: {
             try await withRemotePairingRetry {
@@ -561,9 +569,8 @@ func installAppBundle(_ bundleId: String, appName: String) async throws {
     debugLog("[SideStore] installAppBundle(bundleId, appName) invoked")
     try await directOrLoopback("installAppBundle",
         direct: { source in
-            try await DirectLockdownClient.installPackage(
-                path: "PublicStaging/\(bundleId)/\(appName)", source: source,
-                isSelfReinstall: bundleId.isAltStoreAppID)
+            debugLog("[SideStore] installAppBundle：直连 RSD 隧道（源 \(source)）")
+            try await minimuxer.core.installAppBundle(bundleId: bundleId, appName: appName)
         },
         loopback: {
             try await withRemotePairingRetry {
@@ -632,7 +639,9 @@ func debugApp(_ appId: String) async throws {
     debugLog("[SideStore] debugApp(appId) invoked")
     try await directOrLoopback("debugApp",
         direct: { source in
-            try await DirectLockdownClient.debugApp(appId: appId, source: source)
+            if Task.isCancelled { throw CancellationError() }
+            debugLog("[SideStore] debugApp：直连 RSD 隧道（源 \(source)）")
+            try await minimuxer.core.debugApp(appId: appId)
         },
         loopback: {
             try await withRemotePairingRetry {
@@ -662,7 +671,9 @@ func attachDebugger(_ pid: UInt32) async throws {
     debugLog("[SideStore] attachDebugger(pid) invoked")
     try await directOrLoopback("attachDebugger",
         direct: { source in
-            try await DirectLockdownClient.attachDebugger(pid: pid, source: source)
+            if Task.isCancelled { throw CancellationError() }
+            debugLog("[SideStore] attachDebugger：直连 RSD 隧道（源 \(source)）")
+            try await minimuxer.core.attachDebugger(pid: pid)
         },
         loopback: {
             try await withRemotePairingRetry {
@@ -693,7 +704,8 @@ func dumpProfiles(_ docsPath: String, mode: ProfileDumpMode = .zip) async throws
     debugLog("[SideStore] dumpProfiles(docsPath) invoked")
     return try await directOrLoopback("dumpProfiles",
         direct: { source in
-            try await DirectLockdownClient.dumpProfiles(docsPath: docsPath, mode: mode, source: source)
+            debugLog("[SideStore] dumpProfiles：直连 RSD 隧道（源 \(source)）")
+            return try await minimuxer.core.dumpProfiles(docsPath: docsPath, mode: mode)
         },
         loopback: {
             try await withRemotePairingRetry {

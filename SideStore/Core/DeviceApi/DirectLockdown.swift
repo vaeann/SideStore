@@ -10,14 +10,11 @@
 //  sourced from the Wi-Fi/bridge address, aimed at
 //  ::ffff:0.0.0.0:62078). If the probe answers, direct
 //  mode is live: minimuxer's endpoint is pointed at this
-//  device (::ffff:<ip>) with the Lockdown record for the
-//  calls that still go through it (fetchUDID), and the
-//  actual refresh/install work runs in
-//  DirectLockdownClient — pointing minimuxer at the device
-//  for the work itself proved broken on device
-//  (2026-12-25, its misagent connection is closed).
-//  Any failure restores the loopback path. minimuxer
-//  itself is not modified.
+//  device (::ffff:<ip>) with the Lockdown record, and
+//  the gateway runs refresh/install work inside a
+//  CoreDeviceProxy RSD tunnel (Ann 2026-12-26: classic
+//  62078 services are closed by iOS 17.4+).
+//  Any failure restores the loopback path.
 //
 
 import Foundation
@@ -151,8 +148,7 @@ enum DirectLockdown {
     static var isActive: Bool { activeEndpoint != nil }
 
     /// Source address (Wi-Fi/bridge IPv4) while direct mode
-    /// is live: DirectLockdownClient binds every socket to
-    /// it. Nil when not in direct mode.
+    /// is live. Nil when not in direct mode.
     static var activeSource: String? {
         guard let endpoint = activeEndpoint, endpoint.hasPrefix("::ffff:") else { return nil }
         return String(endpoint.dropFirst("::ffff:".count))

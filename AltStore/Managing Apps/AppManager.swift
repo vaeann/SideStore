@@ -499,12 +499,27 @@ final class AppManager: ObservableObject, @unchecked Sendable
             .install(app),
             handler: pipelineHandler,
             dbContext: dbContext,
-            completionHandler: { result in
-                if case .success(let installedApp) = result,
-                   UserDefaults.standard.isAutoLaunchAppAfterInstallEnabled,
-                   installedApp.bundleIdentifier != StoreApp.altstoreAppID {
-                    Task { @MainActor in
-                        UIApplication.shared.open(installedApp.openAppURL)
+            completionHandler: { [weak presentingViewController] result in
+                if case .success(let installedApp) = result {
+                    // Ann (2026-12-26): install success gets
+                    // the same green pill as refresh, first
+                    // install and overwrite alike; failure
+                    // keeps its error toast/card only.
+                    if let presentingViewController {
+                        Task { @MainActor in
+                            let toastView = ToastView(text: "安装完成", detailText: nil)
+                            toastView.pillStyle = true
+                            toastView.presentationEdge = .top
+                            toastView.edgeOffset = UIOffset(horizontal: 15, vertical: 56)
+                            toastView.backgroundColor = .systemGreen
+                            toastView.show(in: presentingViewController.view, duration: 3)
+                        }
+                    }
+                    if UserDefaults.standard.isAutoLaunchAppAfterInstallEnabled,
+                       installedApp.bundleIdentifier != StoreApp.altstoreAppID {
+                        Task { @MainActor in
+                            UIApplication.shared.open(installedApp.openAppURL)
+                        }
                     }
                 }
                 completionHandler(result)

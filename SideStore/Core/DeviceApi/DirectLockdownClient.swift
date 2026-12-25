@@ -20,9 +20,12 @@
 //  already probed and picked the source address; the record
 //  is read from the Lockdown pairing file), the connection
 //  layer is Swift over the OpenSSL already linked through
-//  minimuxer, and every socket uses the shape siboot V
-//  proved on device: IPv4-mapped IPv6, bound to lo0, sourced
-//  from the Wi-Fi/bridge address, aimed at ::ffff:0.0.0.0.
+//  minimuxer, and every socket uses Gnoix's shape
+//  (Ann 2026-12-26): IPv4-mapped IPv6 aimed at
+//  ::ffff:<Wi-Fi/bridge address>, no lo0 binding, no
+//  source binding. The siboot V shape (bound to lo0,
+//  sourced from that address, aimed at ::ffff:0.0.0.0)
+//  was closed by afc/misagent on device.
 //  Needs proper testing on device.
 //
 
@@ -97,8 +100,7 @@ final class DirectConnection {
         }
     }
 
-    init(source: String, port: Int, stage: String, timeout: TimeInterval = 6,
-         destination: String = "0.0.0.0") throws {
+    init(source: String, port: Int, stage: String, timeout: TimeInterval = 6) throws {
         self.stage = stage
         let sock = socket(AF_INET6, SOCK_STREAM, 0)
         guard sock >= 0 else {
@@ -113,35 +115,16 @@ final class DirectConnection {
 
         var v6only: Int32 = 0
         setsockopt(sock, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, socklen_t(MemoryLayout<Int32>.size))
-        // IPV6_BOUND_IF (125 on Darwin): out through lo0 so a
-        // VPN in the way (Surge) never sees this connection.
-        var loIndex = if_nametoindex("lo0")
-        if setsockopt(sock, IPPROTO_IPV6, 125, &loIndex, socklen_t(MemoryLayout<UInt32>.size)) != 0 {
-            debugLog("[DirectClient] \(stage) BOUND_IF lo0 失败 errno=\(errno)")
-        }
         var noSigPipe: Int32 = 1
         setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
-
-        var bindAddr = sockaddr_in6()
-        bindAddr.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
-        bindAddr.sin6_family = sa_family_t(AF_INET6)
-        guard inet_pton(AF_INET6, "::ffff:\(source)", &bindAddr.sin6_addr) == 1 else {
-            throw directError(stage, "源地址无效 \(source)")
-        }
-        let bindRc = withUnsafePointer(to: &bindAddr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                bind(sock, $0, socklen_t(MemoryLayout<sockaddr_in6>.size))
-            }
-        }
-        guard bindRc == 0 else {
-            throw directError(stage, "bind ::ffff:\(source) 失败 errno=\(errno)")
-        }
 
         var dest = sockaddr_in6()
         dest.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
         dest.sin6_family = sa_family_t(AF_INET6)
         dest.sin6_port = UInt16(port).bigEndian
-        inet_pton(AF_INET6, "::ffff:\(destination)", &dest.sin6_addr)
+        guard inet_pton(AF_INET6, "::ffff:\(source)", &dest.sin6_addr) == 1 else {
+            throw directError(stage, "目的地址无效 \(source)")
+        }
 
         let flags = fcntl(sock, F_GETFL, 0)
         _ = fcntl(sock, F_SETFL, flags | O_NONBLOCK)
@@ -175,7 +158,7 @@ final class DirectConnection {
 
         fd = sock
         ok = true
-        debugLog("[DirectClient] \(stage) 已连上端口 \(port)（源 \(source)，目的 \(destination)，绑 lo0）")
+        debugLog("[DirectClient] \(stage) 已连上端口 \(port)（目的 ::ffff:\(source)）")
     }
 
     deinit { close() }
@@ -452,9 +435,6 @@ private final class DirectSession {
     private let hostKey: Data
     private let lockdown: DirectConnection
     private var sessionID: String?
-    private let escrowBag: Data?
-    private var heartbeat: DirectConnection?
-    private var heartbeatStopped = false
 
     init(source: String) throws {
         self.source = source
@@ -466,8 +446,6 @@ private final class DirectSession {
         }
         hostCert = cert
         hostKey = key
-        escrowBag = record["EscrowBag"] as? Data
-
         let conn = try DirectConnection(source: source, port: 62078, stage: "lockdownd")
         lockdown = conn
         do {
@@ -511,38 +489,7 @@ private final class DirectSession {
         return resp["Value"]
     }
 
-    /// Heartbeat (siboot V classic session): answer
-    /// Marco with Polo on its own thread until close.
-    func startHeartbeat(destination: String) throws {
-        let conn = try service("com.apple.mobile.heartbeat", destination: destination)
-        heartbeat = conn
-        debugLog("[DirectClient] heartbeat 已开（目的 \(destination)）")
-        Thread.detachNewThread { [weak self] in
-            while let self, !self.heartbeatStopped {
-                do {
-                    let msg = try conn.receivePlist(timeout: 45)
-                    if msg["Command"] as? String == "SleepyTime" {
-                        debugLog("[DirectClient] heartbeat 收到 SleepyTime，结束")
-                        return
-                    }
-                    if msg["Interval"] != nil || msg["Command"] as? String == "Marco" {
-                        try conn.sendPlist(["Command": "Polo"])
-                        debugLog("[DirectClient] heartbeat Marco 已回 Polo")
-                    }
-                } catch {
-                    if !self.heartbeatStopped {
-                        debugLog("[DirectClient] heartbeat 结束：\(error)")
-                    }
-                    return
-                }
-            }
-        }
-    }
-
     func close() {
-        heartbeatStopped = true
-        heartbeat?.close()
-        heartbeat = nil
         if let sessionID {
             _ = try? lockdown.request(
                 ["Label": "SideStore", "Request": "StopSession", "SessionID": sessionID], timeout: 4)
@@ -554,26 +501,16 @@ private final class DirectSession {
 
     /// StartService on the lockdown session, then a fresh
     /// direct connection to the service port (TLS when
-    /// lockdownd says so). This second connection is the one
-    /// minimuxer lost; here it is bound like the first.
-    func service(_ name: String, destination: String = "0.0.0.0",
-                 withEscrowBag: Bool = false) throws -> DirectConnection {
-        var req: [String: Any] = ["Label": "SideStore", "Request": "StartService", "Service": name]
-        if withEscrowBag {
-            guard let escrowBag, !escrowBag.isEmpty else {
-                throw directError("StartService \(name)", "记录里没有 EscrowBag")
-            }
-            req["EscrowBag"] = escrowBag
-            debugLog("[DirectClient] StartService \(name) 带 EscrowBag \(escrowBag.count) 字节")
-        }
+    /// lockdownd says so), Gnoix shape like the first.
+    func service(_ name: String) throws -> DirectConnection {
+        let req: [String: Any] = ["Label": "SideStore", "Request": "StartService", "Service": name]
         let resp = try lockdown.request(req)
         guard let port = resp["Port"] as? Int else {
             throw directError("StartService \(name)", "没返回端口 \(resp)")
         }
         let enableSSL = resp["EnableServiceSSL"] as? Bool ?? false
         debugLog("[DirectClient] StartService \(name) 端口=\(port) EnableSSL=\(enableSSL)")
-        let conn = try DirectConnection(source: source, port: port, stage: name,
-                                        destination: destination)
+        let conn = try DirectConnection(source: source, port: port, stage: name)
         if enableSSL {
             do {
                 try conn.upgradeToTLS(hostCert: hostCert, hostKey: hostKey)
@@ -756,37 +693,17 @@ enum DirectLockdownClient {
         }
     }
 
-    /// misagent three variants in order (Ann 2026-12-26):
-    /// 1 destination = source address (Gnoix shape),
-    /// 2 plus heartbeat (siboot V), 3 plus EscrowBag
-    /// (idevice). Each variant a fresh session; the log
-    /// names the variant that worked. Other services
-    /// keep the proven 0.0.0.0 shape.
+    /// misagent direct (Ann 2026-12-26): Gnoix shape,
+    /// same as every other service. Install / remove /
+    /// export all send through here.
     private static func misagentRequest(source: String, timeout: TimeInterval,
                                         _ body: [String: Any]) throws -> [String: Any] {
-        var lastError: Error?
-        for variant in 1...3 {
-            do {
-                debugLog("[DirectClient] misagent 变体 \(variant) 开始")
-                let session = try DirectSession(source: source)
-                defer { session.close() }
-                if variant >= 2 {
-                    try session.startHeartbeat(destination: source)
-                }
-                let mis = try session.service("com.apple.misagent",
-                                              destination: source,
-                                              withEscrowBag: variant >= 3)
-                defer { mis.close() }
-                try mis.sendPlist(body)
-                let resp = try mis.receivePlist(timeout: timeout)
-                debugLog("[DirectClient] misagent 变体 \(variant) 通")
-                return resp
-            } catch {
-                debugLog("[DirectClient] misagent 变体 \(variant) 失败：\(error)")
-                lastError = error
-            }
-        }
-        throw lastError ?? directError("misagent", "三变体全失败")
+        let session = try DirectSession(source: source)
+        defer { session.close() }
+        let mis = try session.service("com.apple.misagent")
+        defer { mis.close() }
+        try mis.sendPlist(body)
+        return try mis.receivePlist(timeout: timeout)
     }
 
     static func installProvisioningProfile(_ profileData: Data, source: String) async throws {

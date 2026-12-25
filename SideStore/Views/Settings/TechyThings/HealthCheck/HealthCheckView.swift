@@ -101,7 +101,11 @@ struct HealthCheckView: View {
                 // reads true on Wi-Fi and cellular alike. The
                 // IPSec row stays local-VPN-only: it is a
                 // legacy-pairing concern of that mode.
-                if viewModel.connectionMode == .localVPN {
+                // Ann (2026-12-26): direct mode draws neither
+                // loopback row. directSatisfied is seeded
+                // from the last probe, so this is decided on
+                // the first frame, not after the check lands.
+                if viewModel.directSatisfied != true && viewModel.connectionMode == .localVPN {
                     DependencyRow(
                         title: "VPN Tunnel (utun)",
                         subtitle: viewModel.vpnSatisfied == nil ? "Unverified" : (viewModel.isUTunAvailable ? "Connected" : "Disconnected"),
@@ -109,7 +113,7 @@ struct HealthCheckView: View {
                     )
                 }
                 
-                if viewModel.connectionMode == .localVPN && !viewModel.isRPPairing {
+                if viewModel.directSatisfied != true && viewModel.connectionMode == .localVPN && !viewModel.isRPPairing {
                     if #available(iOS 26.4, *) {
                         DependencyRow(
                             title: "IPSec/IKEv2 Tunnel",

@@ -99,6 +99,22 @@ enum DirectLockdown {
     static func invalidateStatusCache() {
         lock.lock(); _cachedStatus = nil; lock.unlock()
     }
+    /// Last probed status without probing again (Ann
+    /// 2026-12-26): the My Apps indicator already
+    /// evaluated direct support, so the health page
+    /// opens in that mode instead of drawing loopback
+    /// rows that vanish when its own probe lands.
+    /// Nil when never probed or the source addresses
+    /// changed since (stale mode). Age is not checked:
+    /// the page refreshes in the background and only a
+    /// real mode change adds/removes rows.
+    static var lastKnownStatus: DirectLockdownStatus? {
+        lock.lock()
+        let cached = _cachedStatus
+        lock.unlock()
+        guard let cached, cached.sources == sourceAddresses() else { return nil }
+        return cached.status
+    }
     /// Operation entry (Pipeline run / safe* wrapper).
     static func beginUse() {
         lock.lock(); _operationCount += 1; lock.unlock()

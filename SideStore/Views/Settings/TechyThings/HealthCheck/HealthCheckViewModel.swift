@@ -71,6 +71,32 @@ final class HealthCheckViewModel: ObservableObject {
     /// Only the newest pass may update the page.
     private var passGeneration = 0
 
+    init() {
+        // Ann (2026-12-26): open in the mode the My
+        // Apps indicator already knows. Seeding the
+        // connection mode (was hardcoded .localVPN),
+        // pairing kind and last probed direct status
+        // means the first frame draws only this mode's
+        // rows; the background pass then fills in
+        // statuses without rows appearing/vanishing.
+        // Rows only change if the mode really changed.
+        let config = ConnectionConfig.shared
+        connectionMode = config.useLocalVPN ? .localVPN : .remoteServer
+        tunnelIfaceIp = config.formattedTunnelIface
+        tunnelPeerIp = config.formattedTunnelPeer
+        overrideTunnelPeerIp = config.overrideTunnelPeerIp
+        overrideTunnelPeerEffective = config.overrideTunnelPeerReachable
+        remoteServerIp = config.remoteServerIp
+        isRPPairing = minimuxer.core.pairingFileType == .rppairing
+        if let known = DirectLockdown.lastKnownStatus {
+            directStatusText = known.healthText
+            directSatisfied = known.isSupported
+            if case .supported(let source) = known {
+                directSourceAddress = source
+            }
+        }
+    }
+
     struct HealthCheckMetrics {
         let connectionMode: DeviceConnectionMode
         let wifi: Bool

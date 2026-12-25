@@ -103,7 +103,11 @@ final class DirectConnection {
             throw directError(stage, "socket 失败 errno=\(errno)")
         }
         var ok = false
-        defer { if !ok { close(sock) } }
+        defer {
+            if !ok {
+                close(sock)
+            }
+        }
 
         var v6only: Int32 = 0
         setsockopt(sock, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, socklen_t(MemoryLayout<Int32>.size))
@@ -893,11 +897,10 @@ enum DirectLockdownClient {
         }
     }
 
-    /// misagent CopyAll, written out exactly like
-    /// minimuxer's dumpProfiles (Profiles/<UUID>.mobileprovision
-    /// + .plist; zip mode zips the folder, here via
-    /// NSFileCoordinator .forUploading since ZIPFoundation
-    /// is minimuxer's dependency, not the app target's).
+    // misagent CopyAll, written out exactly like the
+    // minimuxer dumpProfiles (Profiles folder, one
+    // mobileprovision plus plist per profile; zip mode
+    // zips the folder via NSFileCoordinator forUploading).
     static func dumpProfiles(docsPath: String, mode: ProfileDumpMode, source: String) async throws -> String {
         try await run {
             debugLog("[DirectClient] 直连导出描述文件到 \(docsPath)，源 \(source)")

@@ -59,6 +59,8 @@ final class HealthCheckViewModel: ObservableObject {
     @Published var pairingSatisfied: Bool? = nil
     @Published var ddiSatisfied: Bool? = nil
     
+    @Published var directStatusText = "检测中…"
+    @Published var directSatisfied: Bool? = nil
     @Published var isRefreshing = false
     @Published var minimuxerReadyResult: Result<Bool, MinimuxerError>? = nil
     @Published var availableInterfaces: [LocalInterfaceInfo] = []
@@ -169,6 +171,14 @@ final class HealthCheckViewModel: ObservableObject {
         )
     }
 
+    /// 免回环直连 row only: real probe, async, so a
+    /// slow/unreachable probe never drags the page.
+    func refreshDirectStatus() async {
+        let status = await DirectLockdown.evaluateAsync()
+        self.directStatusText = status.healthText
+        self.directSatisfied = status.isSupported
+    }
+
     /// Manual re-check for the page's refresh button
     /// (Ann 2026-12-05): one full diagnostic pass, the
     /// same pass the page opens with.
@@ -176,12 +186,16 @@ final class HealthCheckViewModel: ObservableObject {
     func refresh() async {
         self.isRefreshing = true
         defer { self.isRefreshing = false }
+        Task { await self.refreshDirectStatus() }
         let metrics = await self.fetchMetrics()
         let status = self.computeStatuses(metrics)
         self.updateUI(metrics: metrics, status: status)
     }
 
     func observeMetrics() async {
+        // Direct probe runs alongside: the row shows
+        // 检测中… until it lands, the page never waits.
+        Task { await self.refreshDirectStatus() }
         // Perform initial diagnostics load
         let initialMetrics = await self.fetchMetrics()
         let initialStatus = self.computeStatuses(initialMetrics)
@@ -200,6 +214,7 @@ final class HealthCheckViewModel: ObservableObject {
             group.addTask {
                 for await _ in minimuxerStatusPublisher.values {
                     guard !Task.isCancelled else { break }
+                    Task { await self.refreshDirectStatus() }
                     let metrics = await self.fetchMetrics()
                     let status = self.computeStatuses(metrics)
                     await self.updateUI(metrics: metrics, status: status)
@@ -231,6 +246,11 @@ final class HealthCheckViewModel: ObservableObject {
         // ping to the endpoint proves it. A tunnel
         // that cannot be verified is unknown
         // (orange); no tunnel is unhealthy.
+        // Ann (2026-12-25): direct supported is healthy
+        // even with no loopback tunnel.
+        if await DirectLockdown.evaluateAsync().isSupported {
+            return true
+        }
         let interfaces = minimuxer.network.activeInterfaces
         if interfaces.contains(where: { $0.ip.hasPrefix("10.7.") }) {
             return true

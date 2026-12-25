@@ -263,7 +263,7 @@ struct PairingFileManagementView: View {
             Image(systemName: proto == .rppairing ? "bolt.horizontal.circle.fill" : "lock.shield.fill")
                 .foregroundColor(proto == .rppairing ? .cyan : .green)
 
-            Text(proto == .rppairing ? "Remote Pairing File" : "Lockdown Pairing File")
+            Text(proto == .rppairing ? "RemotePairing 记录" : "Lockdown 记录")
                 .foregroundColor(.primary)
 
             Spacer()
@@ -293,7 +293,7 @@ struct PairingFileManagementView: View {
             Image(systemName: proto == .rppairing ? "bolt.horizontal.circle" : "lock.shield")
                 .foregroundColor(.secondary)
 
-            Text(proto == .rppairing ? "Remote Pairing File" : "Lockdown Pairing File")
+            Text(proto == .rppairing ? "RemotePairing 记录" : "Lockdown 记录")
                 .foregroundColor(.secondary)
 
             Spacer()

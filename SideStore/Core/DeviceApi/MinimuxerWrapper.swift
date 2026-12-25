@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import UIKit
 import Network
 import Minimuxer
 import MinimuxerCommon
@@ -187,11 +188,13 @@ func bindConnectionConfig() async {
         setTunnelPeerSubnetMask: { value in Task { @MainActor in config.tunnelPeerSubnetMask = value } },
         setTunnelPeerReachable: { value in Task { @MainActor in config.tunnelPeerReachable = value } },
         setTunnelIfaceSubnetMask: { value in Task { @MainActor in config.tunnelIfaceSubnetMask = value } },
-        getRemoteServerIp: { config.remoteServerIp },
+        // Ann (2026-12-25): direct mode points the endpoint
+        // at this device itself; user config is untouched.
+        getRemoteServerIp: { DirectLockdown.activeEndpoint ?? config.remoteServerIp },
         setRemoteReachable: { value in Task { @MainActor in config.remoteReachable = value } },
         getOverrideTunnelPeerIp: { config.overrideTunnelPeerIp },
         setOverrideTunnelPeerReachable: { value in Task { @MainActor in config.overrideTunnelPeerReachable = value } },
-        getConnectionMode: { config.useLocalVPN ? .localVPN : .remoteServer },
+        getConnectionMode: { DirectLockdown.isActive ? .remoteServer : (config.useLocalVPN ? .localVPN : .remoteServer) },
         resolveServicePort: { failed in
             guard UserDefaults.standard.isAutoRetryRemotePairingPortEnabled else {
                 return failed
@@ -223,7 +226,9 @@ public func isMinimuxerReady() async -> Result<Bool, MinimuxerError> {
     // tunnel the readiness check waits out a tunnel
     // failure and the heal re-bind loops it. Report
     // not-ready immediately.
-    guard minimuxer.network.activeInterfaces.contains(where: { $0.ip.hasPrefix("10.7.") }) || minimuxer.network.isUTunAvailable else {
+    // Ann (2026-12-25): direct mode needs no loopback
+    // interface; its endpoint is this device itself.
+    guard DirectLockdown.isActive || minimuxer.network.activeInterfaces.contains(where: { $0.ip.hasPrefix("10.7.") }) || minimuxer.network.isUTunAvailable else {
         return .failure(.noVPN(NSLocalizedString("Loopback is not connected", comment: "")))
     }
     let isEnabled = CellularRefreshManager.shared.isEnabled
@@ -253,6 +258,15 @@ public func isMinimuxerReady() async -> Result<Bool, MinimuxerError> {
 }
 
 public func ensureMinimuxerReady() async throws {
+    // Ann (2026-12-25): loopback-free direct first, no
+    // switch and no version check. Supported -> direct;
+    // anything else falls through to the loopback path
+    // below unchanged. Hotspot shortcut only in foreground.
+    let allowHotspotShortcut = await MainActor.run { UIApplication.shared.applicationState == .active }
+    if await DirectLockdown.activateIfPossible(allowHotspotShortcut: allowHotspotShortcut) {
+        debugLog("[SideStore] ensureMinimuxerReady: 免回环直连就绪")
+        return
+    }
     if CellularRefreshManager.shared.isEnabled && UserDefaults.standard.enableEMPforWireguard {
         throw OperationError.invalidVPN(
             reason: "WireGuard VPN is not supported with Cellular Refresh because iOS pauses the WireGuard tunnel when cellular data is toggled off."
@@ -449,8 +463,16 @@ func fetchUDID(forceLive: Bool = false) async throws -> String {
 
 @discardableResult
 func safeFetchUDID(forceLive: Bool = false) async throws -> String {
-    try await ensureMinimuxerReady()
-    return try await fetchUDID(forceLive: forceLive)
+    DirectLockdown.beginUse()
+    do {
+        try await ensureMinimuxerReady()
+        let result = try await fetchUDID(forceLive: forceLive)
+        await DirectLockdown.endUse()
+        return result
+    } catch {
+        await DirectLockdown.endUse()
+        throw error
+    }
 }
 
 func debugApp(_ appId: String) async throws {
@@ -466,8 +488,15 @@ func debugApp(_ appId: String) async throws {
 }
 
 func safeDebugApp(_ appId: String) async throws {
-    try await ensureMinimuxerReady()
-    try await debugApp(appId)
+    DirectLockdown.beginUse()
+    do {
+        try await ensureMinimuxerReady()
+        try await debugApp(appId)
+        await DirectLockdown.endUse()
+    } catch {
+        await DirectLockdown.endUse()
+        throw error
+    }
 }
 
 func attachDebugger(_ pid: UInt32) async throws {
@@ -483,8 +512,15 @@ func attachDebugger(_ pid: UInt32) async throws {
 }
 
 func safeAttachDebugger(_ pid: UInt32) async throws {
-    try await ensureMinimuxerReady()
-    try await attachDebugger(pid)
+    DirectLockdown.beginUse()
+    do {
+        try await ensureMinimuxerReady()
+        try await attachDebugger(pid)
+        await DirectLockdown.endUse()
+    } catch {
+        await DirectLockdown.endUse()
+        throw error
+    }
 }
 
 func dumpProfiles(_ docsPath: String, mode: ProfileDumpMode = .zip) async throws -> String {
@@ -501,8 +537,16 @@ func dumpProfiles(_ docsPath: String, mode: ProfileDumpMode = .zip) async throws
 }
 
 func safeDumpProfiles(_ docsPath: String, mode: ProfileDumpMode = .zip) async throws -> String {
-    try await ensureMinimuxerReady()
-    return try await dumpProfiles(docsPath, mode: mode)
+    DirectLockdown.beginUse()
+    do {
+        try await ensureMinimuxerReady()
+        let result = try await dumpProfiles(docsPath, mode: mode)
+        await DirectLockdown.endUse()
+        return result
+    } catch {
+        await DirectLockdown.endUse()
+        throw error
+    }
 }
 
 func minimuxerSetLogging(_ enabled: Bool) {

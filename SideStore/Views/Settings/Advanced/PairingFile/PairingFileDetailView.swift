@@ -63,9 +63,9 @@ struct PairingFileDetailView: View {
     private var titleText: String {
         switch mode {
         case .rppairing:
-            return "Remote Pairing File"
+            return "RemotePairing 记录"
         case .lockdown:
-            return "Lockdown Pairing File"
+            return "Lockdown 记录"
         case .unknown:
             return "Pairing File"
         }

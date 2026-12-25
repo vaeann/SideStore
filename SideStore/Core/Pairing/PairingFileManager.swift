@@ -216,6 +216,7 @@ final class PairingFileManager: NSObject {
             try? fm.removeItem(at: destinationURL)
         }
         try contents.write(to: destinationURL, atomically: true, encoding: .utf8)
+        DirectLockdown.invalidateStatusCache()
         debugLog("[PairingFile] Saved \(parsed.mode.rawValue) pairing file to: \(destinationURL.path)")
         UserDefaults.standard.isPairingReset = false
         return parsed
@@ -252,6 +253,7 @@ final class PairingFileManager: NSObject {
         if mode == persistedActiveProtocol {
             persistedActiveProtocol = nil
         }
+        DirectLockdown.invalidateStatusCache()
     }
 
     func resetAllPairingFiles() {
@@ -269,6 +271,7 @@ final class PairingFileManager: NSObject {
         }
         UserDefaults.standard.isPairingReset = true
         persistedActiveProtocol = nil
+        DirectLockdown.invalidateStatusCache()
         debugLog("[PairingFile] Reset all pairing files.")
     }
 }

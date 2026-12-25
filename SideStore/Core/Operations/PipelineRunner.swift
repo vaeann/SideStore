@@ -139,13 +139,18 @@ final class PipelineRunner: Sendable
         let loopbackStarted = (CellularRefreshManager.shared.isCellularMode || deferLoopback)
             ? false
             : try await LocalDevVPNLoopbackManager.shared.beginIfNeeded()
+        // Direct-mode lease counted per Pipeline run,
+        // not per ensureMinimuxerReady call inside it.
+        DirectLockdown.beginUse()
         do {
             let result = try await performInternal(operations, handler: handler, group: group)
+            await DirectLockdown.endUse()
             if loopbackStarted || group.loopbackStartedByPipeline {
                 await LocalDevVPNLoopbackManager.shared.endIfNeeded()
             }
             return result
         } catch {
+            await DirectLockdown.endUse()
             if loopbackStarted || group.loopbackStartedByPipeline {
                 await LocalDevVPNLoopbackManager.shared.endIfNeeded()
             }
@@ -263,14 +268,15 @@ final class PipelineRunner: Sendable
         group.isCellularRefreshGroup = isCellularRefreshGroup
         debugLog("[PipelineRunner] Configured pipeline for \(operationsCount) operation(s): isCellularRefreshGroup = \(isCellularRefreshGroup) (isCellularMode = \(CellularRefreshManager.shared.isCellularMode))")
 
-        // run the operation pipeline
-        try await withThrowingTaskGroup(of: Void.self) { taskGroup in
-            for operation in operations {
-                taskGroup.addTask {
-                    try await self.performOperation(for: operation, handler: handler, group: group, operationsCount: operationsCount)
-                }
-            }
-            while let _ = try await taskGroup.next() {}
+        // Ann (2026-12-25): batch runs one by one, not
+        // in parallel. The first operation may pause on
+        // the manual-hotspot prompt; the rest queue
+        // behind it and follow its choice (hotspot on ->
+        // address exists, no second prompt; cancelled ->
+        // the 10-minute hotspot-attempt interval blocks
+        // a repeat prompt), so no shared-choice state.
+        for operation in operations {
+            try await self.performOperation(for: operation, handler: handler, group: group, operationsCount: operationsCount)
         }
 
         // Run standalone batch profile injection if cellular refresh group with at least 2 operations

@@ -106,6 +106,13 @@ struct HealthCheckView: View {
                     }
                 }
                 
+                // Ann (2026-12-25): loopback-free direct row.
+                DependencyRow(
+                    title: "免回环直连",
+                    subtitle: viewModel.directStatusText,
+                    isSatisfied: viewModel.directSatisfied
+                )
+
                 DependencyRow(
                     title: "Pairing file",
                     subtitle: viewModel.isPairingFileVerified ? "Verified" : (viewModel.isPairingFileLoaded ? "Loaded" : "Unverified"),

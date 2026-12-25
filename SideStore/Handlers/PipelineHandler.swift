@@ -721,45 +721,22 @@ struct AppIDCustomizationView: View
         }
     }
 
-    // Liquid Glass capsules on iOS 26+, plain
-    // split bar below that (Ann 2026-12-21).
-    @ViewBuilder
     private var actionButtons: some View
     {
-        if #available(iOS 26.0, *) {
-            HStack(spacing: 12) {
-                SwiftUI.Button("取消") { onCancel() }
-                    .foregroundColor(theme)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
-                    .buttonStyle(.glass)
-                SwiftUI.Button("安装") { onConfirm(selectedBaseID) }
-                    .fontWeight(.semibold)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
-                    .buttonStyle(.glassProminent)
-                    .tint(theme)
-                    .disabled(choice == .reuse && reused == nil)
-            }
-            .padding(.horizontal, 18)
-            .padding(.top, 14)
-            .padding(.bottom, 16)
-        } else {
-            divider
-            HStack(spacing: 0) {
-                SwiftUI.Button("取消") { onCancel() }
-                    .foregroundColor(theme)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
-                SwiftUI.Divider().frame(height: 24)
-                SwiftUI.Button("安装") { onConfirm(selectedBaseID) }
-                    .font(.body.weight(.semibold))
-                    .foregroundColor(theme)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
-                    .disabled(choice == .reuse && reused == nil)
-                    .opacity(choice == .reuse && reused == nil ? 0.4 : 1)
-            }
+        divider
+        HStack(spacing: 0) {
+            SwiftUI.Button("取消") { onCancel() }
+                .foregroundColor(theme)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+            SwiftUI.Divider().frame(height: 24)
+            SwiftUI.Button("安装") { onConfirm(selectedBaseID) }
+                .font(.body.weight(.semibold))
+                .foregroundColor(theme)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .disabled(choice == .reuse && reused == nil)
+                .opacity(choice == .reuse && reused == nil ? 0.4 : 1)
         }
     }
 

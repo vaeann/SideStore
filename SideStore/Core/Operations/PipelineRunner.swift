@@ -419,7 +419,8 @@ final class PipelineRunner: Sendable
             // the package, so no cached bundle exists. The
             // running app IS that bundle; read it directly.
             if context.targetAppBundle == nil,
-               app.resignedBundleIdentifier == Bundle.main.bundleIdentifier {
+               app.resignedBundleIdentifier.isAltStoreAppID
+                || app.bundleIdentifier.isAltStoreAppID {
                 context.targetAppBundle = ALTApplication(fileURL: Bundle.main.bundleURL)
             }
         }

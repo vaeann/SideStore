@@ -331,6 +331,14 @@ public final class CellularRefreshManager: @unchecked Sendable {
     public func turnOffDataIfNeeded(addOnDelay: TimeInterval = 0) async -> Bool {
         guard isSupported && isEnabled else { return false }
         guard !didTurnOffData else { return false }
+        // Ann (2026-12-25): direct mode live (Wi-Fi or
+        // hotspot bridge) needs no data toggle; turning
+        // cellular data off would kill the hotspot
+        // bridge the direct connection rides on.
+        guard !DirectLockdown.isActive else {
+            debugLog("[CellularRefreshManager] Direct mode live, skipping turnOff shortcut.")
+            return false
+        }
 
         // If Wi-Fi is active, skip running cellular toggle shortcuts
         guard !minimuxer.network.isWifiSatisfied else {
@@ -541,6 +549,20 @@ public final class LocalDevVPNLoopbackManager: @unchecked Sendable {
     public func beginIfNeeded(timeout: TimeInterval = 15) async throws -> Bool {
         guard isEnabled else { return false }
         guard !didStartLoopback else { return false }
+        // Ann (2026-12-25): direct first. This jump ran
+        // before ensureMinimuxerReady's direct probe, so
+        // install/refresh opened the loopback shortcut
+        // even when direct was supported (health page
+        // said 支持, install still jumped). Direct live
+        // -> no loopback to start; ensureMinimuxerReady
+        // re-enters activateIfPossible and finds it
+        // already active. Hotspot shortcut only in
+        // foreground, same as ensureMinimuxerReady.
+        let allowHotspotShortcut = await MainActor.run { UIApplication.shared.applicationState == .active }
+        if await DirectLockdown.activateIfPossible(allowHotspotShortcut: allowHotspotShortcut) {
+            debugLog("[LocalDevVPNLoopback] Direct mode live; not opening loopback.")
+            return false
+        }
         if isLoopbackTunnelUp {
             debugLog("[LocalDevVPNLoopback] Tunnel already up; leaving it as-is.")
             return false

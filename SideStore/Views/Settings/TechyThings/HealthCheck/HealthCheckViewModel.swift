@@ -61,9 +61,15 @@ final class HealthCheckViewModel: ObservableObject {
     
     @Published var directStatusText = "检测中…"
     @Published var directSatisfied: Bool? = nil
+    @Published var directSourceAddress: String? = nil
     @Published var isRefreshing = false
     @Published var minimuxerReadyResult: Result<Bool, MinimuxerError>? = nil
     @Published var availableInterfaces: [LocalInterfaceInfo] = []
+    /// Pass counter (Ann 2026-12-26): status updates
+    /// start overlapping passes; an older pass landing
+    /// last overwrote a mounted DDI with not-mounted.
+    /// Only the newest pass may update the page.
+    private var passGeneration = 0
 
     struct HealthCheckMetrics {
         let connectionMode: DeviceConnectionMode
@@ -179,12 +185,28 @@ final class HealthCheckViewModel: ObservableObject {
         )
     }
 
+    @MainActor
+    private func nextPassGeneration() -> Int {
+        passGeneration += 1
+        return passGeneration
+    }
+
+    @MainActor
+    private func isCurrentPass(_ generation: Int) -> Bool {
+        generation == passGeneration
+    }
+
     /// 免回环直连 row only: real probe, async, so a
     /// slow/unreachable probe never drags the page.
     func refreshDirectStatus() async {
         let status = await DirectLockdown.evaluateAsync()
         self.directStatusText = status.healthText
         self.directSatisfied = status.isSupported
+        if case .supported(let source) = status {
+            self.directSourceAddress = source
+        } else {
+            self.directSourceAddress = nil
+        }
     }
 
     /// Manual re-check for the page's refresh button
@@ -195,7 +217,10 @@ final class HealthCheckViewModel: ObservableObject {
         self.isRefreshing = true
         defer { self.isRefreshing = false }
         Task { await self.refreshDirectStatus() }
+        passGeneration += 1
+        let generation = passGeneration
         let metrics = await self.fetchMetrics()
+        guard generation == passGeneration else { return }
         let status = self.computeStatuses(metrics)
         self.updateUI(metrics: metrics, status: status)
     }
@@ -205,9 +230,13 @@ final class HealthCheckViewModel: ObservableObject {
         // 检测中… until it lands, the page never waits.
         Task { await self.refreshDirectStatus() }
         // Perform initial diagnostics load
+        passGeneration += 1
+        let initialGeneration = passGeneration
         let initialMetrics = await self.fetchMetrics()
-        let initialStatus = self.computeStatuses(initialMetrics)
-        self.updateUI(metrics: initialMetrics, status: initialStatus)
+        if initialGeneration == passGeneration {
+            let initialStatus = self.computeStatuses(initialMetrics)
+            self.updateUI(metrics: initialMetrics, status: initialStatus)
+        }
         
         await withTaskGroup(of: Void.self) { group in
             // Immediate Network & Interface Updates (Wi-Fi, interfaces, VPN tunnel presence)
@@ -223,7 +252,9 @@ final class HealthCheckViewModel: ObservableObject {
                 for await _ in minimuxerStatusPublisher.values {
                     guard !Task.isCancelled else { break }
                     Task { await self.refreshDirectStatus() }
+                    let generation = await self.nextPassGeneration()
                     let metrics = await self.fetchMetrics()
+                    guard await self.isCurrentPass(generation) else { continue }
                     let status = self.computeStatuses(metrics)
                     await self.updateUI(metrics: metrics, status: status)
                 }

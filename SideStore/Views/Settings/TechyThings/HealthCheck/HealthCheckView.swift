@@ -17,7 +17,20 @@ struct HealthCheckView: View {
             // Section 1: Connection Status Header
             Section {
                 VStack(spacing: 12) {
-                    if let result = viewModel.minimuxerReadyResult {
+                    if viewModel.directSatisfied == true, viewModel.minimuxerReadyResult != nil {
+                        // Ann (2026-12-26): direct supported
+                        // is ready even with no loopback.
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 44))
+                            .foregroundColor(.green)
+                        Text("SideStore Ready")
+                            .font(.title2)
+                            .fontWeight(.bold)
+                        Text("免开回环软件可直连")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(.center)
+                    } else if let result = viewModel.minimuxerReadyResult {
                         switch result {
                         case .success:
                             Image(systemName: "checkmark.circle.fill")
@@ -113,10 +126,13 @@ struct HealthCheckView: View {
                     isSatisfied: viewModel.directSatisfied
                 )
 
+                // Ann (2026-12-26): direct supported proves
+                // the Lockdown record works; loopback
+                // verification cannot run without loopback.
                 DependencyRow(
                     title: "Pairing file",
-                    subtitle: viewModel.isPairingFileVerified ? "Verified" : (viewModel.isPairingFileLoaded ? "Loaded" : "Unverified"),
-                    isSatisfied: viewModel.pairingSatisfied
+                    subtitle: viewModel.directSatisfied == true || viewModel.isPairingFileVerified ? "Verified" : (viewModel.isPairingFileLoaded ? "Loaded" : "Unverified"),
+                    isSatisfied: viewModel.directSatisfied == true ? true : viewModel.pairingSatisfied
                 )
             }
             
@@ -135,11 +151,15 @@ struct HealthCheckView: View {
                 HStack {
                     Text("Connection Mode")
                     Spacer()
-                    Text(viewModel.connectionMode == .localVPN ? "Local VPN" : "Remote Server")
+                    Text(viewModel.directSatisfied == true ? "免回环直连" : (viewModel.connectionMode == .localVPN ? "Local VPN" : "Remote Server"))
                         .foregroundColor(.secondary)
                 }
-                
-                if viewModel.connectionMode == .localVPN {
+
+                if viewModel.directSatisfied == true {
+                    // Ann (2026-12-26): loopback parameters
+                    // are not in use direct; show source only.
+                    ConfigRow(label: "源地址", value: viewModel.directSourceAddress)
+                } else if viewModel.connectionMode == .localVPN {
                     ConfigRow(label: "Tunnel Iface IP", value: viewModel.tunnelIfaceIp)
                     ConfigRow(label: "Tunnel Peer IP", value: viewModel.tunnelPeerIp)
                     ConfigRow(label: "Override Peer IP", value: viewModel.overrideTunnelPeerIp.isEmpty ? nil : viewModel.overrideTunnelPeerIp)

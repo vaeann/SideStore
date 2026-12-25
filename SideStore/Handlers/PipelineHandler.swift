@@ -665,9 +665,9 @@ struct AppIDCustomizationView: View
     {
         VStack(spacing: 0) {
             Text("自定义应用 ID")
-                .font(.headline)
+                .font(.system(size: 20, weight: .semibold))
             Text(headerLine)
-                .font(.caption)
+                .font(.system(size: 13))
                 .foregroundColor(.secondary)
                 .padding(.top, 4)
                 .padding(.bottom, 6)
@@ -727,15 +727,16 @@ struct AppIDCustomizationView: View
         divider
         HStack(spacing: 0) {
             SwiftUI.Button("取消") { onCancel() }
+                .font(.system(size: 18))
                 .foregroundColor(theme)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 25)
+                .padding(.vertical, 16)
             SwiftUI.Divider().frame(height: 24)
             SwiftUI.Button("安装") { onConfirm(selectedBaseID) }
-                .font(.body.weight(.semibold))
+                .font(.system(size: 18, weight: .semibold))
                 .foregroundColor(theme)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 25)
+                .padding(.vertical, 16)
                 .disabled(choice == .reuse && reused == nil)
                 .opacity(choice == .reuse && reused == nil ? 0.4 : 1)
         }
@@ -746,7 +747,7 @@ struct AppIDCustomizationView: View
         VStack(spacing: 0) {
             ZStack {
                 Text("复用 App ID")
-                    .font(.headline)
+                    .font(.system(size: 20, weight: .semibold))
                 HStack {
                     SwiftUI.Button {
                         showingReuse = false

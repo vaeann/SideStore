@@ -1029,8 +1029,8 @@
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/mahee96/RemotePairingKit.git";
 			requirement = {
-				kind = revision;
-				revision = e3f70d16c0c551540a533a39d540e78e5b0a60a8;
+				kind = branch;
+				branch = main;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */

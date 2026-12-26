@@ -363,11 +363,9 @@ enum DirectLockdown {
 
     /// This device's Wi-Fi (en0) / hotspot bridge (bridge*)
     /// IPv4 addresses, bridge last (Wi-Fi first).
-    static func sourceAddresses(log: Bool = true) -> [String] { sourceAddressEntries(log: log).map(\.ip) }
-
-    private static func sourceAddressEntries(log: Bool) -> [(name: String, ip: String)] {
-        var wifi: [(name: String, ip: String)] = []
-        var bridge: [(name: String, ip: String)] = []
+    static func sourceAddresses(log: Bool = true) -> [String] {
+        var wifi: [String] = []
+        var bridge: [String] = []
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddr) == 0, let first = ifaddr else {
             debugLog("[DirectLockdown] getifaddrs 失败 errno=\(errno)")
@@ -386,10 +384,10 @@ enum DirectLockdown {
                                  &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST)
             guard rc == 0 else { continue }
             let ip = String(cString: host)
-            if name == "en0" { wifi.append((name, ip)) } else { bridge.append((name, ip)) }
+            if name == "en0" { wifi.append(ip) } else { bridge.append(ip) }
         }
         let all = wifi + bridge
-        if log { debugLog("[DirectLockdown] 源地址 \(all.map(\.ip))") }
+        if log { debugLog("[DirectLockdown] 源地址 \(all)") }
         return all
     }
 
@@ -459,7 +457,6 @@ enum DirectLockdown {
                 return (e == EPERM || e == EACCES) ? .systemUnsupported : .unreachable
             }
             var writeSet = fd_set()
-            fdZero(&writeSet)
             fdSet(fd, &writeSet)
             var tv = timeval(tv_sec: Int(timeout), tv_usec: 0)
             let sel = select(fd + 1, nil, &writeSet, nil, &tv)
@@ -534,10 +531,6 @@ enum DirectLockdown {
             received += n
         }
         return true
-    }
-
-    private static func fdZero(_ set: inout fd_set) {
-        set = fd_set()
     }
 
     private static func fdSet(_ fd: Int32, _ set: inout fd_set) {
@@ -797,7 +790,6 @@ enum DirectLockdown {
             case .supported, .systemUnsupported:
                 break
             }
-            if isActive { await deactivateLocked(reason: "条件不再满足：\(status.healthText)") }
             return false
         }
         if Task.isCancelled { return false }

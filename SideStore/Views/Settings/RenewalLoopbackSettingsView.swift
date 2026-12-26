@@ -10,6 +10,9 @@
 
 import SwiftUI
 @preconcurrency import UIKit
+#if !os(tvOS)
+import SafariServices
+#endif
 
 struct RenewalLoopbackSettingsView: View
 {
@@ -42,6 +45,7 @@ struct RenewalLoopbackSettingsView: View
 
     @State private var editDialog: EditDialogState? = nil
     @State private var editingValueText: String = ""
+    @State private var showsShortcutGuide: Bool = false
 
     /// Mirrors AppRefreshRow's condition for showing "Disable App Limit".
     private var showsDisableAppLimit: Bool
@@ -147,15 +151,13 @@ struct RenewalLoopbackSettingsView: View
                 // 续签两个快捷指令合并一个入口，打开 GitHub 上的教程页，
                 // 页里分两部分放图片和快捷指令链接，换图换链接只改仓库
                 // 不用重新打包；页面不进 IPA，包里只有这个页面链接。
-                // 页面走 jsDelivr 镜像打开，页里图片是相对路径，会跟着
-                // 同一个镜像加载；后面补图只改仓库页面，不用重新构建，
-                // 镜像缓存更新可能稍有延迟）。
+                // 应用内弹窗打开，不跳 Safari：jsDelivr 把 HTML 当纯文本
+                // 发，打开是页面源码，所以页面走 GitHub Pages 渲染，
+                // 页里图片是相对路径跟着同一站加载；后面补图只改仓库
+                // 页面，不用重新构建）。
                 SwiftUI.Button
                 {
-                    if let url = URL(string: "https://cdn.jsdelivr.net/gh/vaeann/AltSource@main/docs/cellular-loopback/index.html")
-                    {
-                        UIApplication.shared.open(url)
-                    }
+                    self.showsShortcutGuide = true
                 } label: {
                     self.rowLabel("快捷指令下载", "蜂窝回环与后台续签快捷指令")
                 }
@@ -195,6 +197,16 @@ struct RenewalLoopbackSettingsView: View
         .listStyle(.insetGrouped)
         .navigationTitle("续签与回环")
         .tint(Color(uiColor: themeManager.primaryColor))
+        #if !os(tvOS)
+        .sheet(isPresented: self.$showsShortcutGuide)
+        {
+            if let url = URL(string: "https://vaeann.github.io/AltSource/cellular-loopback/")
+            {
+                ShortcutGuideSafariView(url: url, tintColor: themeManager.primaryColor)
+                    .ignoresSafeArea()
+            }
+        }
+        #endif
         .alert(
             editDialog?.title ?? "",
             isPresented: Binding(
@@ -284,3 +296,25 @@ struct RenewalLoopbackSettingsView: View
         turnOffBaseDelayText = String(AppConstants.Shortcuts.defaultTurnOffDataBaseDelay)
     }
 }
+
+#if !os(tvOS)
+/// In-app wrapper for the shortcut guide page, so tapping
+/// 「快捷指令下载」 stays inside SideStore instead of jumping
+/// to Safari. Needs proper testing on device.
+private struct ShortcutGuideSafariView: UIViewControllerRepresentable
+{
+    let url: URL
+    let tintColor: UIColor
+
+    func makeUIViewController(context: Context) -> SFSafariViewController
+    {
+        let viewController = SFSafariViewController(url: self.url)
+        viewController.preferredControlTintColor = self.tintColor
+        return viewController
+    }
+
+    func updateUIViewController(_ uiViewController: SFSafariViewController, context: Context)
+    {
+    }
+}
+#endif

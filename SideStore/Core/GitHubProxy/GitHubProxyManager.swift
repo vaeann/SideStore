@@ -427,9 +427,10 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
             probe.cancel(session: probeSession)
         }
         probeSession.invalidateAndCancel()
-        // Only a full download counts as a measurement;
-        // a mirror that cuts off early is unreachable.
-        guard let received, received.total >= targetBytes else { return result }
+        // A full download counts as a measurement, and
+        // so does the slow cutoff below; a mirror that
+        // cuts off early any other way is unreachable.
+        guard let received, received.total >= targetBytes || received.slow else { return result }
         result.reachable = true
         result.measuredSpeedMBs = Double(received.bytes) / received.elapsed / 1_000_000
         return result
@@ -455,16 +456,19 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
                 && header != Data([0x50, 0x4B, 0x03, 0x04])
         }
         private var cancelled = false
-        private var continuation: CheckedContinuation<(bytes: Int, total: Int, elapsed: TimeInterval)?, Never>?
+        private var continuation: CheckedContinuation<(bytes: Int, total: Int, elapsed: TimeInterval, slow: Bool)?, Never>?
         private var firstByteTime: TimeInterval?
         private var firstChunkBytes = 0
+        private var firstByteTask: Task<Void, Never>?
+        private var slowTask: Task<Void, Never>?
+        private var finished = false
 
         init(targetBytes: Int)
         {
             self.targetBytes = targetBytes
         }
 
-        func run(session: URLSession, request: URLRequest) async -> (bytes: Int, total: Int, elapsed: TimeInterval)?
+        func run(session: URLSession, request: URLRequest) async -> (bytes: Int, total: Int, elapsed: TimeInterval, slow: Bool)?
         {
             await withCheckedContinuation { continuation in
                 let alreadyCancelled = lock.withLock { () -> Bool in
@@ -477,7 +481,23 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
                 }
                 else
                 {
-                    session.dataTask(with: request).resume()
+                    let task = session.dataTask(with: request)
+                    task.resume()
+                    // No first byte within 5 seconds counts
+                    // as unreachable, same cutoff as a
+                    // download that never starts
+                    // (Ann 2026-12-26).
+                    let deadline = Task { [weak self] in
+                        try? await Task.sleep(nanoseconds: 5_000_000_000)
+                        guard let self, !Task.isCancelled else { return }
+                        let noByte = self.lock.withLock { self.firstByteTime == nil && !self.cancelled }
+                        if noByte
+                        {
+                            task.cancel()
+                            self.finish(nil)
+                        }
+                    }
+                    lock.withLock { firstByteTask = deadline }
                 }
             }
         }
@@ -489,12 +509,17 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
             finish(nil)
         }
 
-        private func finish(_ value: (bytes: Int, total: Int, elapsed: TimeInterval)?)
+        private func finish(_ value: (bytes: Int, total: Int, elapsed: TimeInterval, slow: Bool)?)
         {
-            let continuation = lock.withLock { () -> CheckedContinuation<(bytes: Int, total: Int, elapsed: TimeInterval)?, Never>? in
-                defer { self.continuation = nil }
-                return self.continuation
+            let (continuation, deadlines) = lock.withLock { () -> (CheckedContinuation<(bytes: Int, total: Int, elapsed: TimeInterval, slow: Bool)?, Never>?, [Task<Void, Never>?]) in
+                defer
+                {
+                    self.continuation = nil
+                    self.finished = true
+                }
+                return (self.continuation, [self.firstByteTask, self.slowTask])
             }
+            deadlines.forEach { $0?.cancel() }
             continuation?.resume(returning: value)
         }
 
@@ -517,8 +542,9 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
                         didReceive data: Data)
         {
-            let verdict = lock.withLock { () -> (total: Int, badHeader: Bool) in
-                if firstByteTime == nil
+            let verdict = lock.withLock { () -> (total: Int, badHeader: Bool, isFirst: Bool) in
+                let isFirst = firstByteTime == nil
+                if isFirst
                 {
                     firstByteTime = CFAbsoluteTimeGetCurrent()
                     firstChunkBytes = data.count
@@ -528,7 +554,7 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
                 {
                     header.append(data.prefix(4 - header.count))
                 }
-                return (received, hasBadHeader)
+                return (received, hasBadHeader, isFirst)
             }
             if verdict.badHeader
             {
@@ -536,6 +562,32 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
                 dataTask.cancel()
                 finish(nil)
                 return
+            }
+            if verdict.isFirst
+            {
+                // Under 256 KB in the 8 seconds after
+                // the first byte is too slow to use:
+                // stop there and report the measured
+                // speed instead of waiting out the
+                // full size (Ann 2026-12-26). Anything
+                // faster downloads the full chosen
+                // size, so the speed stays accurate.
+                let deadline = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: 8_000_000_000)
+                    guard let self, !Task.isCancelled else { return }
+                    let slow = self.lock.withLock {
+                        !self.cancelled && !self.finished
+                            && self.received < 256 * 1024
+                            && self.header.count == 4
+                            && !self.hasBadHeader
+                    }
+                    if slow
+                    {
+                        dataTask.cancel()
+                        self.finish(self.measured(slow: true))
+                    }
+                }
+                lock.withLock { slowTask = deadline }
             }
             if verdict.total >= targetBytes
             {
@@ -545,13 +597,17 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
         }
 
         /// Bytes after the first chunk over the time
-        /// since the first byte arrived.
-        private func measured() -> (bytes: Int, total: Int, elapsed: TimeInterval)?
+        /// since the first byte arrived. The slow
+        /// cutoff counts every byte received, so a
+        /// mirror that stalls after one chunk still
+        /// reports its real average speed.
+        private func measured(slow: Bool = false) -> (bytes: Int, total: Int, elapsed: TimeInterval, slow: Bool)?
         {
             lock.withLock {
                 guard let firstByteTime else { return nil }
                 let elapsed = max(CFAbsoluteTimeGetCurrent() - firstByteTime, 0.001)
-                return (bytes: max(received - firstChunkBytes, 0), total: received, elapsed: elapsed)
+                let bytes = slow ? received : max(received - firstChunkBytes, 0)
+                return (bytes: bytes, total: received, elapsed: elapsed, slow: slow)
             }
         }
 

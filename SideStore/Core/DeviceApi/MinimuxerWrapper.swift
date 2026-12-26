@@ -217,10 +217,6 @@ func bindConnectionConfig() async {
     await minimuxer.core.bindConnectionConfig(configBinding)
 }
 
-func getDeviceConnectionMode() async -> DeviceConnectionMode {
-    return await minimuxer.core.getConnectionMode()
-}
-
 public func isMinimuxerReady() async -> Result<Bool, MinimuxerError> {
     // Ann (2026-12-11): without a real loopback
     // tunnel the readiness check waits out a tunnel
@@ -316,18 +312,6 @@ extension MinimuxerError {
         default:                                       return .invalidParameters(self.description)
         }
     }
-}
-
-func reinitializePairingData(pairingFile: String) async throws {
-    defer { debugLog("[SideStore] reinitializePairingData(pairingFile) completed") }
-    #if targetEnvironment(simulator)
-    debugLog("[SideStore] reinitializePairingData(pairingFile) is no-op on simulator")
-    #else
-    debugLog("[SideStore] reinitializePairingData(pairingFile) invoked")
-    try await withRemotePairingRetry {
-        try await minimuxer.core.reinitializePairingData(pairingFile: pairingFile)
-    }
-    #endif
 }
 
 func minimuxerStart(_ pairingFile: String, preferred: PairingProtocol? = nil) async throws {
@@ -444,10 +428,12 @@ private func directOrLoopbackLocked<T>(
 /// LocalDevVPN then close cellular data, in one jump,
 /// and turnOffDataIfNeeded waits for the branch to
 /// return to the foreground), then 开回环 only if no
-/// tunnel is up yet (Wi-Fi line), then a fresh
-/// handshake verify (ensureLoopbackHandshake). Both
-/// stay up for the rest of the operation; cleanup is
-/// the lease end / the operation's own turn-on, in
+/// tunnel is up yet (Wi-Fi line), then restore the
+/// old loopback protocol (RemotePairing when a record
+/// exists), then a fresh handshake verify
+/// (ensureLoopbackHandshake). Both stay up for the
+/// rest of the operation; cleanup is the lease end /
+/// the operation's own turn-on, in
 /// close-loopback-then-restore-data order.
 private func loopbackAfterDirect<T>(_ name: String, _ body: () async throws -> T) async throws -> T {
     if Task.isCancelled { throw CancellationError() }
@@ -461,39 +447,94 @@ private func loopbackAfterDirect<T>(_ name: String, _ body: () async throws -> T
     let loopbackStarted = try await LocalDevVPNLoopbackManager.shared.beginIfNeeded()
     if loopbackStarted { DirectLockdown.markFallbackLoopbackStarted() }
     if Task.isCancelled { throw CancellationError() }
-    try await ensureLoopbackHandshake(name, setupJustRan: dataTurnedOff || loopbackStarted)
+    let protocolSwitched = try await restoreRemotePairingForLoopback(name)
+    if Task.isCancelled { throw CancellationError() }
+    try await ensureLoopbackHandshake(
+        name,
+        setupJustRan: dataTurnedOff || loopbackStarted || protocolSwitched
+    )
     if Task.isCancelled { throw CancellationError() }
     return try await body()
 }
 
-/// Ann (2026-12-26): interface up + TCP reachable does
-/// not prove the loopback works — device log 16:17,
-/// pure cellular, 自动开启热点 off, prompt chose
-/// 回环继续: 关蜂窝 ran (Enable LocalDevVPN, then
-/// cellular data off), 10.7.0.1 answered TCP, and
-/// every lockdownd session still died BrokenPipe.
-/// The old verify then reused a handshake request
-/// sent before the network changed, jumped 开回环
-/// without waiting for that branch to finish, and
-/// never sent a new handshake after it, so misagent
-/// was sent in blind and died the same way.
+/// Ann (2026-12-26): direct mode switches minimuxer to
+/// the Lockdown record, and a process death / missed
+/// exit can leave that protocol active at the next
+/// launch. The old cellular loopback line never
+/// switched protocols: it started on RemotePairing
+/// (49152) and stayed there. Device log 18:42 showed
+/// the residue plainly — before any shortcut jump,
+/// 10.7.0.1:62078 answered TCP while every Lockdown
+/// session died early-eof / BrokenPipe, and the
+/// fallback then verified and repaired on that same
+/// wrong protocol. Restore RemotePairing for the
+/// loopback whenever a record exists — the persisted
+/// preferred protocol cannot be trusted as an explicit
+/// choice here, since a process death mid-switch can
+/// leave it pinned to Lockdown too. The switch runs
+/// after the setup jumps above have returned, so its
+/// restart / validation rides the tunnel that is
+/// actually up instead of the pre-jump network, and
+/// before the handshake verify, so the verify and the
+/// work both use 49152. A failed switch is not fatal
+/// here: the Lockdown loopback may still work, and
+/// the verify / work below remains the verdict.
+/// Needs proper testing on device.
+private func restoreRemotePairingForLoopback(_ name: String) async throws -> Bool {
+    guard minimuxerPairingProtocol() != .rppairing,
+          PairingFileManager.shared.hasPairingFile(for: .rppairing)
+    else {
+        return false
+    }
+    debugLog("[SideStore] \(name)：回环前切回 RemotePairing 记录（当前 \(minimuxerPairingProtocol())）")
+    // Pin the preferred protocol during the switch the
+    // same way DirectLockdown.switchProtocol does:
+    // startMinimuxer reads it, and the user's own
+    // preference must come back untouched afterwards.
+    let saved = PairingFileManager.shared.preferredProtocol
+    PairingFileManager.shared.preferredProtocol = .rppairing
+    defer { PairingFileManager.shared.preferredProtocol = saved }
+    do {
+        try await minimuxerSwitchPairingProtocol(to: .rppairing)
+        debugLog("[SideStore] \(name)：已切回 RemotePairing 记录")
+        return true
+    } catch {
+        if error is CancellationError || Task.isCancelled {
+            throw CancellationError()
+        }
+        debugLog("[SideStore] \(name)：切回 RemotePairing 失败（\(error)），按当前协议继续")
+        return false
+    }
+}
+
+/// Ann (2026-12-26): the fresh handshake stays (a
+/// request sent before the network / tunnel changed
+/// proves nothing — device log 16:20 waited on exactly
+/// such a stale request), but the hard gate built on
+/// it does not. The pre-direct cellular line accepted
+/// either a full handshake success OR a TCP-reachable
+/// peer: on cellular the UDID handshake flakes for
+/// seconds at a time while the bare TCP probe to the
+/// same peer succeeds, and gating the install on the
+/// handshake failed refreshes that would have
+/// succeeded — the install's own retry covers a flaky
+/// first connect. Device log 18:42 showed the hard
+/// gate stopping the work before misagent ever tried:
+/// TCP answered, every handshake died, clear error.
 ///
-/// Fixed sequence, once per lease: after the setup
-/// jumps above have returned to the foreground, send
-/// a FRESH handshake (any request from before the
-/// network/tunnel change is invalidated, never
-/// reused). Answered failure gets one settle retry,
-/// still fresh. Still failing and the auto loopback
-/// switch is on: jump 开回环 once, wait for that
-/// branch to return and settle, then send another
-/// FRESH handshake. Answered failure after that is
-/// a proven-broken loopback: fail here with a clear
-/// error instead of letting the device work hit
-/// BrokenPipe. A handshake that only times out is
-/// inconclusive (the fetch may be queued), so the
-/// work itself remains the verdict there. Each
-/// phase has its own budget — the repair jump is
-/// not starved by time the first phase spent.
+/// Sequence, once per lease: after the setup jumps
+/// above have returned to the foreground, send a FRESH
+/// handshake. Answered failure gets one settle retry,
+/// still fresh. Handshake still failing or timed out
+/// but TCP to the current protocol's port reachable:
+/// proceed, no extra jump. Only TCP unreachable too
+/// is a proven-broken loopback and fails here with a
+/// clear error. While a tunnel is present there is
+/// never a repair jump — 关蜂窝 already enabled
+/// LocalDevVPN in the same jump, and jumping 开回环
+/// on top only adds a third jump; the jump remains
+/// solely for no tunnel at all with the auto switch
+/// on. Each phase has its own budget.
 private func ensureLoopbackHandshake(_ name: String, setupJustRan: Bool) async throws {
     // Gate first, claim after: a skipped check must not
     // consume this lease's one check, a later step with
@@ -507,8 +548,7 @@ private func ensureLoopbackHandshake(_ name: String, setupJustRan: Bool) async t
     // repaired by a jump the user did not enable.
     let manager = LocalDevVPNLoopbackManager.shared
     let tunnelPresent = manager.isLoopbackTunnelUp || minimuxer.network.isUTunAvailable
-    let pairingPresent = PairingFileManager.shared.hasPairingFile()
-        || PairingFileManager.shared.hasPairingFile(for: .rppairing)
+    let pairingPresent = PairingFileManager.shared.hasPairingFile(for: .rppairing)
         || PairingFileManager.shared.hasPairingFile(for: .lockdown)
         || PairingFileManager.shared.hasPairingFile(for: .unknown)
     guard !UserDefaults.standard.enableEMPforWireguard,
@@ -555,40 +595,99 @@ private func ensureLoopbackHandshake(_ name: String, setupJustRan: Bool) async t
         debugLog("[SideStore] \(name)：回环握手等不到结果")
     }
     if Task.isCancelled { throw CancellationError() }
-    guard manager.isEnabled else {
-        // Manually opened tunnel and no jump the user
-        // enabled. Only an answered failure is proven
-        // broken; a pure timeout is inconclusive and
-        // the work itself remains the verdict.
-        if firstPhase == false {
-            DirectLockdown.markLoopbackCheckFailed()
-            throw OperationError.invalidVPN(reason: "回环握手不通，请检查回环连接是否正常，再重试。")
-        }
-        debugLog("[SideStore] \(name)：自动开关回环关着且握手超时，照常干活看真错误")
+    // Old acceptance: handshake flaking but TCP to the
+    // current protocol's port reachable proceeds — the
+    // work's own retry is the verdict, and a present
+    // tunnel gets no extra 开回环 jump on top of the
+    // 关蜂窝 jump that already enabled LocalDevVPN.
+    if await loopbackTCPReachable() {
+        debugLog("[SideStore] \(name)：回环握手不通但 TCP 通，照常干活")
         return
     }
-    // Repair once: jump 开回环, wait for the branch to
-    // return and settle (inside beginForced), then a
-    // fresh handshake — never the pre-repair request.
+    if Task.isCancelled { throw CancellationError() }
+    // TCP unreachable too. A tunnel that is present
+    // still gets no repair jump (above), and a manually
+    // opened tunnel never gets a jump the user did not
+    // enable: proven broken, fail clearly here. The
+    // jump remains only for the tunnel having dropped
+    // entirely with the auto switch on.
+    let tunnelStillPresent = manager.isLoopbackTunnelUp || minimuxer.network.isUTunAvailable
+    guard manager.isEnabled, !tunnelStillPresent else {
+        DirectLockdown.markLoopbackCheckFailed()
+        throw OperationError.invalidVPN(reason: "回环握手不通，请检查回环连接是否正常，再重试。")
+    }
+    debugLog("[SideStore] \(name)：回环隧道已掉，先跳开回环")
     try await jumpOpenLoopback(name)
     try await verifyAfterRepair(name)
 }
 
-/// Verify after an 开回环 jump: fresh handshake phase;
-/// answered failure is proven broken (clear error,
-/// no blind device work), timeout stays inconclusive
-/// and the work itself is the verdict.
+/// Verify after an 开回环 jump (no tunnel before it):
+/// fresh handshake phase, then the same old
+/// acceptance as above — TCP reachable proceeds even
+/// when the handshake flakes; only TCP unreachable
+/// too is proven broken and fails clearly here.
 private func verifyAfterRepair(_ name: String) async throws {
     switch await freshHandshakePhase(name, phase: "开回环后") {
     case .some(true):
         debugLog("[SideStore] \(name)：开回环后握手正常")
+        return
     case .some(false):
         debugLog("[SideStore] \(name)：开回环后握手仍不通")
-        DirectLockdown.markLoopbackCheckFailed()
-        throw OperationError.invalidVPN(reason: "回环握手不通，请检查回环连接是否正常，再重试。")
     case .none:
         if Task.isCancelled { throw CancellationError() }
-        debugLog("[SideStore] \(name)：开回环后握手等不到结果，照常干活看真错误")
+        debugLog("[SideStore] \(name)：开回环后握手等不到结果")
+    }
+    if Task.isCancelled { throw CancellationError() }
+    if await loopbackTCPReachable() {
+        debugLog("[SideStore] \(name)：开回环后握手不通但 TCP 通，照常干活")
+        return
+    }
+    if Task.isCancelled { throw CancellationError() }
+    DirectLockdown.markLoopbackCheckFailed()
+    throw OperationError.invalidVPN(reason: "回环握手不通，请检查回环连接是否正常，再重试。")
+}
+
+/// TCP-level reachability of the loopback endpoint the
+/// work will actually use, on the current protocol's
+/// port (testDeviceConnection probes the gateway's
+/// service port, so after the RemotePairing restore
+/// this is 49152, not the Lockdown 62078 residue).
+/// The candidate mirrors minimuxer's endpoint choice:
+/// local-VPN mode takes the pinned override peer when
+/// set (exclusive, never silently replaced), else the
+/// discovered tunnel peer; remote-server mode takes
+/// the configured remote server IP. Retried briefly
+/// (the old isLoopbackReady window) so one flaky probe
+/// right after a network change does not condemn a
+/// settling tunnel. Needs proper testing on device.
+private func loopbackTCPReachable() async -> Bool {
+    let deadline = Date().addingTimeInterval(2)
+    while true {
+        await minimuxer.network.refreshEndpoint()
+        // The endpoint bindings land on the MainActor
+        // (Task hop in bindConnectionConfig); yield once
+        // so a just-discovered peer is readable here.
+        await MainActor.run { }
+        let config = ConnectionConfig.shared
+        let candidate: String?
+        if config.useLocalVPN {
+            let override = config.overrideTunnelPeerIp
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            candidate = override.isEmpty ? config.tunnelPeerIp : override
+        } else {
+            let remote = config.remoteServerIp
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            candidate = remote.isEmpty ? nil : remote
+        }
+        if let candidate, !candidate.isEmpty,
+           minimuxer.core.testDeviceConnection(ifaddr: candidate) {
+            debugLog("[SideStore] 回环 TCP 通（\(candidate)，协议 \(minimuxerPairingProtocol())）")
+            return true
+        }
+        if Task.isCancelled || Date() >= deadline {
+            return false
+        }
+        try? await Task.sleep(nanoseconds: 200_000_000)
     }
 }
 
@@ -868,33 +967,6 @@ func safeDebugApp(_ appId: String) async throws {
     try await DirectLockdown.withUse {
         try await ensureMinimuxerReady()
         try await debugApp(appId)
-    }
-}
-
-func attachDebugger(_ pid: UInt32) async throws {
-    defer { debugLog("[SideStore] attachDebugger(pid) completed") }
-    #if targetEnvironment(simulator)
-    debugLog("[SideStore] attachDebugger(pid) is no-op on simulator")
-    #else
-    debugLog("[SideStore] attachDebugger(pid) invoked")
-    try await directOrLoopback("attachDebugger",
-        direct: { source in
-            if Task.isCancelled { throw CancellationError() }
-            debugLog("[SideStore] attachDebugger：直连 RSD 隧道（源 \(source)）")
-            try await minimuxer.core.attachDebugger(pid: pid)
-        },
-        loopback: {
-            try await withRemotePairingRetry {
-                try await minimuxer.core.attachDebugger(pid: pid)
-            }
-        })
-    #endif
-}
-
-func safeAttachDebugger(_ pid: UInt32) async throws {
-    try await DirectLockdown.withUse {
-        try await ensureMinimuxerReady()
-        try await attachDebugger(pid)
     }
 }
 

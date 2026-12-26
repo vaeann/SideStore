@@ -184,7 +184,7 @@ public enum AppConstants {
         // text input (开回环/关回环/关蜂窝/开蜂窝).
         public static let defaultCellularLoopbackShortcutName = "蜂窝回环控制"
         public static let defaultTurnOffDataBaseDelay: TimeInterval = 1.0
-        public static let defaultTurnOnDataBaseDelay: TimeInterval  = 1.0
+        public static let defaultTurnOnDataBaseDelay: TimeInterval  = 0.5
 
     }
 

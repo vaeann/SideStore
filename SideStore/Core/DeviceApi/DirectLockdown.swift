@@ -910,13 +910,11 @@ enum DirectLockdown {
 // already opened and cellular data had toggled), ask at
 // the device step. Manual hotspot: the bridge address
 // appearing dismisses the prompt and direct continues
-// on its own. The switch only saves the setting for
-// next time — on or off, the prompt stays and nothing
-// jumps (the shortcut is probably not set up yet).
-// 回环继续 falls back; 取消操作 ends the task. Copy,
-// buttons and layout are Ann's; card shape follows the
-// 自定义应用 ID dialog, icon / buttons / switch follow
-// the theme color.
+// on its own; the waiting spinner under step 3 shows
+// that state. 回环继续 falls back; 取消操作 ends the
+// task. Copy, buttons and layout are Ann's; card shape
+// follows the 自定义应用 ID dialog, icon / buttons /
+// spinner follow the theme color.
 
 /// One-at-a-time gate with a FIFO queue. A cancellable
 /// waiter that is cancelled while queued is removed
@@ -1055,8 +1053,7 @@ private final class HotspotPromptPresenter {
             self.hosting = hosting
             // Centered card, tapping outside does not
             // dismiss; only the buttons or the hotspot
-            // address appearing exit. The switch only
-            // saves the setting and leaves the prompt up.
+            // address appearing exit.
             hosting.modalPresentationStyle = .overFullScreen
             hosting.modalTransitionStyle = .crossDissolve
             hosting.view.backgroundColor = .clear
@@ -1116,12 +1113,9 @@ private struct HotspotPromptView: View {
     var onLoopback: () -> Void
     var onCancel: () -> Void
 
-    // Saves on toggle, on or off; the prompt stays up
-    // and nothing jumps this time (Ann 2026-12-26).
-    @AppStorage("isAutoHotspotEnabled") private var isAutoHotspotEnabled: Bool = true
     @State private var contentHeight: CGFloat = 500
 
-    // Icon, buttons and switch follow the theme color
+    // Icon, buttons and spinner follow the theme color
     // (Ann 2026-12-26), same source as the 自定义应用
     // ID dialog.
     private var theme: Color { Color(uiColor: ThemeManager.shared.primaryColor) }
@@ -1210,23 +1204,17 @@ private struct HotspotPromptView: View {
                 step(1, "打开「设置 › 个人热点」。")
                 step(2, "把「允许其他人加入」关掉，再打开。")
                 step(3, "回到本页面，它会自己继续进行！")
-            }
 
-            Toggle(isOn: $isAutoHotspotEnabled) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("自动开启热点")
-                        .font(.system(size: 16))
-                        .foregroundColor(.primary)
-                    Text("需配置好快捷指令使用")
-                        .font(.system(size: 13))
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .progressViewStyle(CircularProgressViewStyle(tint: theme))
+                    Text("正在等待个人热点")
+                        .font(.system(size: 15))
                         .foregroundColor(.secondary)
+                    Spacer(minLength: 0)
                 }
+                .padding(.top, 2)
             }
-            .tint(theme)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .background(Color(uiColor: .secondarySystemBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .padding(.horizontal, 22)
         .padding(.top, 22)

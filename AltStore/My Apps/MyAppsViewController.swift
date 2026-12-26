@@ -3772,11 +3772,31 @@ private extension MyAppsViewController
                 
                 if failures.isEmpty
                 {
+                    // Cancellations are filtered out of `failures`
+                    // above so they don't show a red error, but they
+                    // are not successes either: count only real
+                    // successes, and report cancellations separately
+                    // instead of claiming everything succeeded.
+                    let successCount = results.values.filter { result in
+                        if case .success = result { return true }
+                        return false
+                    }.count
+                    let cancelledCount = results.values.filter { result in
+                        if case .failure(let error) = result, error is CancellationError { return true }
+                        return false
+                    }.count
+
+                    // All cancelled (or nothing ran): the user
+                    // cancelled it themselves, no success toast.
+                    guard successCount > 0 else { return }
+
                     // Ann's fork: manual in-app refresh gets the same
                     // floating pill as auto-refresh — green on success,
                     // so the result is visible without opening the log.
-                    let successCount = results.count
-                    let toastView = ToastView(text: "刷新完成，成功 \(successCount) 个", detailText: nil)
+                    let toastText = cancelledCount > 0
+                        ? "刷新完成，成功 \(successCount) 个，已取消 \(cancelledCount) 个"
+                        : "刷新完成，成功 \(successCount) 个"
+                    let toastView = ToastView(text: toastText, detailText: nil)
                     toastView.pillStyle = true
                     toastView.presentationEdge = .top
                     toastView.edgeOffset = UIOffset(horizontal: 15, vertical: 56)

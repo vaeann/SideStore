@@ -89,25 +89,31 @@ final class EnableJITOperation: BaseStandaloneOperation<StandaloneOperationConte
             // One lease for all retries: direct stays up
             // (or the fallback stays set up) across
             // attempts instead of probing / jumping /
-            // toggling data once per retry. endUse does
-            // the cleanup (close loopback, restore data).
-            DirectLockdown.beginUse()
+            // toggling data once per retry. The lease
+            // end does the cleanup (close loopback,
+            // restore data); safeDebugApp inside reuses
+            // this lease instead of taking its own.
             var lastError: Error?
-            let maxRetries = 3
-            for retry in 0..<maxRetries {
-                let percent = 30 + Int64(Double(retry) / Double(maxRetries) * 60.0)
-                self.setProgress(percent)
-                do {
-                    try await safeDebugApp(targetBundleId)
-                    await DirectLockdown.endUse()
-                    await notifyJITSuccess(appName: appName)
-                    return
-                } catch {
-                    lastError = error
-                    if error is CancellationError || Task.isCancelled { break }
+            var succeeded = false
+            await DirectLockdown.withUse {
+                let maxRetries = 3
+                for retry in 0..<maxRetries {
+                    let percent = 30 + Int64(Double(retry) / Double(maxRetries) * 60.0)
+                    self.setProgress(percent)
+                    do {
+                        try await safeDebugApp(targetBundleId)
+                        succeeded = true
+                        return
+                    } catch {
+                        lastError = error
+                        if error is CancellationError || Task.isCancelled { return }
+                    }
                 }
             }
-            await DirectLockdown.endUse()
+            if succeeded {
+                await notifyJITSuccess(appName: appName)
+                return
+            }
             if let error = lastError { throw error }
         }
     }
@@ -140,7 +146,7 @@ func notifyJITSuccess(appName: String) async {
 
 @available(iOS 17, *)
 func enableJITSideJITServer(serverURL: URL, bundleIdentifier: String, appName: String) async throws {
-    // safeFetchUDID holds the lease; its endUse
+    // safeFetchUDID holds the lease; its lease end
     // restores data / closes the fallback loopback.
     let udid = try await safeFetchUDID()
 

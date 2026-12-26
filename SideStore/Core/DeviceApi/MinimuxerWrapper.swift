@@ -368,22 +368,41 @@ private func directOrLoopback<T>(
     direct: (String) async throws -> T,
     loopback: () async throws -> T
 ) async throws -> T {
-    // No lease: exactly the old loopback path.
-    guard DirectLockdown.operationInFlight else {
+    // Already inside a device step (this task holds
+    // it): queueing would wait on ourselves — the
+    // protocol switch inside activation/exit reaches
+    // device calls again. Run on the route the outer
+    // step already decided: direct while the endpoint
+    // is live, loopback otherwise (mid-switch and
+    // mid-exit the endpoint is not live, so the core
+    // loopback call is the right one). No second
+    // activation, no second fallback: a failure here
+    // propagates to the outer step, which owns the
+    // mark / exit / loopback retry for the whole step.
+    if DirectLockdown.isInDeviceStep {
+        if Task.isCancelled { throw CancellationError() }
+        if let source = DirectLockdown.activeSource {
+            return try await direct(source)
+        }
+        return try await loopback()
+    }
+    // No lease of our own: exactly the old loopback
+    // path, even while another operation holds a
+    // lease — joining its device step would let a
+    // lease-less caller probe / prompt / mark on
+    // somebody else's operation, and its fallback
+    // setup checks mayUseDirect against a lease it
+    // does not hold, so they would defer forever.
+    guard DirectLockdown.currentLeaseID != nil else {
         if Task.isCancelled { throw CancellationError() }
         return try await loopback()
     }
     // One device step at a time: the direct endpoint is
     // global, so concurrent operations queue here
     // instead of probing / jumping / toasting twice.
-    await DirectLockdown.acquireDeviceStep()
-    do {
-        let result = try await directOrLoopbackLocked(name, direct: direct, loopback: loopback)
-        DirectLockdown.releaseDeviceStep()
-        return result
-    } catch {
-        DirectLockdown.releaseDeviceStep()
-        throw error
+    // Queueing is cancellable (withDeviceStep).
+    return try await DirectLockdown.withDeviceStep {
+        try await directOrLoopbackLocked(name, direct: direct, loopback: loopback)
     }
 }
 
@@ -393,7 +412,9 @@ private func directOrLoopbackLocked<T>(
     loopback: () async throws -> T
 ) async throws -> T {
     if Task.isCancelled { throw CancellationError() }
-    _ = await DirectLockdown.activateIfPossible()
+    // Throws only when the 开启个人热点 prompt's
+    // 取消操作 ends the task: no work, no fallback.
+    _ = try await DirectLockdown.activateIfPossible()
     // Cancelled while probing / opening the hotspot /
     // queueing: stop here, never start the work and
     // never fall back.
@@ -425,7 +446,7 @@ private func directOrLoopbackLocked<T>(
 /// owns that toggle in the background), then open the
 /// loopback only if it is still not up (Wi-Fi line).
 /// Both stay up for the rest of the operation; cleanup
-/// is endUse / the operation's own turn-on, in
+/// is the lease end / the operation's own turn-on, in
 /// close-loopback-then-restore-data order.
 private func loopbackAfterDirect<T>(_ name: String, _ body: () async throws -> T) async throws -> T {
     if Task.isCancelled { throw CancellationError() }
@@ -439,7 +460,155 @@ private func loopbackAfterDirect<T>(_ name: String, _ body: () async throws -> T
     let loopbackStarted = try await LocalDevVPNLoopbackManager.shared.beginIfNeeded()
     if loopbackStarted { DirectLockdown.markFallbackLoopbackStarted() }
     if Task.isCancelled { throw CancellationError() }
+    await ensureLoopbackHandshake(name, tunnelJustStarted: loopbackStarted)
+    if Task.isCancelled { throw CancellationError() }
     return try await body()
+}
+
+/// Ann (2026-12-26): interface up + TCP reachable does
+/// not prove the loopback works — device log 11:39,
+/// pure cellular with the hotspot switch off: 关蜂窝
+/// ran, the 10.7 interface was up, TCP to 10.7.0.1
+/// answered, and misagent still died BrokenPipe
+/// because every lockdownd session was dropped
+/// (early eof). Verify the real handshake once per
+/// lease before the device work, under one total
+/// deadline of about 8 seconds shared by every phase
+/// (settle wait, the one handshake request, the
+/// 开回环 repair jump, and the wait after it). Exactly
+/// one handshake request is sent per lease — the
+/// deduped loopbackHandshake() below — never a fresh
+/// fetchUDID every few seconds stacking on a hung
+/// predecessor (the tunnel fetch ignores cancellation,
+/// so a timed-out fetch is still running). Still
+/// failing at the deadline: run the work anyway — its
+/// own error is the real verdict, and a flaky
+/// handshake alone must not block it.
+private func ensureLoopbackHandshake(_ name: String, tunnelJustStarted: Bool) async {
+    // One total budget from the entry: the gate checks
+    // below and every later phase share it, so the
+    // whole verification stays within about 8 seconds
+    // instead of the checks stacking on top.
+    let deadline = Date().addingTimeInterval(8)
+    // Gate first, claim after: a skipped check must not
+    // consume this lease's one check, a later step with
+    // the tunnel up still gets verified. EMProxy and
+    // missing pairing never verify and never jump
+    // 开回环 — the handshake cannot succeed there and
+    // the jump is the wrong repair. With the auto
+    // loopback switch off and no tunnel present there
+    // is nothing to verify either; a manually opened
+    // tunnel (switch off) is verified but never
+    // repaired by a jump the user did not enable.
+    let manager = LocalDevVPNLoopbackManager.shared
+    let tunnelPresent = manager.isLoopbackTunnelUp || minimuxer.network.isUTunAvailable
+    let pairingPresent = PairingFileManager.shared.hasPairingFile()
+        || PairingFileManager.shared.hasPairingFile(for: .rppairing)
+        || PairingFileManager.shared.hasPairingFile(for: .lockdown)
+        || PairingFileManager.shared.hasPairingFile(for: .unknown)
+    guard !UserDefaults.standard.enableEMPforWireguard,
+          pairingPresent,
+          manager.isEnabled || tunnelPresent
+    else {
+        debugLog("[SideStore] \(name)：回环握手不验（EMProxy/缺配对/开关关且无隧道），照常干活")
+        return
+    }
+    // Budget already spent on the gate checks: do not
+    // claim this lease's one check or send a request
+    // nobody will wait for; a later step may verify.
+    guard Date() < deadline else { return }
+    guard DirectLockdown.claimLoopbackCheck() else { return }
+
+    // Auto switch on but no tunnel at all: a handshake
+    // cannot succeed, jump 开回环 first (reserving part
+    // of the budget), then send the one handshake.
+    if manager.isEnabled, !tunnelPresent {
+        debugLog("[SideStore] \(name)：回环隧道不在，先跳开回环")
+        guard await jumpOpenLoopback(name, deadline: deadline.addingTimeInterval(-2)) else { return }
+        let handshake = loopbackHandshake()
+        switch await waitLoopbackHandshake(handshake, until: deadline) {
+        case .some(true):
+            debugLog("[SideStore] \(name)：开回环后握手正常")
+        case .some(false), .none:
+            debugLog("[SideStore] \(name)：开回环后握手仍不通，照常干活看真错误")
+        }
+        return
+    }
+
+    // A tunnel that appeared seconds ago may drop the
+    // first session while it settles; give it a moment
+    // before the one request instead of spending the
+    // request and then jumping 开回环 unnecessarily.
+    if tunnelJustStarted {
+        await sleepUntil(min(deadline, Date().addingTimeInterval(1.5)))
+        if Task.isCancelled { return }
+    }
+    let handshake = loopbackHandshake()
+    // Wait for that same request while the tunnel
+    // settles: a hung fetch may still succeed, a fast
+    // early-eof failure answers at once. Either way no
+    // second request is sent.
+    let firstWaitUntil = min(deadline, Date().addingTimeInterval(3))
+    var handshakePending = false
+    switch await waitLoopbackHandshake(handshake, until: firstWaitUntil) {
+    case .some(true):
+        debugLog("[SideStore] \(name)：回环握手正常")
+        return
+    case .some(false):
+        debugLog("[SideStore] \(name)：回环握手不通")
+    case .none:
+        if Task.isCancelled { return }
+        handshakePending = true
+        debugLog("[SideStore] \(name)：回环握手等不到结果")
+    }
+    if Task.isCancelled { return }
+    guard manager.isEnabled else {
+        debugLog("[SideStore] \(name)：自动开关回环关着，不跳开回环，照常干活")
+        return
+    }
+    // Repair once, inside the same total budget.
+    guard await jumpOpenLoopback(name, deadline: deadline) else { return }
+    if handshakePending {
+        // The one request is still in flight: keep
+        // waiting on it — the repair may let it through.
+        switch await waitLoopbackHandshake(handshake, until: deadline) {
+        case .some(true):
+            debugLog("[SideStore] \(name)：开回环后握手正常")
+        case .some(false), .none:
+            debugLog("[SideStore] \(name)：开回环后握手仍不通，照常干活看真错误")
+        }
+    } else {
+        // The request already failed; no second one is
+        // sent. Give the 开回环 branch a few seconds
+        // (inside the budget) to take effect, then let
+        // the work itself be the verdict.
+        await sleepUntil(min(deadline, Date().addingTimeInterval(3)))
+        debugLog("[SideStore] \(name)：开回环后照常干活看真错误")
+    }
+}
+
+/// Jump 开回环 once, bounded by the shared deadline:
+/// beginForced's tunnel-appearance poll gets whatever
+/// budget is left. False when the jump could not run
+/// (background workflow / shortcut missing) — the work
+/// below reports the real error instead.
+private func jumpOpenLoopback(_ name: String, deadline: Date) async -> Bool {
+    let remaining = deadline.timeIntervalSinceNow
+    guard remaining > 0, !Task.isCancelled else { return false }
+    do {
+        let started = try await LocalDevVPNLoopbackManager.shared.beginForced(timeout: remaining)
+        if started { DirectLockdown.markFallbackLoopbackStarted() }
+        return true
+    } catch {
+        debugLog("[SideStore] \(name)：开回环没跳成（\(error)），照常干活")
+        return false
+    }
+}
+
+private func sleepUntil(_ date: Date) async {
+    let remaining = date.timeIntervalSinceNow
+    guard remaining > 0 else { return }
+    try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
 }
 
 func installProvisioningProfiles(_ profileData: Data) async throws {
@@ -603,11 +772,13 @@ func fetchUDID(forceLive: Bool = false) async throws -> String {
             return udid
         }
     }
-    // Inside an operation this is a device step, so it
+    // Holding a lease this is a device step, so it
     // runs the flowchart like every other device call
-    // (safeFetchUDID holds the lease). Health/boot
-    // checks hold no lease and keep the old query.
-    if DirectLockdown.operationInFlight {
+    // (safeFetchUDID holds the lease). No lease
+    // (health/boot/settings, even while another
+    // operation runs) keeps the old query below and
+    // never queues behind that operation's step.
+    if DirectLockdown.currentLeaseID != nil {
         return try await directOrLoopback("fetchUDID",
             direct: { source in
                 let udid = try await DirectLockdownClient.fetchUDID(source: source)
@@ -631,15 +802,9 @@ func fetchUDID(forceLive: Bool = false) async throws -> String {
 
 @discardableResult
 func safeFetchUDID(forceLive: Bool = false) async throws -> String {
-    DirectLockdown.beginUse()
-    do {
+    try await DirectLockdown.withUse {
         try await ensureMinimuxerReady()
-        let result = try await fetchUDID(forceLive: forceLive)
-        await DirectLockdown.endUse()
-        return result
-    } catch {
-        await DirectLockdown.endUse()
-        throw error
+        return try await fetchUDID(forceLive: forceLive)
     }
 }
 
@@ -664,14 +829,9 @@ func debugApp(_ appId: String) async throws {
 }
 
 func safeDebugApp(_ appId: String) async throws {
-    DirectLockdown.beginUse()
-    do {
+    try await DirectLockdown.withUse {
         try await ensureMinimuxerReady()
         try await debugApp(appId)
-        await DirectLockdown.endUse()
-    } catch {
-        await DirectLockdown.endUse()
-        throw error
     }
 }
 
@@ -696,14 +856,9 @@ func attachDebugger(_ pid: UInt32) async throws {
 }
 
 func safeAttachDebugger(_ pid: UInt32) async throws {
-    DirectLockdown.beginUse()
-    do {
+    try await DirectLockdown.withUse {
         try await ensureMinimuxerReady()
         try await attachDebugger(pid)
-        await DirectLockdown.endUse()
-    } catch {
-        await DirectLockdown.endUse()
-        throw error
     }
 }
 
@@ -728,15 +883,9 @@ func dumpProfiles(_ docsPath: String, mode: ProfileDumpMode = .zip) async throws
 }
 
 func safeDumpProfiles(_ docsPath: String, mode: ProfileDumpMode = .zip) async throws -> String {
-    DirectLockdown.beginUse()
-    do {
+    try await DirectLockdown.withUse {
         try await ensureMinimuxerReady()
-        let result = try await dumpProfiles(docsPath, mode: mode)
-        await DirectLockdown.endUse()
-        return result
-    } catch {
-        await DirectLockdown.endUse()
-        throw error
+        return try await dumpProfiles(docsPath, mode: mode)
     }
 }
 
@@ -923,59 +1072,87 @@ public final class WirelessPairWrapper {
 let wirelessPairing = WirelessPairWrapper.shared
 
 /// Ann (2026-12-11): proxy-loopback verification
-/// with a hard 2s cap so a dead loopback reports
-/// fast instead of waiting out tunnel timeouts.
+/// with a hard cap so a dead loopback reports fast
+/// instead of waiting out tunnel timeouts.
+///
+/// One handshake request in flight, ever: the tunnel
+/// fetch ignores cancellation, so a caller that times
+/// out leaves its fetch running, and the next caller
+/// must wait on that same request instead of stacking
+/// a second fetchUDID on top of it. loopbackHandshake
+/// hands out the in-flight request (starting it only
+/// when none is running); it is cleared by the
+/// request itself when it finally answers, however
+/// long that takes. Direct core call, not the
+/// fetchUDID() wrapper — that would re-enter
+/// directOrLoopback and deadlock on the device step.
+private struct LoopbackHandshake {
+    let generation: Int
+    let task: Task<Bool, Never>
+}
+
+private let verifyLoopbackLock = NSLock()
 private var verifyLoopbackTask: Task<Bool, Never>?
+private var verifyLoopbackGeneration = 0
+private var verifyLoopbackResult: Bool?
+
+private func loopbackHandshake() -> LoopbackHandshake {
+    verifyLoopbackLock.lock()
+    defer { verifyLoopbackLock.unlock() }
+    if let running = verifyLoopbackTask {
+        return LoopbackHandshake(generation: verifyLoopbackGeneration, task: running)
+    }
+    verifyLoopbackGeneration += 1
+    let generation = verifyLoopbackGeneration
+    verifyLoopbackResult = nil
+    // The lock is held across creation and assignment:
+    // a fetch that answers instantly blocks in its
+    // cleanup until the assignment lands, so it can
+    // never clear a slot that was not filled yet and
+    // leave a completed request cached forever.
+    let task = Task<Bool, Never> {
+        let ok = (try? await minimuxer.core.fetchUDID())?.isEmpty == false
+        verifyLoopbackLock.lock()
+        if verifyLoopbackGeneration == generation {
+            verifyLoopbackResult = ok
+            verifyLoopbackTask = nil
+        }
+        verifyLoopbackLock.unlock()
+        return ok
+    }
+    verifyLoopbackTask = task
+    return LoopbackHandshake(generation: generation, task: task)
+}
+
+/// Wait on the one handshake request until the
+/// deadline: true/false when it answered, nil when
+/// the deadline (or cancellation) came first. The
+/// request itself is never cancelled and never
+/// duplicated; a later wait on the same handle sees
+/// its answer whenever it lands.
+private func waitLoopbackHandshake(_ handshake: LoopbackHandshake, until deadline: Date) async -> Bool? {
+    while true {
+        verifyLoopbackLock.lock()
+        let generation = verifyLoopbackGeneration
+        let result = verifyLoopbackResult
+        verifyLoopbackLock.unlock()
+        if generation == handshake.generation, let result {
+            return result
+        }
+        if generation != handshake.generation {
+            // Superseded only after this request
+            // answered and cleared itself, so its value
+            // is already there.
+            return await handshake.task.value
+        }
+        if Task.isCancelled || Date() >= deadline {
+            return nil
+        }
+        let remaining = deadline.timeIntervalSinceNow
+        try? await Task.sleep(nanoseconds: UInt64(min(remaining, 0.05) * 1_000_000_000))
+    }
+}
 
 func verifyLoopback(timeout: TimeInterval = 2) async -> Bool {
-    if let running = verifyLoopbackTask {
-        return await running.value
-    }
-    let task = Task { await verifyLoopbackOnce(timeout: timeout) }
-    verifyLoopbackTask = task
-    let result = await task.value
-    verifyLoopbackTask = nil
-    return result
-}
-
-/// First-resume-wins box for the verifyLoopback race:
-/// whichever side (real fetch vs. timeout) finishes
-/// first resumes the continuation; the loser's resume
-/// is dropped. Needs proper testing on device.
-private final class VerifyLoopbackRace: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<Bool, Never>?
-
-    init(_ continuation: CheckedContinuation<Bool, Never>) {
-        self.continuation = continuation
-    }
-
-    func resume(_ value: Bool) {
-        lock.lock()
-        let continuation = self.continuation
-        self.continuation = nil
-        lock.unlock()
-        continuation?.resume(returning: value)
-    }
-}
-
-private func verifyLoopbackOnce(timeout: TimeInterval) async -> Bool {
-    // Ann (2026-12-12): continuation race, not a task
-    // group — withTaskGroup waits for every child even
-    // after cancelAll(), and the tunnel fetch ignores
-    // cancellation, so the 2s cap never took effect and
-    // the health spinner spun until the tunnel itself
-    // gave up (~10s early-eof). Here the timeout resumes
-    // first and we return at the cap; the slow fetch is
-    // left to finish on its own, not force-killed.
-    await withCheckedContinuation { continuation in
-        let race = VerifyLoopbackRace(continuation)
-        Task {
-            race.resume((try? await fetchUDID(forceLive: true)) != nil)
-        }
-        Task {
-            try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
-            race.resume(false)
-        }
-    }
+    await waitLoopbackHandshake(loopbackHandshake(), until: Date().addingTimeInterval(timeout)) == true
 }

@@ -613,20 +613,64 @@ public final class LocalDevVPNLoopbackManager: @unchecked Sendable {
             debugLog("[LocalDevVPNLoopback] Proxy loopback verified; leaving it as-is.")
             return false
         }
+        return try await runTurnOnShortcut(timeout: timeout)
+    }
+
+    /// Ann (2026-12-26): the tunnel interface being up
+    /// does not prove the loopback carries lockdownd —
+    /// device log 11:39: pure cellular, hotspot switch
+    /// off, 关蜂窝 ran, 10.7 interface up and TCP to
+    /// 10.7.0.1 reachable, yet every lockdownd session
+    /// died early-eof / BrokenPipe (a proxy tunnel
+    /// still capturing 10.7.0.1 answers TCP and drops
+    /// the handshake). beginIfNeeded saw the interface
+    /// and never jumped 开回环, the branch that sets
+    /// the loopback up properly. When the handshake
+    /// verify fails, run that branch once anyway, even
+    /// with the interface already up. Returns true
+    /// only when this call started a tunnel that was
+    /// not already up; a tunnel the user opened by
+    /// hand is jumped for repair but never claimed,
+    /// so the end of the operation does not close it.
+    @discardableResult
+    public func beginForced(timeout: TimeInterval = 15) async throws -> Bool {
+        guard isEnabled else { return false }
+        debugLog("[LocalDevVPNLoopback] Loopback handshake failed with tunnel up; running 开回环 anyway.")
+        return try await runTurnOnShortcut(timeout: timeout)
+    }
+
+    private func runTurnOnShortcut(timeout: TimeInterval) async throws -> Bool {
+        // Record ownership before the jump: a tunnel
+        // already up was opened by hand (or by an
+        // earlier step that already claimed it), and
+        // this jump — the beginForced repair — must
+        // not claim it. Claiming it would set
+        // didStartLoopback and the staged self-reinstall
+        // flag, and the end of the operation would
+        // close the user's loopback.
+        let wasAlreadyUp = isLoopbackTunnelUp
+        // The timeout covers the jump itself, not just
+        // the poll after it, so callers sharing one
+        // total budget are not charged twice.
+        let deadline = Date().addingTimeInterval(timeout)
         let url = CellularRefreshManager.shared.shortcutURL(input: "开回环")
         debugLog("[LocalDevVPNLoopback] Executing cellular/loopback shortcut with input 开回环...")
         let opened = await openShortcut(url: url)
         guard opened else {
             throw OperationError.invalidVPN(reason: NSLocalizedString("Could not open the LocalDevVPN turn-on shortcut. Check the shortcut name in Settings.", comment: ""))
         }
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
+        while true {
             if isLoopbackTunnelUp {
+                if wasAlreadyUp {
+                    debugLog("[LocalDevVPNLoopback] Tunnel was already up; leaving ownership as-is.")
+                    return false
+                }
                 didStartLoopback = true
                 markStagedSelfReinstallLoopbackStarted()
                 debugLog("[LocalDevVPNLoopback] Tunnel is up.")
                 return true
             }
+            guard Date() < deadline else { break }
             try? await Task.sleep(nanoseconds: 300_000_000)
         }
         throw OperationError.invalidVPN(reason: NSLocalizedString("LocalDevVPN loopback did not start in time. Check the turn-on shortcut.", comment: ""))

@@ -53,7 +53,18 @@ public final class AppBootManager {
         // Validate the pairing by trying to fetch the UDID
         do {
             debugLog("[AppBootManager] startMinimuxer(): Minimuxer fetchUDID() based connection starting...")
-            let deviceUDID = try await fetchUDID(forceLive: true)
+            // Straight to the core, never the fetchUDID()
+            // wrapper: a protocol switch runs this inside
+            // a device step / activation (direct entry,
+            // direct exit, lease cleanup), and the wrapper
+            // would queue a second device step behind the
+            // one already held — or behind a new operation
+            // waiting on this cleanup — and deadlock.
+            let deviceUDID = try await minimuxer.core.fetchUDID()
+            guard !deviceUDID.isEmpty else {
+                throw OperationError.unknownUDID(reason: "Minimuxer returned empty UDID.")
+            }
+            Keychain.shared.deviceUDID = deviceUDID
             debugLog("[AppBootManager] startMinimuxer(): Minimuxer fetchUDID() based connection test SUCCEEDED. UDID: \(deviceUDID)")
             self.needsPairingPrompt = false
         } catch {

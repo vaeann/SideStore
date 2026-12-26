@@ -6,14 +6,19 @@
 //  one line, in this order: iOS >= 26.4 -> Lockdown record
 //  -> Wi-Fi / hotspot-bridge address (pure cellular: the
 //  自动开启热点 switch runs the shortcut to open the
-//  hotspot, then wait for its address) -> probe 62078 ->
-//  direct work, and any direct failure retries once on
-//  the loopback with a light pill toast saying why
-//  (missing record / no address / hotspot failed /
+//  hotspot, then wait for its address; switch off shows
+//  the 开启个人热点 prompt at the device step, before any
+//  loopback / cellular-data jump — manual hotspot
+//  auto-continues, 回环继续 falls back, 取消操作 ends the
+//  task, and the prompt's switch only saves the setting
+//  for next time, it never jumps this time) -> probe
+//  62078 -> direct work, and any direct
+//  failure retries once on the loopback with a light pill
+//  toast saying why (missing record / hotspot failed /
 //  62078 unreachable / direct failed).
-//  No prompt, no turn-off jump (an idle
-//  hotspot closes itself), no failure memory beyond the
-//  operation in flight. Socket shape proved in siboot V
+//  No turn-off jump (an idle hotspot closes itself), no
+//  failure memory beyond the operation in flight. Socket
+//  shape proved in siboot V
 //  on device 2026-12-24: IPv4-mapped IPv6, bound to lo0,
 //  sourced from the Wi-Fi/bridge address, aimed at
 //  ::ffff:0.0.0.0:62078. misagent/afc/installation_proxy
@@ -23,6 +28,7 @@
 
 import Foundation
 import UIKit
+import SwiftUI
 import MinimuxerCommon
 
 enum DirectLockdownStatus: Equatable {
@@ -65,41 +71,40 @@ enum DirectLockdown {
     private static var _operationCount = 0
     /// Serializes activate/deactivate so concurrent
     /// operations cannot interleave probe/switch/restore.
-    private static var _activationBusy = false
-    private static var _activationWaiters: [CheckedContinuation<Void, Never>] = []
+    private static let activationGate = AsyncGate()
     /// Serializes whole device steps (activate + work +
     /// fallback): the direct endpoint/protocol is global,
     /// so concurrent operations cannot each probe, jump
     /// 开热点, toast, or flip the endpoint under the
     /// other. The second waits, then reuses direct or
-    /// sees this operation's failure mark.
-    private static var _deviceBusy = false
-    private static var _deviceWaiters: [CheckedContinuation<Void, Never>] = []
+    /// sees its own failure mark.
+    private static let deviceGate = AsyncGate()
+    /// True while this task already holds the device
+    /// step. A nested device call (e.g. UDID validation
+    /// inside a protocol switch) must not queue behind
+    /// itself: directOrLoopback runs it on the route the
+    /// outer step already decided instead.
+    @TaskLocal static var isInDeviceStep = false
 
-    static func acquireDeviceStep() async {
-        await withCheckedContinuation { cont in
-            lock.lock()
-            if !_deviceBusy { _deviceBusy = true; lock.unlock(); cont.resume() }
-            else { _deviceWaiters.append(cont); lock.unlock() }
+    /// Run body holding the device step. Waiting is
+    /// cancellable: a cancelled waiter leaves the queue
+    /// and throws, never holding the step. The holder
+    /// always releases, cancelled or not, so the next
+    /// waiter (or a fresh step) proceeds.
+    static func withDeviceStep<T>(_ body: () async throws -> T) async throws -> T {
+        guard await deviceGate.acquire(cancellable: true) else {
+            throw CancellationError()
         }
-    }
-    static func releaseDeviceStep() {
-        lock.lock()
-        if _deviceWaiters.isEmpty { _deviceBusy = false; lock.unlock() }
-        else { let next = _deviceWaiters.removeFirst(); lock.unlock(); next.resume() }
-    }
-
-    private static func acquireActivation() async {
-        await withCheckedContinuation { cont in
-            lock.lock()
-            if !_activationBusy { _activationBusy = true; lock.unlock(); cont.resume() }
-            else { _activationWaiters.append(cont); lock.unlock() }
+        return try await $isInDeviceStep.withValue(true) {
+            do {
+                let result = try await body()
+                deviceGate.release()
+                return result
+            } catch {
+                deviceGate.release()
+                throw error
+            }
         }
-    }
-    private static func releaseActivation() {
-        lock.lock()
-        if _activationWaiters.isEmpty { _activationBusy = false; lock.unlock() }
-        else { let next = _activationWaiters.removeFirst(); lock.unlock(); next.resume() }
     }
     static func invalidateStatusCache() {
         lock.lock(); _cachedStatus = nil; lock.unlock()
@@ -121,22 +126,51 @@ enum DirectLockdown {
         guard let cached, cached.sources == sourceAddresses() else { return nil }
         return cached.status
     }
-    /// Operation entry (Pipeline run / safe* wrapper).
-    static func beginUse() {
+    /// The lease (one Pipeline run / safe* wrapper /
+    /// JIT retry set) this task belongs to. The
+    /// per-operation marks below (loopback checked,
+    /// prompt cancelled) are stored per lease, so a
+    /// concurrent operation neither inherits another
+    /// operation's 取消操作 nor skips its own loopback
+    /// check because the other one already ran it.
+    /// Nested withUse reuses the outer lease: a safe*
+    /// call inside a Pipeline run is the same operation.
+    @TaskLocal static var currentLeaseID: UUID?
+
+    /// Operation entry: run body under one lease.
+    /// Last lease out exits direct mode and does the
+    /// cleanup in endUse.
+    static func withUse<T>(_ body: () async throws -> T) async rethrows -> T {
+        if currentLeaseID != nil { return try await body() }
+        let leaseID = UUID()
         lock.lock(); _operationCount += 1; lock.unlock()
+        return try await $currentLeaseID.withValue(leaseID) {
+            do {
+                let result = try await body()
+                await endUse(leaseID: leaseID)
+                return result
+            } catch {
+                await endUse(leaseID: leaseID)
+                throw error
+            }
+        }
     }
-    /// Operation finished: last one out exits direct
-    /// mode. No-op when no operation is counted, so a
-    /// stray endUse never steals another lease.
-    static func endUse() async {
-        await acquireActivation()
+
+    private static func endUse(leaseID: UUID) async {
+        // Cleanup is never cancellable: the lease count
+        // and the direct-mode exit must land even when
+        // the operation itself was cancelled.
+        _ = await activationGate.acquire(cancellable: false)
         lock.lock()
-        guard _operationCount > 0 else { lock.unlock(); releaseActivation(); return }
-        _operationCount -= 1; let last = _operationCount == 0; lock.unlock()
+        guard _operationCount > 0 else { lock.unlock(); activationGate.release(); return }
+        _operationCount -= 1; let last = _operationCount == 0
+        _loopbackCheckedLeases.remove(leaseID)
+        _hotspotPromptCancelledLeases.remove(leaseID)
+        _unavailableLeases.remove(leaseID)
+        lock.unlock()
         if last {
             await deactivateLocked(reason: "操作结束")
             lock.lock()
-            _unavailableThisOperation = false
             let closeLoopback = _fallbackLoopbackStarted
             _fallbackLoopbackStarted = false
             lock.unlock()
@@ -155,7 +189,7 @@ enum DirectLockdown {
             }
             await CellularRefreshManager.shared.turnOnDataIfNeeded()
         }
-        releaseActivation()
+        activationGate.release()
     }
     /// "::ffff:<ip>" while direct mode is live, else nil.
     /// Read by the connection-config binding.
@@ -173,27 +207,67 @@ enum DirectLockdown {
         return String(endpoint.dropFirst("::ffff:".count))
     }
 
-    /// Direct already failed (or could not start) in the
-    /// operation in flight: later steps of the same batch
-    /// go straight to the loopback instead of probing /
-    /// jumping 开热点 once per step. Cleared by endUse
-    /// when the last operation ends; the next operation
-    /// probes again from the top of the flowchart.
-    private static var _unavailableThisOperation = false
+    /// Leases in which direct already failed (or could
+    /// not start): later steps of the same lease go
+    /// straight to the loopback instead of probing /
+    /// jumping 开热点 once per step. Per lease, like the
+    /// other marks: a concurrent operation neither
+    /// inherits this lease's failure nor keeps it alive
+    /// past this lease's end. Removed in endUse.
+    private static var _unavailableLeases: Set<UUID> = []
     /// The loopback retry started the tunnel and leaves
     /// it up for the rest of the operation; endUse (last
     /// one out) closes it, so a batch jumps 开回环 once.
     private static var _fallbackLoopbackStarted = false
     static func markUnavailableThisOperation() {
-        lock.lock(); _unavailableThisOperation = true; lock.unlock()
+        // No lease, no mark: a caller outside any
+        // operation must not poison a running one.
+        guard let leaseID = currentLeaseID else { return }
+        lock.lock(); _unavailableLeases.insert(leaseID); lock.unlock()
         debugLog("[DirectLockdown] 本次操作不再进直连，走回环跑完")
+    }
+    /// Only the current lease's own mark counts; no
+    /// lease means not marked.
+    private static var unavailableThisOperation: Bool {
+        guard let leaseID = currentLeaseID else { return false }
+        lock.lock(); defer { lock.unlock() }
+        return _unavailableLeases.contains(leaseID)
     }
     static func markFallbackLoopbackStarted() {
         lock.lock(); _fallbackLoopbackStarted = true; lock.unlock()
     }
-    static var operationInFlight: Bool {
+    /// Leases whose loopback handshake was already
+    /// verified (or already repaired once): later device
+    /// steps of the same batch do not verify / jump
+    /// 开回环 again. Removed when the lease ends.
+    private static var _loopbackCheckedLeases: Set<UUID> = []
+    /// Claim this lease's one loopback check. False
+    /// when already claimed, or when this task holds
+    /// no lease (some other operation's lease being in
+    /// flight must not lend its marks to this caller).
+    static func claimLoopbackCheck() -> Bool {
+        guard let leaseID = currentLeaseID else { return false }
         lock.lock(); defer { lock.unlock() }
-        return _operationCount > 0
+        if _loopbackCheckedLeases.contains(leaseID) { return false }
+        _loopbackCheckedLeases.insert(leaseID)
+        return true
+    }
+    /// Ann (2026-12-26): 取消操作 on the 开启个人热点
+    /// prompt ends the whole task, not just this device
+    /// step. Later steps / apps in the same lease throw
+    /// cancelled at once — no second prompt, no loopback
+    /// work. Other leases are untouched. Removed when
+    /// the lease ends.
+    private static var _hotspotPromptCancelledLeases: Set<UUID> = []
+    static var hotspotPromptCancelledThisOperation: Bool {
+        guard let leaseID = currentLeaseID else { return false }
+        lock.lock(); defer { lock.unlock() }
+        return _hotspotPromptCancelledLeases.contains(leaseID)
+    }
+    static func markHotspotPromptCancelledThisOperation() {
+        guard let leaseID = currentLeaseID else { return }
+        lock.lock(); _hotspotPromptCancelledLeases.insert(leaseID); lock.unlock()
+        debugLog("[DirectLockdown] 热点弹窗选了取消操作，本次任务终止")
     }
 
     // MARK: - Flowchart head
@@ -213,12 +287,20 @@ enum DirectLockdown {
     /// entry is directOrLoopback at the device step.
     static var mayUseDirect: Bool {
         guard isSystemSupported, hasLockdownRecord(log: false) else { return false }
-        lock.lock(); let unavailable = _unavailableThisOperation; lock.unlock()
-        guard !unavailable else { return false }
-        // Address already there (Wi-Fi / hotspot left on):
-        // direct can start. Pure cellular needs the switch.
-        return !sourceAddresses(log: false).isEmpty
-            || UserDefaults.standard.isAutoHotspotEnabled
+        guard !unavailableThisOperation else { return false }
+        // Ann (2026-12-26): pure cellular with the
+        // 自动开启热点 switch off also defers. The
+        // 开启个人热点 prompt is decided at the device
+        // step, before the loopback opens or cellular
+        // data toggles — deferring here is what keeps
+        // the prompt (and the signing progress) from
+        // arriving after those jumps already ran.
+        // Unsupported system / missing record never
+        // reach the prompt and keep the old loopback
+        // timing; a prompt choice of 回环继续 marks the
+        // operation unavailable, and loopbackAfterDirect
+        // then does the deferred setup there.
+        return true
     }
 
     private static func setActive(endpoint: String?, previousProtocol: PairingProtocol?) {
@@ -527,21 +609,36 @@ enum DirectLockdown {
     /// The flowchart, run once at the device step (the
     /// only caller is directOrLoopback): version ->
     /// Lockdown record -> address (pure cellular: switch
-    /// on jumps 开热点 and waits for the bridge address,
-    /// switch off / background goes loopback) -> probe
+    /// on jumps 开热点 and waits for the bridge address;
+    /// switch off shows the 开启个人热点 prompt in the
+    /// foreground, background goes loopback) -> probe
     /// 62078 -> direct live. False: caller runs the
     /// loopback path. Failure marks only this operation.
-    static func activateIfPossible() async -> Bool {
+    /// Throws CancellationError when the prompt's
+    /// 取消操作 ends the task, or when this lease is
+    /// cancelled while queueing for activation.
+    static func activateIfPossible() async throws -> Bool {
+        if hotspotPromptCancelledThisOperation { throw CancellationError() }
         if isActive { return true }
-        lock.lock(); let unavailable = _unavailableThisOperation; lock.unlock()
-        if unavailable { return false }
-        await acquireActivation()
-        let result = await activateLocked()
-        // Mark before releasing: a queued operation
-        // must see the failure, not probe/jump/toast again.
-        if !result, !Task.isCancelled { markUnavailableThisOperation() }
-        releaseActivation()
-        return result
+        if unavailableThisOperation { return false }
+        // Waiting for activation is cancellable; the
+        // cancelled waiter leaves the queue without
+        // activating and without marking its lease.
+        guard await activationGate.acquire(cancellable: true) else {
+            throw CancellationError()
+        }
+        do {
+            let result = try await activateLocked()
+            // Mark before releasing, on this lease only:
+            // its later steps skip direct, a queued other
+            // lease still probes on its own.
+            if !result, !Task.isCancelled { markUnavailableThisOperation() }
+            activationGate.release()
+            return result
+        } catch {
+            activationGate.release()
+            throw error
+        }
     }
 
     /// Ann (2026-12-26): falling back to the loopback
@@ -550,11 +647,15 @@ enum DirectLockdown {
     /// shortcut refresh has nobody to read it), and
     /// activateIfPossible marks the operation
     /// unavailable on failure, so a batch toasts once.
-    private static var _pendingToast: String?
+    /// Pending toast with its queue time: presented on
+    /// return to the foreground only while fresh; one
+    /// queued over two minutes ago is dropped instead
+    /// of explaining a fallback nobody remembers.
+    private static var _pendingToast: (text: String, at: Date)?
     private static var _toastObserverInstalled = false
     static func showLoopbackToast(_ text: String) {
         guard !Task.isCancelled else { return }
-        lock.lock(); _pendingToast = text
+        lock.lock(); _pendingToast = (text, Date())
         let install = !_toastObserverInstalled; _toastObserverInstalled = true; lock.unlock()
         if install {
             _ = NotificationCenter.default.addObserver(
@@ -571,14 +672,15 @@ enum DirectLockdown {
         }
     }
     private static func presentPendingToast() {
-        lock.lock(); let text = _pendingToast; _pendingToast = nil; lock.unlock()
-        guard let text else { return }
+        lock.lock(); let pending = _pendingToast; _pendingToast = nil; lock.unlock()
+        guard let pending, Date().timeIntervalSince(pending.at) <= 120 else { return }
+        let text = pending.text
         Task { @MainActor in
             guard UIApplication.shared.applicationState == .active,
                   let window = UIApplication.shared.connectedScenes
                     .compactMap({ ($0 as? UIWindowScene)?.windows.first(where: { $0.isKeyWindow }) }).first
             else {
-                lock.lock(); if _pendingToast == nil { _pendingToast = text }; lock.unlock()
+                lock.lock(); if _pendingToast == nil { _pendingToast = pending }; lock.unlock()
                 return
             }
             let toastView = ToastView(text: text, detailText: nil)
@@ -590,21 +692,70 @@ enum DirectLockdown {
         }
     }
 
-    private static func activateLocked() async -> Bool {
+    private static func activateLocked() async throws -> Bool {
+        if hotspotPromptCancelledThisOperation { throw CancellationError() }
         if isActive { return true }
         if Task.isCancelled { return false }
-        // A concurrent operation may have failed (and
-        // toasted) while this one waited for the lock.
-        lock.lock(); let unavailable = _unavailableThisOperation; lock.unlock()
-        if unavailable { return false }
+        // This lease may have been marked while it
+        // waited for the gate (its own earlier step).
+        if unavailableThisOperation { return false }
         var status = await evaluateAsync()
-        if status == .noAddress {
-            // Pure cellular. Switch off: no jump, loopback.
-            guard UserDefaults.standard.isAutoHotspotEnabled else {
-                debugLog("[DirectLockdown] 纯蜂窝没地址，自动开启热点关着，走回环")
-                showLoopbackToast("没拿到Wi-Fi/热点地址，走回环")
-                return false
+        if status == .noAddress, !UserDefaults.standard.isAutoHotspotEnabled {
+            // Pure cellular, switch off (Ann 2026-12-26):
+            // prompt here, at the device step, before the
+            // loopback opens or cellular data toggles.
+            // Only reached with a supported system and a
+            // Lockdown record (evaluate's noAddress), so
+            // unsupported devices never see it. Turning
+            // the prompt's switch on only saves it for
+            // next time (the shortcut is probably not set
+            // up yet, Ann 2026-12-26): this operation
+            // still waits for a manual hotspot, 回环继续,
+            // or 取消操作, and never jumps 开热点 — hence
+            // the shortcut branch below is the else-if,
+            // keyed on the switch as it was at entry.
+            var promptsShown = 0
+            while status == .noAddress {
+                promptsShown += 1
+                switch await HotspotPromptPresenter.present() {
+                case .loopback:
+                    debugLog("[DirectLockdown] 热点弹窗选了回环继续，走回环")
+                    return false
+                case .cancelled:
+                    markHotspotPromptCancelledThisOperation()
+                    throw CancellationError()
+                case .unavailable:
+                    // Background, or a foreground alert
+                    // that never cleared: loopback, but
+                    // say so with the usual toast instead
+                    // of falling back silently.
+                    debugLog("[DirectLockdown] 热点弹窗没法显示，走回环")
+                    showLoopbackToast("没拿到Wi-Fi/热点地址，走回环")
+                    return false
+                case .addressAppeared:
+                    debugLog("[DirectLockdown] 热点弹窗等待中地址出现，自动继续直连")
+                    invalidateStatusCache()
+                    status = await evaluateAsync()
+                    if status == .noAddress {
+                        // Manual address appeared, then
+                        // vanished before the probe (the
+                        // hotspot was toggled off again):
+                        // ask once more instead of a late
+                        // toast. Capped at two prompts so
+                        // a flapping address cannot loop.
+                        guard promptsShown < 2 else {
+                            debugLog("[DirectLockdown] 手动热点地址又消失，弹窗已达上限，走回环")
+                            showLoopbackToast("没拿到Wi-Fi/热点地址，走回环")
+                            return false
+                        }
+                        debugLog("[DirectLockdown] 手动热点地址又消失，再弹一次弹窗")
+                    }
+                }
+                if Task.isCancelled { return false }
             }
+        } else if status == .noAddress {
+            // Switch was already on at entry: jump
+            // 开热点 and wait for the bridge address.
             guard await runOpenHotspotShortcut() else {
                 showLoopbackToast("开热点失败，走回环")
                 return false
@@ -666,9 +817,12 @@ enum DirectLockdown {
     /// protocol so the loopback path works as before.
     /// The hotspot is left alone: idle, iOS closes it.
     static func deactivate(reason: String) async {
-        await acquireActivation()
+        // Leaving direct mode is cleanup: never
+        // cancellable, or a cancelled fallback could
+        // strand the endpoint/protocol in direct mode.
+        _ = await activationGate.acquire(cancellable: false)
         await deactivateLocked(reason: reason)
-        releaseActivation()
+        activationGate.release()
     }
 
     private static func deactivateLocked(reason: String) async {
@@ -736,5 +890,358 @@ enum DirectLockdown {
         }
         debugLog("[DirectLockdown] 等地址超时 \(timeout) 秒")
         return !sourceAddresses(log: false).isEmpty
+    }
+}
+
+// MARK: - 开启个人热点 prompt (Ann 2026-12-26)
+//
+// Pure cellular, supported system, Lockdown record in
+// hand, no Wi-Fi / hotspot-bridge address, and the
+// 自动开启热点 switch off: instead of silently falling
+// back (the old toast arrived after the loopback had
+// already opened and cellular data had toggled), ask at
+// the device step. Manual hotspot: the bridge address
+// appearing dismisses the prompt and direct continues
+// on its own. The switch only saves the setting for
+// next time — on or off, the prompt stays and nothing
+// jumps (the shortcut is probably not set up yet).
+// 回环继续 falls back; 取消操作 ends the task. Copy,
+// buttons and layout are Ann's; card shape follows the
+// 自定义应用 ID dialog, icon / buttons / switch follow
+// the theme color.
+
+/// One-at-a-time gate with a FIFO queue. A cancellable
+/// waiter that is cancelled while queued is removed
+/// and resumed exactly once with false; removal under
+/// the lock is what arbitrates against release()
+/// granting it at the same moment — whichever removes
+/// the waiter resumes it, the other finds nothing.
+/// A waiter granted before its cancellation lands
+/// returns true and its caller re-checks cancellation
+/// and releases, so ownership is never leaked or
+/// double-granted. Non-cancellable waiters (cleanup)
+/// ignore cancellation and always run.
+private final class AsyncGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var busy = false
+    private var waiters: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
+
+    /// True when granted (release() is then owed),
+    /// false only when cancelled while waiting.
+    func acquire(cancellable: Bool) async -> Bool {
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                lock.lock()
+                if cancellable, Task.isCancelled {
+                    lock.unlock()
+                    continuation.resume(returning: false)
+                } else if !busy {
+                    busy = true
+                    lock.unlock()
+                    continuation.resume(returning: true)
+                } else {
+                    waiters.append((id, continuation))
+                    lock.unlock()
+                }
+            }
+        } onCancel: {
+            guard cancellable else { return }
+            lock.lock()
+            guard let index = waiters.firstIndex(where: { $0.id == id }) else {
+                lock.unlock()
+                return
+            }
+            let waiter = waiters.remove(at: index)
+            lock.unlock()
+            waiter.continuation.resume(returning: false)
+        }
+    }
+
+    func release() {
+        lock.lock()
+        if waiters.isEmpty {
+            busy = false
+            lock.unlock()
+        } else {
+            // Ownership passes straight to the next
+            // waiter; busy stays true.
+            let next = waiters.removeFirst()
+            lock.unlock()
+            next.continuation.resume(returning: true)
+        }
+    }
+}
+
+enum HotspotPromptChoice {
+    case loopback
+    case cancelled
+    case addressAppeared
+    case unavailable
+}
+
+@MainActor
+private final class HotspotPromptPresenter {
+    private var continuation: CheckedContinuation<HotspotPromptChoice, Never>?
+    private var hosting: UIHostingController<HotspotPromptView>?
+    private var pollTask: Task<Void, Never>?
+
+    static func present() async -> HotspotPromptChoice {
+        let presenter = HotspotPromptPresenter()
+        return await withTaskCancellationHandler {
+            await presenter.present()
+        } onCancel: {
+            Task { @MainActor in presenter.finish(.cancelled) }
+        }
+    }
+
+    private func present() async -> HotspotPromptChoice {
+        // Wait for a presentable moment instead of
+        // silently falling back: a foreground alert
+        // (or a view still being presented/dismissed)
+        // gets up to 30s to clear, then the prompt
+        // shows. Background never waits — a workflow
+        // refresh has nobody to ask and goes loopback
+        // at once. The manual-hotspot address landing
+        // during the wait still auto-continues.
+        let deadline = Date().addingTimeInterval(30)
+        while true {
+            if Task.isCancelled { return .cancelled }
+            // Address landed between evaluate and here
+            // (hotspot just opened by hand): no prompt.
+            guard DirectLockdown.sourceAddresses(log: false).isEmpty else {
+                return .addressAppeared
+            }
+            if UIApplication.shared.applicationState == .background {
+                return .unavailable
+            }
+            if UIApplication.shared.applicationState == .active,
+               let presenter = presentableViewController() {
+                return await show(on: presenter)
+            }
+            guard Date() < deadline else { return .unavailable }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+        }
+    }
+
+    private func presentableViewController() -> UIViewController? {
+        guard let presenter = UIApplication.shared.topViewController(),
+              !(presenter is UIAlertController),
+              presenter.presentedViewController == nil,
+              !presenter.isBeingPresented,
+              !presenter.isBeingDismissed,
+              presenter.view.window != nil
+        else { return nil }
+        return presenter
+    }
+
+    private func show(on presenter: UIViewController) async -> HotspotPromptChoice {
+        debugLog("[DirectLockdown] 显示开启个人热点弹窗")
+        return await withCheckedContinuation { continuation in
+            self.continuation = continuation
+            let view = HotspotPromptView(
+                onLoopback: { [weak self] in self?.finish(.loopback) },
+                onCancel: { [weak self] in self?.finish(.cancelled) }
+            )
+            let hosting = UIHostingController(rootView: view)
+            self.hosting = hosting
+            // Centered card, tapping outside does not
+            // dismiss; only the buttons or the hotspot
+            // address appearing exit. The switch only
+            // saves the setting and leaves the prompt up.
+            hosting.modalPresentationStyle = .overFullScreen
+            hosting.modalTransitionStyle = .crossDissolve
+            hosting.view.backgroundColor = .clear
+            presenter.present(hosting, animated: true)
+            // Manual hotspot (step 3: 回到本页面，它会
+            // 自己继续进行）: poll for the bridge
+            // address while the prompt is up. Going to
+            // Settings backgrounds us and the poll
+            // pauses; returning resumes it and the
+            // address is seen at once.
+            pollTask = Task { @MainActor [weak self] in
+                while !Task.isCancelled {
+                    if !DirectLockdown.sourceAddresses(log: false).isEmpty {
+                        self?.finish(.addressAppeared)
+                        return
+                    }
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                }
+            }
+        }
+    }
+
+    private func finish(_ choice: HotspotPromptChoice) {
+        guard let continuation else { return }
+        self.continuation = nil
+        pollTask?.cancel()
+        pollTask = nil
+        debugLog("[DirectLockdown] 热点弹窗结束：\(choice)")
+        let hosting = self.hosting
+        self.hosting = nil
+        guard let hosting, hosting.presentingViewController != nil else {
+            // Never actually presented (the presenter
+            // vanished between the check and present):
+            // dismiss would have nothing to animate.
+            continuation.resume(returning: choice)
+            return
+        }
+        // Resume only once the dismiss animation has
+        // finished: the caller may jump to Shortcuts
+        // （回环继续） or start direct work right away,
+        // and neither may run under a half-dismissed
+        // prompt.
+        hosting.dismiss(animated: true) {
+            continuation.resume(returning: choice)
+        }
+    }
+}
+
+private struct HotspotPromptContentHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+private struct HotspotPromptView: View {
+    var onLoopback: () -> Void
+    var onCancel: () -> Void
+
+    // Saves on toggle, on or off; the prompt stays up
+    // and nothing jumps this time (Ann 2026-12-26).
+    @AppStorage("isAutoHotspotEnabled") private var isAutoHotspotEnabled: Bool = true
+    @State private var contentHeight: CGFloat = 500
+
+    // Icon, buttons and switch follow the theme color
+    // (Ann 2026-12-26), same source as the 自定义应用
+    // ID dialog.
+    private var theme: Color { Color(uiColor: ThemeManager.shared.primaryColor) }
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack {
+                Color.black.opacity(0.4)
+                    .ignoresSafeArea()
+                // Content scrolls inside the card and the
+                // buttons stay fixed at its bottom, so a
+                // small screen, landscape, or large text
+                // can never push them out of reach. The
+                // cap leaves room for the button row and
+                // the vertical padding around the card.
+                card(maxContentHeight: max(160, geometry.size.height - 105))
+                    .frame(maxWidth: 420)
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 24)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+
+    private func card(maxContentHeight: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                content
+                    .background(GeometryReader { proxy in
+                        Color.clear.preference(
+                            key: HotspotPromptContentHeightKey.self,
+                            value: proxy.size.height)
+                    })
+            }
+            // Hug the content when it fits, cap and
+            // scroll when it does not.
+            .frame(height: min(contentHeight, maxContentHeight))
+            .onPreferenceChange(HotspotPromptContentHeightKey.self) { height in
+                if height > 0 { contentHeight = height }
+            }
+
+            SwiftUI.Divider().padding(.horizontal, 18)
+            HStack(spacing: 0) {
+                SwiftUI.Button("取消操作") { onCancel() }
+                    .font(.system(size: 18))
+                    .foregroundColor(theme)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 16)
+                SwiftUI.Divider().frame(height: 24)
+                SwiftUI.Button("回环继续") { onLoopback() }
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundColor(theme)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 16)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .background(Color(uiColor: .systemBackground))
+        // Match the native sheet corner radius, same
+        // as the 自定义应用 ID dialog.
+        .clipShape(RoundedRectangle(cornerRadius: 38, style: .continuous))
+        .shadow(color: .black.opacity(0.25), radius: 24, y: 8)
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(theme.opacity(0.15))
+                        .frame(width: 56, height: 56)
+                    Image(systemName: "antenna.radiowaves.left.and.right")
+                        .font(.system(size: 26, weight: .medium))
+                        .foregroundColor(theme)
+                }
+                Text("开启个人热点")
+                    .font(.system(size: 20, weight: .semibold))
+            }
+            .frame(maxWidth: .infinity)
+
+            paragraph("你的设备支持免回环，蜂窝下需要开启热点才能进行，不用担心热点会在闲置90秒自动关闭")
+            paragraph("不想开启热点可以点击「回环继续」，它会用回环继续进行。")
+            paragraph("点击「取消操作」，本次任务终止。")
+
+            VStack(alignment: .leading, spacing: 8) {
+                step(1, "打开「设置 › 个人热点」。")
+                step(2, "把「允许其他人加入」关掉，再打开。")
+                step(3, "回到本页面，它会自己继续进行！")
+            }
+
+            Toggle(isOn: $isAutoHotspotEnabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("自动开启热点")
+                        .font(.system(size: 16))
+                        .foregroundColor(.primary)
+                    Text("需配置好快捷指令使用，以后热点会自动开启。")
+                        .font(.system(size: 13))
+                        .foregroundColor(.secondary)
+                }
+            }
+            .tint(theme)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(Color(uiColor: .secondarySystemBackground))
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .padding(.horizontal, 22)
+        .padding(.top, 22)
+        .padding(.bottom, 18)
+    }
+
+    private func paragraph(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 15))
+            .foregroundColor(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func step(_ number: Int, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Text("\(number).")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(theme)
+                .frame(width: 22, alignment: .leading)
+            Text(text)
+                .font(.system(size: 15))
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
     }
 }

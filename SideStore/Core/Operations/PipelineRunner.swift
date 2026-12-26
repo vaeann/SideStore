@@ -141,16 +141,17 @@ final class PipelineRunner: Sendable
             : try await LocalDevVPNLoopbackManager.shared.beginIfNeeded()
         // Direct-mode lease counted per Pipeline run,
         // not per ensureMinimuxerReady call inside it.
-        DirectLockdown.beginUse()
+        // The lease end (inside withUse) runs before
+        // the loopback cleanup below, as before.
         do {
-            let result = try await performInternal(operations, handler: handler, group: group)
-            await DirectLockdown.endUse()
+            let result = try await DirectLockdown.withUse {
+                try await performInternal(operations, handler: handler, group: group)
+            }
             if loopbackStarted || group.loopbackStartedByPipeline {
                 await LocalDevVPNLoopbackManager.shared.endIfNeeded()
             }
             return result
         } catch {
-            await DirectLockdown.endUse()
             if loopbackStarted || group.loopbackStartedByPipeline {
                 await LocalDevVPNLoopbackManager.shared.endIfNeeded()
             }
@@ -273,7 +274,20 @@ final class PipelineRunner: Sendable
         // and the direct/loopback decision happen once
         // in order instead of racing per operation.
         for operation in operations {
+            // Ann (2026-12-26): 取消操作 on the
+            // 开启个人热点 prompt ends the whole task.
+            // performOperation swallows the cancellation
+            // per app, so stop the batch here instead of
+            // signing the next app and prompting again.
+            if DirectLockdown.hotspotPromptCancelledThisOperation {
+                group.error = OperationError.cancelled
+                throw OperationError.cancelled
+            }
             try await self.performOperation(for: operation, handler: handler, group: group, operationsCount: operationsCount)
+        }
+        if DirectLockdown.hotspotPromptCancelledThisOperation {
+            group.error = OperationError.cancelled
+            throw OperationError.cancelled
         }
 
         // Run standalone batch profile injection if cellular refresh group with at least 2 operations

@@ -258,13 +258,15 @@ public func isMinimuxerReady() async -> Result<Bool, MinimuxerError> {
 }
 
 public func ensureMinimuxerReady() async throws {
-    // Ann (2026-12-25): loopback-free direct first, no
-    // switch and no version check. Supported -> direct;
-    // anything else falls through to the loopback path
-    // below unchanged. Hotspot shortcut only in foreground.
-    let allowHotspotShortcut = await MainActor.run { UIApplication.shared.applicationState == .active }
-    if await DirectLockdown.activateIfPossible(allowHotspotShortcut: allowHotspotShortcut) {
-        debugLog("[SideStore] ensureMinimuxerReady: 免回环直连就绪")
+    // Ann (2026-12-26): direct is decided at the device
+    // step (directOrLoopback), not here — opening the
+    // hotspot at the pipeline gate jumped before signing
+    // / downloading even started. Direct live, or the
+    // flowchart head says it may work: pass, and the
+    // device step probes / opens the hotspot / falls
+    // back to the loopback there.
+    if DirectLockdown.isActive || DirectLockdown.mayUseDirect {
+        debugLog("[SideStore] ensureMinimuxerReady: 直连已就绪或可能直连，设备步再定")
         return
     }
     if CellularRefreshManager.shared.isEnabled && UserDefaults.standard.enableEMPforWireguard {
@@ -353,92 +355,91 @@ func minimuxerStop() async throws {
     #endif
 }
 
-/// Ann (2026-12-26): direct-mode work runs in the
-/// gateway's CoreDeviceProxy RSD tunnel (classic
-/// 62078 services are closed by iOS 17.4+). A
-/// direct failure exits direct mode and retries once on
-/// the loopback path: suppress direct so beginIfNeeded
-/// opens the loopback instead of re-entering direct,
-/// run the minimuxer call, close what we opened. When
-/// direct is not live this is exactly the old path.
+/// Ann (2026-12-26): the one direct entry, at the
+/// device step. Flowchart head first (version, record,
+/// address / hotspot switch, probe 62078): direct live
+/// runs the direct call; anything else runs the
+/// loopback call, with the deferred loopback setup
+/// (open loopback, turn cellular data off) done here.
+/// A direct failure exits direct and retries the same
+/// call once on the loopback. Cancel never falls back.
 private func directOrLoopback<T>(
     _ name: String,
     direct: (String) async throws -> T,
     loopback: () async throws -> T
 ) async throws -> T {
-    // Ann (2026-12-25): direct first at the work entry
-    // too. Deactivate on Wi-Fi with the loopback manager
-    // off never activated direct before removeProfile,
-    // so it always ran minimuxer. Only while an
-    // operation lease is held, so direct mode (and a
-    // hotspot we opened) always has an endUse to close
-    // it. Suppressed/failed-this-run returns at once.
-    if DirectLockdown.activeSource == nil, DirectLockdown.operationInFlight {
-        let allowHotspotShortcut = await MainActor.run { UIApplication.shared.applicationState == .active }
-        _ = await DirectLockdown.activateIfPossible(allowHotspotShortcut: allowHotspotShortcut)
-    }
-    guard let source = DirectLockdown.activeSource else {
+    // No lease: exactly the old loopback path.
+    guard DirectLockdown.operationInFlight else {
         if Task.isCancelled { throw CancellationError() }
         return try await loopback()
+    }
+    // One device step at a time: the direct endpoint is
+    // global, so concurrent operations queue here
+    // instead of probing / jumping / toasting twice.
+    await DirectLockdown.acquireDeviceStep()
+    do {
+        let result = try await directOrLoopbackLocked(name, direct: direct, loopback: loopback)
+        DirectLockdown.releaseDeviceStep()
+        return result
+    } catch {
+        DirectLockdown.releaseDeviceStep()
+        throw error
+    }
+}
+
+private func directOrLoopbackLocked<T>(
+    _ name: String,
+    direct: (String) async throws -> T,
+    loopback: () async throws -> T
+) async throws -> T {
+    if Task.isCancelled { throw CancellationError() }
+    _ = await DirectLockdown.activateIfPossible()
+    // Cancelled while probing / opening the hotspot /
+    // queueing: stop here, never start the work and
+    // never fall back.
+    if Task.isCancelled { throw CancellationError() }
+    guard let source = DirectLockdown.activeSource else {
+        return try await loopbackAfterDirect(name, loopback)
     }
     do {
         debugLog("[SideStore] \(name)：直连执行（源 \(source)）")
         return try await direct(source)
     } catch {
-        // Cancelled by the user: stop, do not fall back
-        // to the loopback and install anyway.
         if error is CancellationError || Task.isCancelled {
             debugLog("[SideStore] \(name)：已取消，不退回环")
             throw CancellationError()
         }
         debugLog("[SideStore] \(name)：直连失败（\(error)），退回环重试")
-        DirectLockdown.noteDirectWorkFailure()
+        DirectLockdown.markUnavailableThisOperation()
+        DirectLockdown.showLoopbackToast("直连失败，走回环")
         await DirectLockdown.deactivate(reason: "\(name) 直连失败")
+        if Task.isCancelled { throw CancellationError() }
         return try await loopbackAfterDirect(name, loopback)
     }
 }
 
-/// Loopback retry after leaving direct mode: open the
-/// loopback if the manager is enabled, run the
-/// minimuxer call, close only what this call opened.
+/// Loopback call after direct did not run: do the setup
+/// the early gates deferred, in cellular order — turn
+/// cellular data off first (Ann's 关蜂窝 branch opens
+/// the loopback itself, and the workflow coordinator
+/// owns that toggle in the background), then open the
+/// loopback only if it is still not up (Wi-Fi line).
+/// Both stay up for the rest of the operation; cleanup
+/// is endUse / the operation's own turn-on, in
+/// close-loopback-then-restore-data order.
 private func loopbackAfterDirect<T>(_ name: String, _ body: () async throws -> T) async throws -> T {
-    // Ann (2026-12-25): one fallback per run. Marking
-    // direct failed stops later apps in the batch from
-    // re-entering direct and jumping 开回环 again; the
-    // loopback this call starts stays up until the run
-    // ends (DirectLockdown.endUse closes it).
-    DirectLockdown.markDirectFailedThisRun()
-    DirectLockdown.beginSuppressDirect()
-    var loopbackStarted = false
-    do {
-        loopbackStarted = try await LocalDevVPNLoopbackManager.shared.beginIfNeeded()
-    } catch {
-        DirectLockdown.endSuppressDirect()
-        debugLog("[SideStore] \(name)：退回环开回环失败（\(error)）")
-        throw error
+    if Task.isCancelled { throw CancellationError() }
+    if CellularRefreshManager.shared.isEnabled && UserDefaults.standard.enableEMPforWireguard {
+        throw OperationError.invalidVPN(
+            reason: "WireGuard VPN is not supported with Cellular Refresh because iOS pauses the WireGuard tunnel when cellular data is toggled off."
+        )
     }
-    // Pure cellular: the operation's own turnOffData was
-    // skipped while direct was live, so do it here (no-op
-    // on Wi-Fi); turnOn after, the operation's own turnOn
-    // then no-ops.
     await CellularRefreshManager.shared.turnOffDataIfNeeded()
-    // Leave a fallback-started loopback up for the rest
-    // of the run (endUse closes it); only close here
-    // when no operation lease is held.
-    let leaveLoopbackUp = loopbackStarted && DirectLockdown.operationInFlight
-    if leaveLoopbackUp { DirectLockdown.markFallbackLoopbackStarted() }
-    do {
-        let result = try await body()
-        await CellularRefreshManager.shared.turnOnDataIfNeeded()
-        if loopbackStarted && !leaveLoopbackUp { await LocalDevVPNLoopbackManager.shared.endIfNeeded() }
-        DirectLockdown.endSuppressDirect()
-        return result
-    } catch {
-        await CellularRefreshManager.shared.turnOnDataIfNeeded()
-        if loopbackStarted && !leaveLoopbackUp { await LocalDevVPNLoopbackManager.shared.endIfNeeded() }
-        DirectLockdown.endSuppressDirect()
-        throw error
-    }
+    if Task.isCancelled { throw CancellationError() }
+    let loopbackStarted = try await LocalDevVPNLoopbackManager.shared.beginIfNeeded()
+    if loopbackStarted { DirectLockdown.markFallbackLoopbackStarted() }
+    if Task.isCancelled { throw CancellationError() }
+    return try await body()
 }
 
 func installProvisioningProfiles(_ profileData: Data) async throws {
@@ -449,11 +450,10 @@ func installProvisioningProfiles(_ profileData: Data) async throws {
     debugLog("[SideStore] installProvisioningProfiles(profileData) invoked")
     try await directOrLoopback("installProvisioningProfiles",
         direct: { source in
-            // Ann (2026-12-26): misagent runs inside a
-            // CoreDeviceProxy RSD tunnel built by the
-            // gateway from the direct endpoint; classic
-            // 62078 misagent is closed by iOS 17.4+.
-            debugLog("[SideStore] installProvisioningProfiles：直连 RSD 隧道（源 \(source)）")
+            // Ann (2026-12-26): misagent classic 62078 +
+            // heartbeat (154 device-proved); tunnel-internal
+            // misagent writes time out.
+            debugLog("[SideStore] installProvisioningProfiles：直连经典+heartbeat（源 \(source)）")
             try await minimuxer.core.installProvisioningProfile(profile: profileData)
         },
         loopback: {
@@ -474,7 +474,7 @@ func removeProvisioningProfile(_ id: String) async throws {
     // loopback only when direct truly fails.
     try await directOrLoopback("removeProvisioningProfile",
         direct: { source in
-            debugLog("[SideStore] removeProvisioningProfile：直连 RSD 隧道（源 \(source)）")
+            debugLog("[SideStore] removeProvisioningProfile：直连经典+heartbeat（源 \(source)）")
             try await minimuxer.core.removeProvisioningProfile(id: id)
         },
         loopback: {
@@ -512,7 +512,7 @@ func sendIpaAfc(_ bundleId: String, _ rawBytes: Data) async throws {
     debugLog("[SideStore] sendIpaAfc(bundleId, rawBytes) invoked")
     try await directOrLoopback("sendIpaAfc",
         direct: { source in
-            debugLog("[SideStore] sendIpaAfc：直连 RSD 隧道（源 \(source)）")
+            debugLog("[SideStore] sendIpaAfc：直连经典+heartbeat（源 \(source)）")
             try await minimuxer.core.sendIpaAfc(bundleId: bundleId, ipaBytes: rawBytes)
         },
         loopback: {
@@ -531,7 +531,7 @@ func sendAppBundleAfc(_ bundleId: String, at appURL: URL) async throws {
     debugLog("[SideStore] sendAppBundleAfc(bundleId, appURL) invoked")
     try await directOrLoopback("sendAppBundleAfc",
         direct: { source in
-            debugLog("[SideStore] sendAppBundleAfc：直连 RSD 隧道（源 \(source)）")
+            debugLog("[SideStore] sendAppBundleAfc：直连经典+heartbeat（源 \(source)）")
             try await minimuxer.core.sendAppBundleAfc(bundleId: bundleId, appURL: appURL)
         },
         loopback: {
@@ -550,7 +550,7 @@ func installIPA(_ bundleId: String) async throws {
     debugLog("[SideStore] installIPA(bundleId) invoked")
     try await directOrLoopback("installIPA",
         direct: { source in
-            debugLog("[SideStore] installIPA：直连 RSD 隧道（源 \(source)）")
+            debugLog("[SideStore] installIPA：直连经典+heartbeat（源 \(source)）")
             try await minimuxer.core.installIpa(bundleId: bundleId)
         },
         loopback: {
@@ -569,7 +569,7 @@ func installAppBundle(_ bundleId: String, appName: String) async throws {
     debugLog("[SideStore] installAppBundle(bundleId, appName) invoked")
     try await directOrLoopback("installAppBundle",
         direct: { source in
-            debugLog("[SideStore] installAppBundle：直连 RSD 隧道（源 \(source)）")
+            debugLog("[SideStore] installAppBundle：直连经典+heartbeat（源 \(source)）")
             try await minimuxer.core.installAppBundle(bundleId: bundleId, appName: appName)
         },
         loopback: {
@@ -593,10 +593,29 @@ func fetchUDID(forceLive: Bool = false) async throws -> String {
         return cachedUDID
     }
     debugLog("[SideStore] fetchUDID() invoked (forceLive: \(forceLive))")
-    // Direct when live, but a probe failure here must not
-    // tear direct mode down or jump the loopback shortcut
-    // (health/boot checks call this); fall through to the
-    // minimuxer query, which reaches the same endpoint.
+    func minimuxerUDID() async throws -> String {
+        try await withRemotePairingRetry {
+            let udid = try await minimuxer.core.fetchUDID()
+            guard !udid.isEmpty else {
+                throw OperationError.unknownUDID(reason: "Minimuxer returned empty UDID.")
+            }
+            Keychain.shared.deviceUDID = udid
+            return udid
+        }
+    }
+    // Inside an operation this is a device step, so it
+    // runs the flowchart like every other device call
+    // (safeFetchUDID holds the lease). Health/boot
+    // checks hold no lease and keep the old query.
+    if DirectLockdown.operationInFlight {
+        return try await directOrLoopback("fetchUDID",
+            direct: { source in
+                let udid = try await DirectLockdownClient.fetchUDID(source: source)
+                Keychain.shared.deviceUDID = udid
+                return udid
+            },
+            loopback: { try await minimuxerUDID() })
+    }
     if let source = DirectLockdown.activeSource {
         do {
             let udid = try await DirectLockdownClient.fetchUDID(source: source)
@@ -606,14 +625,7 @@ func fetchUDID(forceLive: Bool = false) async throws -> String {
             debugLog("[SideStore] fetchUDID 直连失败（\(error)），改问 minimuxer")
         }
     }
-    return try await withRemotePairingRetry {
-        let udid = try await minimuxer.core.fetchUDID()
-        guard !udid.isEmpty else {
-            throw OperationError.unknownUDID(reason: "Minimuxer returned empty UDID.")
-        }
-        Keychain.shared.deviceUDID = udid
-        return udid
-    }
+    return try await minimuxerUDID()
     #endif
 }
 

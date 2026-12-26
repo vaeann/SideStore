@@ -269,12 +269,9 @@ final class PipelineRunner: Sendable
         debugLog("[PipelineRunner] Configured pipeline for \(operationsCount) operation(s): isCellularRefreshGroup = \(isCellularRefreshGroup) (isCellularMode = \(CellularRefreshManager.shared.isCellularMode))")
 
         // Ann (2026-12-25): batch runs one by one, not
-        // in parallel. The first operation may pause on
-        // the manual-hotspot prompt; the rest queue
-        // behind it and follow its choice (hotspot on ->
-        // address exists, no second prompt; cancelled ->
-        // the 10-minute hotspot-attempt interval blocks
-        // a repeat prompt), so no shared-choice state.
+        // in parallel, so device steps, shortcut jumps
+        // and the direct/loopback decision happen once
+        // in order instead of racing per operation.
         for operation in operations {
             try await self.performOperation(for: operation, handler: handler, group: group, operationsCount: operationsCount)
         }

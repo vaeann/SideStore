@@ -51,7 +51,11 @@ final class InjectBatchProfilesOperation: BaseStandaloneOperation<StandaloneOper
             // disconnected mid-run): installing profiles over a dead
             // loopback fails halfway with InvalidVPN after data has
             // already been toggled. Loopback-only probe, no network check.
-            guard await CellularRefreshManager.shared.isLoopbackReady(timeout: 2.0) else {
+            // Ann (2026-12-26): direct may work at the
+            // device step; do not fail on the loopback
+            // gate before it gets its turn.
+            guard DirectLockdown.isActive || DirectLockdown.mayUseDirect
+                || await CellularRefreshManager.shared.isLoopbackReady(timeout: 2.0) else {
                 throw OperationError.invalidVPN(reason: "回环 10.7.0.1 不通，请检查回环连接是否正常，再重试。")
             }
 

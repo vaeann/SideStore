@@ -2,19 +2,23 @@
 //  DirectLockdown.swift
 //  SideStore
 //
-//  Ann's fork (2026-12-25): loopback-free direct connection.
-//  No switch, no system-version check: when a Lockdown record
-//  exists and a Wi-Fi / hotspot-bridge address is available,
-//  probe lockdownd directly (the socket shape siboot V proved
+//  Ann's fork (2026-12-26): loopback-free direct connection,
+//  one line, in this order: iOS >= 26.4 -> Lockdown record
+//  -> Wi-Fi / hotspot-bridge address (pure cellular: the
+//  自动开启热点 switch runs the shortcut to open the
+//  hotspot, then wait for its address) -> probe 62078 ->
+//  direct work, and any direct failure retries once on
+//  the loopback with a light pill toast saying why
+//  (missing record / no address / hotspot failed /
+//  62078 unreachable / direct failed).
+//  No prompt, no turn-off jump (an idle
+//  hotspot closes itself), no failure memory beyond the
+//  operation in flight. Socket shape proved in siboot V
 //  on device 2026-12-24: IPv4-mapped IPv6, bound to lo0,
 //  sourced from the Wi-Fi/bridge address, aimed at
-//  ::ffff:0.0.0.0:62078). If the probe answers, direct
-//  mode is live: minimuxer's endpoint is pointed at this
-//  device (::ffff:<ip>) with the Lockdown record, and
-//  the gateway runs refresh/install work inside a
-//  CoreDeviceProxy RSD tunnel (Ann 2026-12-26: classic
-//  62078 services are closed by iOS 17.4+).
-//  Any failure restores the loopback path.
+//  ::ffff:0.0.0.0:62078. misagent/afc/installation_proxy
+//  run classic 62078 + heartbeat; delete/JIT/DDI run in
+//  the gateway's RSD tunnel (154, device-proved).
 //
 
 import Foundation
@@ -32,7 +36,7 @@ enum DirectLockdownStatus: Equatable {
         switch self {
         case .supported: return "支持"
         case .missingLockdownRecord: return "缺 Lockdown 记录"
-        case .noAddress: return "没拿到地址"
+        case .noAddress: return "没拿到Wi-Fi/热点地址"
         case .systemUnsupported: return "系统不支持"
         case .unreachable: return "连不上"
         }
@@ -51,19 +55,6 @@ enum DirectLockdown {
     private static var _activeEndpoint: String?
     private static var _previousProtocol: PairingProtocol?
     private static var _cachedStatus: (status: DirectLockdownStatus, at: Date, sources: [String])?
-    /// Last FAILED hotspot attempt. Ann (2026-12-25):
-    /// cooldown counts failure only — a successful
-    /// hotspot direct run must not block the next
-    /// operation 10 minutes later from opening the
-    /// hotspot again. Failure still cools down so a
-    /// broken shortcut does not jump every operation.
-    private static var _lastHotspotFailure: Date = .distantPast
-    /// We ran 开热点 this session. The full flow turns
-    /// it off once at the end; a missed turn-off is
-    /// fine (no device connected, iOS closes it), so
-    /// no persisted mark / 补关 / verify. In-memory
-    /// only, cleared before the one 关热点 jump.
-    private static var _hotspotStartedByUs = false
     /// Operations (Pipeline runs / safe* wrappers)
     /// currently in flight. Counted at the operation
     /// entry, NOT in ensureMinimuxerReady: ensure may
@@ -72,14 +63,31 @@ enum DirectLockdown {
     /// and an operation that never entered direct mode
     /// must not steal another operation's lease.
     private static var _operationCount = 0
-    /// Manual-hotspot prompt is on screen (outside the
-    /// activation lock): other activations must not
-    /// turn the hotspot off under it.
-    private static var _promptInProgress = false
     /// Serializes activate/deactivate so concurrent
     /// operations cannot interleave probe/switch/restore.
     private static var _activationBusy = false
     private static var _activationWaiters: [CheckedContinuation<Void, Never>] = []
+    /// Serializes whole device steps (activate + work +
+    /// fallback): the direct endpoint/protocol is global,
+    /// so concurrent operations cannot each probe, jump
+    /// 开热点, toast, or flip the endpoint under the
+    /// other. The second waits, then reuses direct or
+    /// sees this operation's failure mark.
+    private static var _deviceBusy = false
+    private static var _deviceWaiters: [CheckedContinuation<Void, Never>] = []
+
+    static func acquireDeviceStep() async {
+        await withCheckedContinuation { cont in
+            lock.lock()
+            if !_deviceBusy { _deviceBusy = true; lock.unlock(); cont.resume() }
+            else { _deviceWaiters.append(cont); lock.unlock() }
+        }
+    }
+    static func releaseDeviceStep() {
+        lock.lock()
+        if _deviceWaiters.isEmpty { _deviceBusy = false; lock.unlock() }
+        else { let next = _deviceWaiters.removeFirst(); lock.unlock(); next.resume() }
+    }
 
     private static func acquireActivation() async {
         await withCheckedContinuation { cont in
@@ -106,6 +114,7 @@ enum DirectLockdown {
     /// the page refreshes in the background and only a
     /// real mode change adds/removes rows.
     static var lastKnownStatus: DirectLockdownStatus? {
+        if !isSystemSupported { return .systemUnsupported }
         lock.lock()
         let cached = _cachedStatus
         lock.unlock()
@@ -127,14 +136,24 @@ enum DirectLockdown {
         if last {
             await deactivateLocked(reason: "操作结束")
             lock.lock()
-            _directFailedThisRun = false
+            _unavailableThisOperation = false
             let closeLoopback = _fallbackLoopbackStarted
             _fallbackLoopbackStarted = false
             lock.unlock()
-            if closeLoopback {
-                debugLog("[DirectLockdown] 本批结束，关退回环时开的回环")
+            // One cleanup order for every lease holder
+            // (pipeline group and independent safe*
+            // entries alike): close the loopback we
+            // started first （关回环 also stops Surge in
+            // Ann's shortcut), then restore cellular
+            // data （开蜂窝 restarts Surge). Independent
+            // entries have no pipeline cleanup, so data
+            // turned off by the fallback is restored
+            // here instead of staying off.
+            if closeLoopback || LocalDevVPNLoopbackManager.shared.didStartLoopback {
+                debugLog("[DirectLockdown] 本批结束，关管线开的回环")
                 await LocalDevVPNLoopbackManager.shared.endIfNeeded()
             }
+            await CellularRefreshManager.shared.turnOnDataIfNeeded()
         }
         releaseActivation()
     }
@@ -154,57 +173,52 @@ enum DirectLockdown {
         return String(endpoint.dropFirst("::ffff:".count))
     }
 
-    /// Set while a direct failure (or delete/deactivate,
-    /// which has no direct client) falls back to the
-    /// loopback: beginIfNeeded/ensureMinimuxerReady must
-    /// not re-enter direct mode under the fallback.
-    private static var _suppressDirectCount = 0
-    /// Ann (2026-12-25): after a direct failure (or a
-    /// no-direct-client op) falls back to the loopback,
-    /// do not re-enter direct for the rest of this run:
-    /// a batch would otherwise jump 开回环/关回环 once
-    /// per app. Cleared when the last operation ends.
-    private static var _directFailedThisRun = false
-    /// The fallback started the loopback and left it up
-    /// for the rest of the run; endUse (last one out)
-    /// closes it, so a batch jumps 开回环 only once.
+    /// Direct already failed (or could not start) in the
+    /// operation in flight: later steps of the same batch
+    /// go straight to the loopback instead of probing /
+    /// jumping 开热点 once per step. Cleared by endUse
+    /// when the last operation ends; the next operation
+    /// probes again from the top of the flowchart.
+    private static var _unavailableThisOperation = false
+    /// The loopback retry started the tunnel and leaves
+    /// it up for the rest of the operation; endUse (last
+    /// one out) closes it, so a batch jumps 开回环 once.
     private static var _fallbackLoopbackStarted = false
-    static func markDirectFailedThisRun() {
-        lock.lock(); _directFailedThisRun = true; lock.unlock()
-        debugLog("[DirectLockdown] 本批不再进直连，退回环跑完")
+    static func markUnavailableThisOperation() {
+        lock.lock(); _unavailableThisOperation = true; lock.unlock()
+        debugLog("[DirectLockdown] 本次操作不再进直连，走回环跑完")
     }
     static func markFallbackLoopbackStarted() {
         lock.lock(); _fallbackLoopbackStarted = true; lock.unlock()
-    }
-    private static func noteHotspotFailure(reason: String) {
-        lock.lock(); _lastHotspotFailure = Date(); lock.unlock()
-        debugLog("[DirectLockdown] 热点尝试失败（\(reason)），10 分钟内不再跳开热点")
-    }
-    private static func clearHotspotFailure() {
-        lock.lock(); _lastHotspotFailure = .distantPast; lock.unlock()
-    }
-    /// Direct work failed after we opened the hotspot:
-    /// that attempt counts as failed, so the next
-    /// operation does not jump 开热点 again right away
-    /// (e.g. the JIT retry loop). Wi-Fi direct failure
-    /// (hotspot not ours) does not cool the hotspot down.
-    static func noteDirectWorkFailure() {
-        lock.lock(); let ours = _hotspotStartedByUs; lock.unlock()
-        if ours { noteHotspotFailure(reason: "直连干活失败") }
     }
     static var operationInFlight: Bool {
         lock.lock(); defer { lock.unlock() }
         return _operationCount > 0
     }
-    static func beginSuppressDirect() {
-        lock.lock(); _suppressDirectCount += 1; lock.unlock()
+
+    // MARK: - Flowchart head
+
+    /// iOS 26.4+: below it the sandbox refuses the direct
+    /// 62078 connection, so nothing probes or jumps.
+    static var isSystemSupported: Bool {
+        ProcessInfo.processInfo.isOperatingSystemAtLeast(
+            OperatingSystemVersion(majorVersion: 26, minorVersion: 4, patchVersion: 0))
     }
-    static func endSuppressDirect() {
-        lock.lock(); _suppressDirectCount = max(0, _suppressDirectCount - 1); lock.unlock()
-    }
-    private static var isDirectSuppressed: Bool {
-        lock.lock(); defer { lock.unlock() }
-        return _suppressDirectCount > 0
+
+    /// Cheap head of the flowchart for the early gates
+    /// (loopback start / data toggle / readiness): direct
+    /// may still work at the device step, so they defer
+    /// instead of opening the loopback / toggling data
+    /// first. No probe, no jump here; the one activation
+    /// entry is directOrLoopback at the device step.
+    static var mayUseDirect: Bool {
+        guard isSystemSupported, hasLockdownRecord(log: false) else { return false }
+        lock.lock(); let unavailable = _unavailableThisOperation; lock.unlock()
+        guard !unavailable else { return false }
+        // Address already there (Wi-Fi / hotspot left on):
+        // direct can start. Pure cellular needs the switch.
+        return !sourceAddresses(log: false).isEmpty
+            || UserDefaults.standard.isAutoHotspotEnabled
     }
 
     private static func setActive(endpoint: String?, previousProtocol: PairingProtocol?) {
@@ -228,7 +242,7 @@ enum DirectLockdown {
     /// True when a Lockdown record with the classic keys is on
     /// disk (PairingFile_Lockdown.plist, or the legacy combined
     /// file). Same keys the pairing page calls Lockdown 记录.
-    static func hasLockdownRecord() -> Bool {
+    static func hasLockdownRecord(log: Bool = true) -> Bool {
         let docs = FileManager.default.documentsDirectory
         let names = [AppConstants.Pairing.lockdownPairingFileName,
                      AppConstants.Pairing.legacyPairingFileName]
@@ -239,11 +253,11 @@ enum DirectLockdown {
             else { continue }
             let keys = ["HostCertificate", "HostPrivateKey", "HostID", "SystemBUID"]
             if keys.allSatisfy({ plist[$0] != nil }) {
-                debugLog("[DirectLockdown] Lockdown 记录在 \(name) 里")
+                if log { debugLog("[DirectLockdown] Lockdown 记录在 \(name) 里") }
                 return true
             }
         }
-        debugLog("[DirectLockdown] 缺 Lockdown 记录")
+        if log { debugLog("[DirectLockdown] 缺 Lockdown 记录") }
         return false
     }
 
@@ -251,9 +265,9 @@ enum DirectLockdown {
 
     /// This device's Wi-Fi (en0) / hotspot bridge (bridge*)
     /// IPv4 addresses, bridge last (Wi-Fi first).
-    static func sourceAddresses() -> [String] { sourceAddressEntries().map(\.ip) }
+    static func sourceAddresses(log: Bool = true) -> [String] { sourceAddressEntries(log: log).map(\.ip) }
 
-    private static func sourceAddressEntries() -> [(name: String, ip: String)] {
+    private static func sourceAddressEntries(log: Bool) -> [(name: String, ip: String)] {
         var wifi: [(name: String, ip: String)] = []
         var bridge: [(name: String, ip: String)] = []
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
@@ -277,7 +291,7 @@ enum DirectLockdown {
             if name == "en0" { wifi.append((name, ip)) } else { bridge.append((name, ip)) }
         }
         let all = wifi + bridge
-        debugLog("[DirectLockdown] 源地址 \(all.map(\.ip))")
+        if log { debugLog("[DirectLockdown] 源地址 \(all.map(\.ip))") }
         return all
     }
 
@@ -465,7 +479,9 @@ enum DirectLockdown {
             }
         }
         let status: DirectLockdownStatus
-        if !hasLockdownRecord() {
+        if !isSystemSupported {
+            status = .systemUnsupported
+        } else if !hasLockdownRecord() {
             status = .missingLockdownRecord
         } else {
             if sources.isEmpty {
@@ -490,9 +506,12 @@ enum DirectLockdown {
                 }
             }
         }
-        if pairingFileStamp() == stamp {
+        // Only a supported verdict is cached: a failure
+        // (62078 unreachable, no address) must not stick
+        // for 30s after the network is fixed.
+        if pairingFileStamp() == stamp, status.isSupported {
             lock.lock(); _cachedStatus = (status, Date(), sources); lock.unlock()
-        } else {
+        } else if pairingFileStamp() != stamp {
             debugLog("[DirectLockdown] 配对文件检测期间变了，旧状态不写缓存")
         }
         debugLog("[DirectLockdown] 状态 \(status.healthText)")
@@ -505,128 +524,118 @@ enum DirectLockdown {
 
     // MARK: - Activation
 
-    /// Try to enter direct mode. Returns true when direct is
-    /// live; false means the caller proceeds on the loopback
-    /// path exactly as before. On pure cellular with no
-    /// address, run the 蜂窝回环控制 shortcut with 开热点
-    /// (foreground only, same shortcuts:// jump as the
-    /// cellular-data toggle), wait for the bridge address,
-    /// then re-probe. Failure falls back to loopback;
-    /// cancelling the manual prompt does not jump to
-    /// 关热点 (nothing of ours to turn off).
-    private enum ActivateOutcome { case done(Bool), needsManualPrompt }
-
-    static func activateIfPossible(allowHotspotShortcut: Bool) async -> Bool {
-        if isDirectSuppressed {
-            debugLog("[DirectLockdown] 直连被抑制（退回环中），不进入直连")
-            return false
-        }
-        lock.lock(); let failedThisRun = _directFailedThisRun; lock.unlock()
-        if failedThisRun {
-            debugLog("[DirectLockdown] 本批直连已失败过，不再进直连")
-            return false
-        }
+    /// The flowchart, run once at the device step (the
+    /// only caller is directOrLoopback): version ->
+    /// Lockdown record -> address (pure cellular: switch
+    /// on jumps 开热点 and waits for the bridge address,
+    /// switch off / background goes loopback) -> probe
+    /// 62078 -> direct live. False: caller runs the
+    /// loopback path. Failure marks only this operation.
+    static func activateIfPossible() async -> Bool {
+        if isActive { return true }
+        lock.lock(); let unavailable = _unavailableThisOperation; lock.unlock()
+        if unavailable { return false }
         await acquireActivation()
-        var outcome = await activateLocked(allowHotspotShortcut: allowHotspotShortcut, manualPromptOwner: false)
+        let result = await activateLocked()
+        // Mark before releasing: a queued operation
+        // must see the failure, not probe/jump/toast again.
+        if !result, !Task.isCancelled { markUnavailableThisOperation() }
         releaseActivation()
-        if case .needsManualPrompt = outcome {
-            // Prompt outside the activation lock so other
-            // operations are not queued behind the alert.
-            // _promptInProgress stays set through the wait
-            // and the re-activation: clearing it right
-            // after the prompt let another operation's
-            // failure path turn the hotspot off while we
-            // were still waiting for its address.
-            let manual = await promptManualHotspot()
-            if manual, await waitForSourceAddress(timeout: 10) {
-                invalidateStatusCache()
-                await acquireActivation()
-                outcome = await activateLocked(allowHotspotShortcut: false, manualPromptOwner: true)
-                releaseActivation()
-                lock.lock(); _promptInProgress = false; lock.unlock()
-            } else {
-                // Cancelled / no address: do not jump to
-                // 关热点. The shortcut was missing or the
-                // user toggled by hand, so there is nothing
-                // of ours to turn off; a hotspot left on
-                // closes itself when idle (Ann 2026-12-25).
-                // This attempt failed, so it cools down:
-                // no repeat prompt for 10 minutes.
-                noteHotspotFailure(reason: "手动开关热点取消/没地址")
-                lock.lock(); _hotspotStartedByUs = false; _promptInProgress = false; lock.unlock()
-                return false
-            }
-        }
-        if case .done(let result) = outcome { return result }
-        return false
+        return result
     }
 
-    private static func activateLocked(allowHotspotShortcut: Bool, manualPromptOwner: Bool) async -> ActivateOutcome {
+    /// Ann (2026-12-26): falling back to the loopback
+    /// gets a light pill toast saying why, instead of a
+    /// blocking prompt. Foreground only (a background
+    /// shortcut refresh has nobody to read it), and
+    /// activateIfPossible marks the operation
+    /// unavailable on failure, so a batch toasts once.
+    private static var _pendingToast: String?
+    private static var _toastObserverInstalled = false
+    static func showLoopbackToast(_ text: String) {
+        guard !Task.isCancelled else { return }
+        lock.lock(); _pendingToast = text
+        let install = !_toastObserverInstalled; _toastObserverInstalled = true; lock.unlock()
+        if install {
+            _ = NotificationCenter.default.addObserver(
+                forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+            ) { _ in presentPendingToast() }
+        }
+        // The fallback usually jumps to Shortcuts right
+        // after this: showing now would expire unseen.
+        // Wait briefly; if we left the foreground, the
+        // didBecomeActive observer presents it on return.
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            if UIApplication.shared.applicationState == .active { presentPendingToast() }
+        }
+    }
+    private static func presentPendingToast() {
+        lock.lock(); let text = _pendingToast; _pendingToast = nil; lock.unlock()
+        guard let text else { return }
+        Task { @MainActor in
+            guard UIApplication.shared.applicationState == .active,
+                  let window = UIApplication.shared.connectedScenes
+                    .compactMap({ ($0 as? UIWindowScene)?.windows.first(where: { $0.isKeyWindow }) }).first
+            else {
+                lock.lock(); if _pendingToast == nil { _pendingToast = text }; lock.unlock()
+                return
+            }
+            let toastView = ToastView(text: text, detailText: nil)
+            toastView.pillStyle = true
+            toastView.presentationEdge = .top
+            toastView.edgeOffset = UIOffset(horizontal: 15, vertical: 56)
+            toastView.backgroundColor = .systemYellow
+            toastView.show(in: window, duration: 3)
+        }
+    }
+
+    private static func activateLocked() async -> Bool {
+        if isActive { return true }
+        if Task.isCancelled { return false }
+        // A concurrent operation may have failed (and
+        // toasted) while this one waited for the lock.
+        lock.lock(); let unavailable = _unavailableThisOperation; lock.unlock()
+        if unavailable { return false }
         var status = await evaluateAsync()
-
-        // Cooldown counts failure only (Ann 2026-12-25):
-        // after a failed hotspot attempt, repeated
-        // operations on cellular don't keep jumping to
-        // Shortcuts for 10 minutes. A successful run
-        // leaves no cooldown, so the next operation
-        // opens the hotspot again as usual.
-        lock.lock()
-        let attemptDue = Date().timeIntervalSince(_lastHotspotFailure) > 600
-        lock.unlock()
-        var attemptedHotspot = manualPromptOwner
-        if status == .noAddress, allowHotspotShortcut, !attemptDue {
-            debugLog("[DirectLockdown] 热点尝试失败冷却中，本次不跳开热点，走回环")
-        }
-        if status == .noAddress, allowHotspotShortcut, attemptDue {
-            attemptedHotspot = true
-            if await runHotspotShortcut(input: "开热点") {
-                lock.lock(); _hotspotStartedByUs = true; lock.unlock()
-                let appeared = await waitForSourceAddress(timeout: 6)
-                if !appeared, !manualPromptOwner {
-                    // Shortcut missing / failed: prompt manual
-                    // toggle, but outside the activation lock.
-                    debugLog("[DirectLockdown] 开热点后地址没出现，弹框提示手动开关热点")
-                    lock.lock(); _promptInProgress = true; lock.unlock()
-                    return .needsManualPrompt
-                }
-                debugLog("[DirectLockdown] 开热点后地址出现=\(appeared)")
-                if appeared {
-                    lock.lock(); _cachedStatus = nil; lock.unlock()
-                    status = await evaluateAsync()
-                }
-            } else if !manualPromptOwner {
-                debugLog("[DirectLockdown] 开热点快捷指令没打开，弹框提示手动开关热点")
-                lock.lock(); _promptInProgress = true; lock.unlock()
-                return .needsManualPrompt
+        if status == .noAddress {
+            // Pure cellular. Switch off: no jump, loopback.
+            guard UserDefaults.standard.isAutoHotspotEnabled else {
+                debugLog("[DirectLockdown] 纯蜂窝没地址，自动开启热点关着，走回环")
+                showLoopbackToast("没拿到Wi-Fi/热点地址，走回环")
+                return false
             }
+            guard await runOpenHotspotShortcut() else {
+                showLoopbackToast("开热点失败，走回环")
+                return false
+            }
+            if Task.isCancelled { return false }
+            guard await waitForSourceAddress(timeout: 6) else {
+                debugLog("[DirectLockdown] 开热点后地址没出现，走回环")
+                showLoopbackToast("开热点失败，走回环")
+                return false
+            }
+            invalidateStatusCache()
+            status = await evaluateAsync()
         }
-
         guard case .supported(let source) = status else {
-            lock.lock(); let prompting = _promptInProgress; lock.unlock()
-            if prompting, !manualPromptOwner {
-                // Another operation is mid manual prompt;
-                // don't touch its hotspot, just loopback.
-                // The prompt owner itself must still clean
-                // up on failure.
-                if attemptedHotspot { noteHotspotFailure(reason: "直连没成：\(status.healthText)") }
-                return .done(false)
+            debugLog("[DirectLockdown] 直连没成（\(status.healthText)），走回环")
+            switch status {
+            case .missingLockdownRecord:
+                showLoopbackToast("缺 Lockdown 记录，走回环")
+            case .noAddress:
+                showLoopbackToast("没拿到Wi-Fi/热点地址，走回环")
+            case .unreachable:
+                showLoopbackToast("62078 连不上，走回环")
+            case .supported, .systemUnsupported:
+                break
             }
-            if attemptedHotspot { noteHotspotFailure(reason: "直连没成：\(status.healthText)") }
-            if isActive {
-                await deactivateLocked(reason: "条件不再满足：\(status.healthText)")
-            } else {
-                await turnOffHotspotIfStartedByUs(reason: "直连没成：\(status.healthText)")
-            }
-            return .done(false)
+            if isActive { await deactivateLocked(reason: "条件不再满足：\(status.healthText)") }
+            return false
         }
+        if Task.isCancelled { return false }
 
         let endpoint = "::ffff:\(source)"
-        if activeEndpoint == endpoint, minimuxerPairingProtocol() == .lockdown {
-            debugLog("[DirectLockdown] 已在直连 \(endpoint)")
-            clearHotspotFailure()
-            return .done(true)
-        }
-
         let previous = minimuxerPairingProtocol()
         debugLog("[DirectLockdown] 尝试进入直连 endpoint=\(endpoint) 当前协议=\(previous)")
         if previous != .lockdown {
@@ -634,33 +643,28 @@ enum DirectLockdown {
                 try await switchProtocol(to: .lockdown)
                 debugLog("[DirectLockdown] 已切到 Lockdown 记录")
             } catch {
-                debugLog("[DirectLockdown] 切 Lockdown 记录失败：\(error)，退回回环")
-                if attemptedHotspot { noteHotspotFailure(reason: "切 Lockdown 记录失败") }
-                await turnOffHotspotIfStartedByUs(reason: "切 Lockdown 记录失败")
-                return .done(false)
+                debugLog("[DirectLockdown] 切 Lockdown 记录失败：\(error)，走回环")
+                showLoopbackToast("直连失败，走回环")
+                return false
             }
         }
-
         setActive(endpoint: endpoint, previousProtocol: previous)
         await bindConnectionConfig()
-
-        // Verify through minimuxer's own readiness (endpoint
-        // probe to ::ffff:<ip>:62078) before trusting it with
-        // real work; failure restores the loopback path.
+        // Verify through minimuxer's own readiness before
+        // trusting it with real work.
         if case .success = await isMinimuxerReady() {
             debugLog("[DirectLockdown] 直连就绪 \(endpoint)")
-            // Success leaves no cooldown (Ann 2026-12-25).
-            clearHotspotFailure()
-            return .done(true)
+            return true
         }
-        debugLog("[DirectLockdown] 直连就绪检查失败，退回回环")
-        if attemptedHotspot { noteHotspotFailure(reason: "就绪检查失败") }
+        debugLog("[DirectLockdown] 直连就绪检查失败，走回环")
+        showLoopbackToast("62078 连不上，走回环")
         await deactivateLocked(reason: "就绪检查失败")
-        return .done(false)
+        return false
     }
 
     /// Leave direct mode and restore the previous pairing
     /// protocol so the loopback path works as before.
+    /// The hotspot is left alone: idle, iOS closes it.
     static func deactivate(reason: String) async {
         await acquireActivation()
         await deactivateLocked(reason: reason)
@@ -683,7 +687,6 @@ enum DirectLockdown {
                 debugLog("[DirectLockdown] 切回 \(previous) 失败：\(error)")
             }
         }
-        await turnOffHotspotIfStartedByUs(reason: reason)
     }
 
     /// Switch pairing protocol without disturbing the
@@ -699,90 +702,39 @@ enum DirectLockdown {
 
     // MARK: - Hotspot shortcut
 
-    /// Run the 蜂窝回环控制 shortcut with 开热点 / 关热点
-    /// text input, exactly like the cellular-data toggle
-    /// (CellularRefreshManager.shortcutURL + open). The
-    /// shortcut's last step opens LiveContainer, bringing
-    /// the combined build back to the foreground.
+    /// Run the 蜂窝回环控制 shortcut with 开热点, same
+    /// shortcuts:// jump as the cellular-data toggle.
+    /// Foreground only; background goes loopback. There
+    /// is no 关热点 jump: an idle hotspot closes itself,
+    /// and a following operation reuses the bridge
+    /// address without jumping again.
     @MainActor
-    private static func runHotspotShortcut(input: String) async -> Bool {
+    private static func runOpenHotspotShortcut() async -> Bool {
         guard UIApplication.shared.applicationState == .active else {
-            debugLog("[DirectLockdown] \(input) 跳过：不在前台")
+            debugLog("[DirectLockdown] 开热点跳过：不在前台，走回环")
             return false
         }
-        let url = CellularRefreshManager.shared.shortcutURL(input: input)
-        debugLog("[DirectLockdown] 执行快捷指令 \(input)（URL: \(url.absoluteString)）")
+        let url = CellularRefreshManager.shared.shortcutURL(input: "开热点")
+        debugLog("[DirectLockdown] 执行快捷指令 开热点（URL: \(url.absoluteString)）")
         let opened = await UIApplication.shared.open(url)
-        debugLog("[DirectLockdown] \(input) 快捷指令打开结果=\(opened)")
+        debugLog("[DirectLockdown] 开热点快捷指令打开结果=\(opened)")
         return opened
     }
 
-    /// Poll for a Wi-Fi / bridge address after 开热点:
-    /// the bridge takes a few seconds to appear.
+    /// Poll for the bridge address after 开热点; the
+    /// bridge takes a few seconds to appear. Quiet: one
+    /// log line at the end, not one per poll.
     private static func waitForSourceAddress(timeout: TimeInterval) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            if !sourceAddresses().isEmpty { return true }
+            if Task.isCancelled { return false }
+            if !sourceAddresses(log: false).isEmpty {
+                debugLog("[DirectLockdown] 开热点后地址出现 \(sourceAddresses(log: false))")
+                return true
+            }
             try? await Task.sleep(nanoseconds: 300_000_000)
         }
         debugLog("[DirectLockdown] 等地址超时 \(timeout) 秒")
-        return !sourceAddresses().isEmpty
-    }
-
-    /// Topmost presenter, only when an alert can
-    /// actually land on it right now: app active, in a
-    /// window, not mid-dismissal, nothing presented on
-    /// top. Checked before presenting; the alert then
-    /// stays until the user chooses (no timeout, the
-    /// pipeline pauses on it).
-    @MainActor
-    private static func alertPresenter() -> UIViewController? {
-        guard UIApplication.shared.applicationState == .active,
-              let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
-              let root = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController
-        else { return nil }
-        var presenter = root
-        while let presented = presenter.presentedViewController { presenter = presented }
-        guard !(presenter is UIAlertController),
-              presenter.view.window != nil,
-              !presenter.isBeingDismissed, !presenter.isBeingPresented,
-              presenter.presentedViewController == nil
-        else { return nil }
-        return presenter
-    }
-
-    @MainActor
-    private static func promptManualHotspot() async -> Bool {
-        guard let presenter = alertPresenter() else {
-            debugLog("[DirectLockdown] 手动开关热点框弹不出来，走回环")
-            return false
-        }
-        return await withCheckedContinuation { cont in
-            let alert = UIAlertController(title: "请手动开关个人热点",
-                message: "快捷指令没装或没打开。开关一次个人热点后点继续，免回环直连接着跑；点取消走回环。",
-                preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in
-                cont.resume(returning: false)
-            })
-            alert.addAction(UIAlertAction(title: "已开关，继续", style: .default) { _ in
-                cont.resume(returning: true)
-            })
-            presenter.present(alert, animated: true)
-        }
-    }
-
-    /// Turn Personal Hotspot back off once, only when
-    /// we turned it on. No verify, no retry, no 补关:
-    /// if the jump misses, iOS closes an idle hotspot
-    /// on its own. Flag clears before the jump so it
-    /// can never fire twice.
-    private static func turnOffHotspotIfStartedByUs(reason: String) async {
-        lock.lock()
-        let started = _hotspotStartedByUs
-        _hotspotStartedByUs = false
-        lock.unlock()
-        guard started else { return }
-        debugLog("[DirectLockdown] 关热点一次（\(reason)），漏关不管")
-        _ = await runHotspotShortcut(input: "关热点")
+        return !sourceAddresses(log: false).isEmpty
     }
 }

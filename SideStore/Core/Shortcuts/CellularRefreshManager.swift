@@ -10,6 +10,30 @@ import Foundation
 import UIKit
 import Minimuxer
 
+/// Ann (2026-12-26): whoever opens the loopback after
+/// the self-reinstall metadata was staged (fallback at
+/// the install step, cellular 关蜂窝 branch) records it
+/// there immediately — the install kills this process,
+/// so a flag written only before the transfer would
+/// miss a loopback opened during the install itself
+/// and the next launch would never close it.
+func markStagedSelfReinstallLoopbackStarted() {
+    guard let appGroup = Bundle.main.altstoreAppGroup,
+          let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup)
+    else { return }
+    let jsonURL = containerURL.appendingPathComponent("StagedSelfReinstall.json")
+    guard let data = try? Data(contentsOf: jsonURL),
+          var dict = (try? JSONSerialization.jsonObject(with: data, options: [])) as? [String: Any],
+          dict["loopbackStartedByPipeline"] as? Bool != true
+    else { return }
+    dict["loopbackStartedByPipeline"] = true
+    dict["loopbackStagedAt"] = Date().timeIntervalSince1970
+    if let finalData = try? JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted, .sortedKeys]) {
+        try? finalData.write(to: jsonURL)
+        debugLog("[CellularRefreshManager] Staged self-reinstall loopback flag updated.")
+    }
+}
+
 public final class CellularRefreshManager: @unchecked Sendable {
     public static let shared = CellularRefreshManager()
 
@@ -346,17 +370,15 @@ public final class CellularRefreshManager: @unchecked Sendable {
             return false
         }
 
-        // Ann (2026-12-25): direct first, before any data
-        // toggle. Deactivate/JIT reach this call before
-        // anything tried direct mode, so on pure cellular
-        // they jumped 关蜂窝 first and never went direct.
-        // Direct live (hotspot bridge) -> no toggle, data
-        // stays on; direct unsupported -> old path below
-        // unchanged. Suppressed/failed-this-run direct
-        // (loopback fallback) returns false at once.
-        let allowHotspotShortcut = await MainActor.run { UIApplication.shared.applicationState == .active }
-        if await DirectLockdown.activateIfPossible(allowHotspotShortcut: allowHotspotShortcut) {
-            debugLog("[CellularRefreshManager] Direct mode live after probe, skipping turnOff shortcut.")
+        // Ann (2026-12-26): direct is decided at the
+        // device step, not here. It may still work (the
+        // flowchart head passes): skip the data toggle —
+        // turning data off would kill the hotspot bridge
+        // direct rides on — and let directOrLoopback
+        // fall back here (force path below, since direct
+        // is then marked unavailable this operation).
+        if DirectLockdown.mayUseDirect {
+            debugLog("[CellularRefreshManager] Direct may work at the device step, skipping turnOff shortcut.")
             return false
         }
 
@@ -372,6 +394,7 @@ public final class CellularRefreshManager: @unchecked Sendable {
             case .confirmed:
                 didTurnOffData = true
                 persistedDataTurnedOff = true
+                markStagedSelfReinstallLoopbackStarted()
                 let effectiveBaseDelay = turnOffDataBaseDelayOverride ?? AppConstants.Shortcuts.defaultTurnOffDataBaseDelay
                 await sleep(baseDelay: effectiveBaseDelay, addOnDelay: addOnDelay)
                 _ = await waitForMinimuxerReady(timeout: 2.0)
@@ -408,6 +431,7 @@ public final class CellularRefreshManager: @unchecked Sendable {
         if success {
             didTurnOffData = true
             persistedDataTurnedOff = true
+            markStagedSelfReinstallLoopbackStarted()
             let effectiveBaseDelay = turnOffDataBaseDelayOverride ?? AppConstants.Shortcuts.defaultTurnOffDataBaseDelay
             await sleep(baseDelay: effectiveBaseDelay, addOnDelay: addOnDelay)
             _ = await waitForMinimuxerReady(timeout: 2.0)
@@ -427,6 +451,11 @@ public final class CellularRefreshManager: @unchecked Sendable {
         // which passes includePersisted: true.
         let needsRestore = didTurnOffData || (includePersisted && persistedDataTurnedOff)
         guard needsRestore else { return false }
+        // Cleanup order: close the loopback we started
+        // before restoring data — Ann's 关回环 branch
+        // stops Surge and her 开蜂窝 branch restarts it,
+        // so the reverse order left Surge off.
+        await LocalDevVPNLoopbackManager.shared.endIfNeeded()
 
         // 工作流模式（阶段 2）：同 turnOffDataIfNeeded，登记期望（开）
         // 并挂起等工头确认。但正在取消收尾时不挂起——直接落到下面
@@ -563,18 +592,13 @@ public final class LocalDevVPNLoopbackManager: @unchecked Sendable {
     public func beginIfNeeded(timeout: TimeInterval = 15) async throws -> Bool {
         guard isEnabled else { return false }
         guard !didStartLoopback else { return false }
-        // Ann (2026-12-25): direct first. This jump ran
-        // before ensureMinimuxerReady's direct probe, so
-        // install/refresh opened the loopback shortcut
-        // even when direct was supported (health page
-        // said 支持, install still jumped). Direct live
-        // -> no loopback to start; ensureMinimuxerReady
-        // re-enters activateIfPossible and finds it
-        // already active. Hotspot shortcut only in
-        // foreground, same as ensureMinimuxerReady.
-        let allowHotspotShortcut = await MainActor.run { UIApplication.shared.applicationState == .active }
-        if await DirectLockdown.activateIfPossible(allowHotspotShortcut: allowHotspotShortcut) {
-            debugLog("[LocalDevVPNLoopback] Direct mode live; not opening loopback.")
+        // Ann (2026-12-26): direct is decided at the
+        // device step, not here. It may still work:
+        // do not open the loopback yet. If direct fails
+        // there, loopbackAfterDirect calls back in with
+        // direct marked unavailable, and this opens it.
+        if DirectLockdown.mayUseDirect {
+            debugLog("[LocalDevVPNLoopback] Direct may work at the device step; not opening loopback yet.")
             return false
         }
         if isLoopbackTunnelUp {
@@ -599,6 +623,7 @@ public final class LocalDevVPNLoopbackManager: @unchecked Sendable {
         while Date() < deadline {
             if isLoopbackTunnelUp {
                 didStartLoopback = true
+                markStagedSelfReinstallLoopbackStarted()
                 debugLog("[LocalDevVPNLoopback] Tunnel is up.")
                 return true
             }

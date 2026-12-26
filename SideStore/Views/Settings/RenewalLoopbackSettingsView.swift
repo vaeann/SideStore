@@ -19,6 +19,7 @@ struct RenewalLoopbackSettingsView: View
     @AppStorage("isBackgroundRefreshEnabled") private var isBackgroundRefreshEnabled: Bool = false
     @AppStorage("isIdleTimeoutDisableEnabled") private var isIdleTimeoutDisableEnabled: Bool = false
     @AppStorage("isLocalDevVPNLoopbackEnabled") private var isLocalDevVPNLoopbackEnabled: Bool = false
+    @AppStorage("isAutoHotspotEnabled") private var isAutoHotspotEnabled: Bool = true
     @State private var isCellularRefreshEnabled: Bool = UserDefaults.standard.isCellularRefreshEnabled
     @State private var cellularLoopbackShortcutName: String = UserDefaults.standard.cellularLoopbackShortcutName
     @State private var turnOnBaseDelayText: String = {
@@ -115,6 +116,18 @@ struct RenewalLoopbackSettingsView: View
                     }
                 )) {
                     self.rowLabel("蜂窝网络刷新", "允许蜂窝网络下进行安装、签名、续签操作")
+                }
+
+                // Ann (2026-12-26): below 蜂窝网络刷新.
+                // Hidden below iOS 26.4 and without a
+                // Lockdown record, where direct cannot
+                // work and the switch would do nothing;
+                // the stored value is kept.
+                if DirectLockdown.isSystemSupported && DirectLockdown.hasLockdownRecord(log: false) {
+                    Toggle(isOn: self.$isAutoHotspotEnabled)
+                    {
+                        self.rowLabel("自动开启热点", "纯蜂窝时用快捷指令开启个人热点，免回环直连")
+                    }
                 }
 
                 // Ann (2026-12-11): one shortcut for loopback

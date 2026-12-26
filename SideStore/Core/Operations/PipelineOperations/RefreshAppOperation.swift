@@ -58,7 +58,11 @@ final class RefreshAppOperation: BasePipelineOperation<InstallAppOperationContex
             // to 2 s; if the peer is still unreachable, fail fast
             // instead of attempting the install. Same check as
             // InjectBatchProfilesOperation.
-            guard await CellularRefreshManager.shared.isLoopbackReady(timeout: 2.0) else {
+            // Ann (2026-12-26): direct may work at the
+            // device step; do not fail on the loopback
+            // gate before it gets its turn.
+            guard DirectLockdown.isActive || DirectLockdown.mayUseDirect
+                || await CellularRefreshManager.shared.isLoopbackReady(timeout: 2.0) else {
                 throw OperationError.invalidVPN(reason: "回环 10.7.0.1 不通，请检查回环连接是否正常，再重试。")
             }
             try await self.installProfilesWithSingleRetry(profiles)

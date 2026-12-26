@@ -232,6 +232,14 @@ public extension UserDefaults
         get { self.bool(forKey: #function) }
         set { self.set(newValue, forKey: #function) }
     }
+    // Ann (2026-12-26): pure cellular, run the shortcut
+    // to open the personal hotspot for loopback-free
+    // direct. Default on (registered below); a stored
+    // off stays off across updates.
+    @objc var isAutoHotspotEnabled: Bool {
+        get { self.bool(forKey: #function) }
+        set { self.set(newValue, forKey: #function) }
+    }
     
     var customizeAppExtensions: AppExtensionCustomization {
         get {
@@ -602,6 +610,7 @@ public extension UserDefaults
             #keyPath(UserDefaults.cellularRefreshDataTurnedOff): false,
             #keyPath(UserDefaults.cellularLoopbackShortcutName): "蜂窝回环控制",
             #keyPath(UserDefaults.isLocalDevVPNLoopbackEnabled): false,
+            #keyPath(UserDefaults.isAutoHotspotEnabled): true,
             #keyPath(UserDefaults.isPairingReset): true,
             #keyPath(UserDefaults.isDebugModeEnabled): false,
             #keyPath(UserDefaults.isDeviceRegistered): false,

@@ -439,14 +439,15 @@ private func directOrLoopbackLocked<T>(
     }
 }
 
-/// Loopback call after direct did not run: do the setup
-/// the early gates deferred, in cellular order — turn
-/// cellular data off first (Ann's 关蜂窝 branch opens
-/// the loopback itself, and the workflow coordinator
-/// owns that toggle in the background), then open the
-/// loopback only if it is still not up (Wi-Fi line).
-/// Both stay up for the rest of the operation; cleanup
-/// is the lease end / the operation's own turn-on, in
+/// Loopback call after direct did not run, in one
+/// fixed order: 关蜂窝 first (Ann's branch is Enable
+/// LocalDevVPN then close cellular data, in one jump,
+/// and turnOffDataIfNeeded waits for the branch to
+/// return to the foreground), then 开回环 only if no
+/// tunnel is up yet (Wi-Fi line), then a fresh
+/// handshake verify (ensureLoopbackHandshake). Both
+/// stay up for the rest of the operation; cleanup is
+/// the lease end / the operation's own turn-on, in
 /// close-loopback-then-restore-data order.
 private func loopbackAfterDirect<T>(_ name: String, _ body: () async throws -> T) async throws -> T {
     if Task.isCancelled { throw CancellationError() }
@@ -455,41 +456,45 @@ private func loopbackAfterDirect<T>(_ name: String, _ body: () async throws -> T
             reason: "WireGuard VPN is not supported with Cellular Refresh because iOS pauses the WireGuard tunnel when cellular data is toggled off."
         )
     }
-    await CellularRefreshManager.shared.turnOffDataIfNeeded()
+    let dataTurnedOff = await CellularRefreshManager.shared.turnOffDataIfNeeded()
     if Task.isCancelled { throw CancellationError() }
     let loopbackStarted = try await LocalDevVPNLoopbackManager.shared.beginIfNeeded()
     if loopbackStarted { DirectLockdown.markFallbackLoopbackStarted() }
     if Task.isCancelled { throw CancellationError() }
-    await ensureLoopbackHandshake(name, tunnelJustStarted: loopbackStarted)
+    try await ensureLoopbackHandshake(name, setupJustRan: dataTurnedOff || loopbackStarted)
     if Task.isCancelled { throw CancellationError() }
     return try await body()
 }
 
 /// Ann (2026-12-26): interface up + TCP reachable does
-/// not prove the loopback works — device log 11:39,
-/// pure cellular with the hotspot switch off: 关蜂窝
-/// ran, the 10.7 interface was up, TCP to 10.7.0.1
-/// answered, and misagent still died BrokenPipe
-/// because every lockdownd session was dropped
-/// (early eof). Verify the real handshake once per
-/// lease before the device work, under one total
-/// deadline of about 8 seconds shared by every phase
-/// (settle wait, the one handshake request, the
-/// 开回环 repair jump, and the wait after it). Exactly
-/// one handshake request is sent per lease — the
-/// deduped loopbackHandshake() below — never a fresh
-/// fetchUDID every few seconds stacking on a hung
-/// predecessor (the tunnel fetch ignores cancellation,
-/// so a timed-out fetch is still running). Still
-/// failing at the deadline: run the work anyway — its
-/// own error is the real verdict, and a flaky
-/// handshake alone must not block it.
-private func ensureLoopbackHandshake(_ name: String, tunnelJustStarted: Bool) async {
-    // One total budget from the entry: the gate checks
-    // below and every later phase share it, so the
-    // whole verification stays within about 8 seconds
-    // instead of the checks stacking on top.
-    let deadline = Date().addingTimeInterval(8)
+/// not prove the loopback works — device log 16:17,
+/// pure cellular, 自动开启热点 off, prompt chose
+/// 回环继续: 关蜂窝 ran (Enable LocalDevVPN, then
+/// cellular data off), 10.7.0.1 answered TCP, and
+/// every lockdownd session still died BrokenPipe.
+/// The old verify then reused a handshake request
+/// sent before the network changed, jumped 开回环
+/// without waiting for that branch to finish, and
+/// never sent a new handshake after it, so misagent
+/// was sent in blind and died the same way.
+///
+/// Fixed sequence, once per lease: after the setup
+/// jumps above have returned to the foreground, send
+/// a FRESH handshake (any request from before the
+/// network/tunnel change is invalidated, never
+/// reused). Answered failure gets one settle retry,
+/// still fresh. Still failing and the auto loopback
+/// switch is on: jump 开回环 once, wait for that
+/// branch to return and settle, then send another
+/// FRESH handshake. Answered failure after that is
+/// a proven-broken loopback: fail here with a clear
+/// error instead of letting the device work hit
+/// BrokenPipe. A handshake that only times out is
+/// inconclusive (the fetch may be queued), so the
+/// work itself remains the verdict there. Each
+/// phase has its own budget — the repair jump is
+/// not starved by time the first phase spent.
+private func ensureLoopbackHandshake(_ name: String, setupJustRan: Bool) async throws {
     // Gate first, claim after: a skipped check must not
     // consume this lease's one check, a later step with
     // the tunnel up still gets verified. EMProxy and
@@ -513,95 +518,126 @@ private func ensureLoopbackHandshake(_ name: String, tunnelJustStarted: Bool) as
         debugLog("[SideStore] \(name)：回环握手不验（EMProxy/缺配对/开关关且无隧道），照常干活")
         return
     }
-    // Budget already spent on the gate checks: do not
-    // claim this lease's one check or send a request
-    // nobody will wait for; a later step may verify.
-    guard Date() < deadline else { return }
+    // A lease whose verify already proved the loopback
+    // broken fails fast on later steps too, instead of
+    // each step sending its work in to hit the same way.
+    if DirectLockdown.loopbackCheckFailedThisOperation {
+        throw OperationError.invalidVPN(reason: "回环握手不通，请检查回环连接是否正常，再重试。")
+    }
     guard DirectLockdown.claimLoopbackCheck() else { return }
 
     // Auto switch on but no tunnel at all: a handshake
-    // cannot succeed, jump 开回环 first (reserving part
-    // of the budget), then send the one handshake.
+    // cannot succeed, jump 开回环 first (waiting for
+    // the branch), then verify fresh.
     if manager.isEnabled, !tunnelPresent {
         debugLog("[SideStore] \(name)：回环隧道不在，先跳开回环")
-        guard await jumpOpenLoopback(name, deadline: deadline.addingTimeInterval(-2)) else { return }
-        let handshake = loopbackHandshake()
-        switch await waitLoopbackHandshake(handshake, until: deadline) {
-        case .some(true):
-            debugLog("[SideStore] \(name)：开回环后握手正常")
-        case .some(false), .none:
-            debugLog("[SideStore] \(name)：开回环后握手仍不通，照常干活看真错误")
-        }
+        try await jumpOpenLoopback(name)
+        try await verifyAfterRepair(name)
         return
     }
 
-    // A tunnel that appeared seconds ago may drop the
-    // first session while it settles; give it a moment
-    // before the one request instead of spending the
-    // request and then jumping 开回环 unnecessarily.
-    if tunnelJustStarted {
-        await sleepUntil(min(deadline, Date().addingTimeInterval(1.5)))
-        if Task.isCancelled { return }
+    // A tunnel / network that changed seconds ago may
+    // drop the first session while it settles; give it
+    // a moment before the fresh request.
+    if setupJustRan {
+        await sleepUntil(Date().addingTimeInterval(1))
+        if Task.isCancelled { throw CancellationError() }
     }
-    let handshake = loopbackHandshake()
-    // Wait for that same request while the tunnel
-    // settles: a hung fetch may still succeed, a fast
-    // early-eof failure answers at once. Either way no
-    // second request is sent.
-    let firstWaitUntil = min(deadline, Date().addingTimeInterval(3))
-    var handshakePending = false
-    switch await waitLoopbackHandshake(handshake, until: firstWaitUntil) {
+    let firstPhase = await freshHandshakePhase(name, phase: "首次")
+    switch firstPhase {
     case .some(true):
         debugLog("[SideStore] \(name)：回环握手正常")
         return
     case .some(false):
         debugLog("[SideStore] \(name)：回环握手不通")
     case .none:
-        if Task.isCancelled { return }
-        handshakePending = true
+        if Task.isCancelled { throw CancellationError() }
         debugLog("[SideStore] \(name)：回环握手等不到结果")
     }
-    if Task.isCancelled { return }
+    if Task.isCancelled { throw CancellationError() }
     guard manager.isEnabled else {
-        debugLog("[SideStore] \(name)：自动开关回环关着，不跳开回环，照常干活")
+        // Manually opened tunnel and no jump the user
+        // enabled. Only an answered failure is proven
+        // broken; a pure timeout is inconclusive and
+        // the work itself remains the verdict.
+        if firstPhase == false {
+            DirectLockdown.markLoopbackCheckFailed()
+            throw OperationError.invalidVPN(reason: "回环握手不通，请检查回环连接是否正常，再重试。")
+        }
+        debugLog("[SideStore] \(name)：自动开关回环关着且握手超时，照常干活看真错误")
         return
     }
-    // Repair once, inside the same total budget.
-    guard await jumpOpenLoopback(name, deadline: deadline) else { return }
-    if handshakePending {
-        // The one request is still in flight: keep
-        // waiting on it — the repair may let it through.
-        switch await waitLoopbackHandshake(handshake, until: deadline) {
-        case .some(true):
-            debugLog("[SideStore] \(name)：开回环后握手正常")
-        case .some(false), .none:
-            debugLog("[SideStore] \(name)：开回环后握手仍不通，照常干活看真错误")
-        }
-    } else {
-        // The request already failed; no second one is
-        // sent. Give the 开回环 branch a few seconds
-        // (inside the budget) to take effect, then let
-        // the work itself be the verdict.
-        await sleepUntil(min(deadline, Date().addingTimeInterval(3)))
-        debugLog("[SideStore] \(name)：开回环后照常干活看真错误")
+    // Repair once: jump 开回环, wait for the branch to
+    // return and settle (inside beginForced), then a
+    // fresh handshake — never the pre-repair request.
+    try await jumpOpenLoopback(name)
+    try await verifyAfterRepair(name)
+}
+
+/// Verify after an 开回环 jump: fresh handshake phase;
+/// answered failure is proven broken (clear error,
+/// no blind device work), timeout stays inconclusive
+/// and the work itself is the verdict.
+private func verifyAfterRepair(_ name: String) async throws {
+    switch await freshHandshakePhase(name, phase: "开回环后") {
+    case .some(true):
+        debugLog("[SideStore] \(name)：开回环后握手正常")
+    case .some(false):
+        debugLog("[SideStore] \(name)：开回环后握手仍不通")
+        DirectLockdown.markLoopbackCheckFailed()
+        throw OperationError.invalidVPN(reason: "回环握手不通，请检查回环连接是否正常，再重试。")
+    case .none:
+        if Task.isCancelled { throw CancellationError() }
+        debugLog("[SideStore] \(name)：开回环后握手等不到结果，照常干活看真错误")
     }
 }
 
-/// Jump 开回环 once, bounded by the shared deadline:
-/// beginForced's tunnel-appearance poll gets whatever
-/// budget is left. False when the jump could not run
-/// (background workflow / shortcut missing) — the work
-/// below reports the real error instead.
-private func jumpOpenLoopback(_ name: String, deadline: Date) async -> Bool {
-    let remaining = deadline.timeIntervalSinceNow
-    guard remaining > 0, !Task.isCancelled else { return false }
+/// One verify phase: a fresh handshake request (never
+/// one sent before the last network/tunnel change),
+/// and on an answered failure one settle retry, also
+/// fresh. True/false when a request answered, nil
+/// when a request only timed out — no retry then,
+/// the timed-out fetch may still be running and
+/// stacking another on it is what this replaces.
+/// Bounded: at most two requests per phase.
+private func freshHandshakePhase(_ name: String, phase: String) async -> Bool? {
+    let deadline = Date().addingTimeInterval(5)
+    await minimuxer.network.refreshEndpoint()
+    let first = await waitLoopbackHandshake(
+        loopbackHandshake(fresh: true),
+        until: min(deadline, Date().addingTimeInterval(3)))
+    if first != false { return first }
+    if Task.isCancelled { return nil }
+    debugLog("[SideStore] \(name)：\(phase)握手不通，稳定后新发一次")
+    await sleepUntil(min(deadline, Date().addingTimeInterval(1)))
+    if Task.isCancelled || Date() >= deadline { return false }
+    await minimuxer.network.refreshEndpoint()
+    // An answered failure already stands: a retry
+    // that only times out does not wash it away.
+    return await waitLoopbackHandshake(loopbackHandshake(fresh: true), until: deadline) ?? false
+}
+
+/// Jump 开回环 once with its own budget: beginForced
+/// waits for the branch to return to the foreground,
+/// for the tunnel, and to settle. Its error (shortcut
+/// missing / tunnel never appeared) is the clear
+/// verdict — propagate it instead of sending the
+/// device work in blind.
+private func jumpOpenLoopback(_ name: String) async throws {
+    if Task.isCancelled { throw CancellationError() }
+    debugLog("[SideStore] \(name)：跳开回环修复")
     do {
-        let started = try await LocalDevVPNLoopbackManager.shared.beginForced(timeout: remaining)
+        let started = try await LocalDevVPNLoopbackManager.shared.beginForced(timeout: 30)
         if started { DirectLockdown.markFallbackLoopbackStarted() }
-        return true
     } catch {
-        debugLog("[SideStore] \(name)：开回环没跳成（\(error)），照常干活")
-        return false
+        // The lease already claimed its one check:
+        // record the failure so later steps fail fast
+        // with the same error instead of skipping the
+        // verify and sending work in blind.
+        if !(error is CancellationError) {
+            DirectLockdown.markLoopbackCheckFailed()
+        }
+        throw error
     }
 }
 
@@ -1075,17 +1111,25 @@ let wirelessPairing = WirelessPairWrapper.shared
 /// with a hard cap so a dead loopback reports fast
 /// instead of waiting out tunnel timeouts.
 ///
-/// One handshake request in flight, ever: the tunnel
-/// fetch ignores cancellation, so a caller that times
-/// out leaves its fetch running, and the next caller
-/// must wait on that same request instead of stacking
-/// a second fetchUDID on top of it. loopbackHandshake
-/// hands out the in-flight request (starting it only
-/// when none is running); it is cleared by the
-/// request itself when it finally answers, however
-/// long that takes. Direct core call, not the
-/// fetchUDID() wrapper — that would re-enter
-/// directOrLoopback and deadlock on the device step.
+/// One handshake request is handed out at a time:
+/// the tunnel fetch ignores cancellation, so a caller
+/// that times out leaves its fetch running, and the
+/// next caller normally waits on that same request
+/// instead of stacking a second fetchUDID on it.
+/// The one exception is fresh: after the network or
+/// tunnel changed （关蜂窝 / 开回环 branch returned),
+/// a request sent before the change proves nothing
+/// about the loopback now — device log 2026-12-26
+/// 16:20 waited on exactly such a stale request and
+/// never verified the repair. fresh invalidates the
+/// old request (its answer, whenever it lands, is
+/// discarded by the generation check) and sends a
+/// new one. Callers bound how often they ask fresh
+/// (ensureLoopbackHandshake: at most two per phase),
+/// so this cannot stack without limit. Direct core
+/// call, not the fetchUDID() wrapper — that would
+/// re-enter directOrLoopback and deadlock on the
+/// device step.
 private struct LoopbackHandshake {
     let generation: Int
     let task: Task<Bool, Never>
@@ -1096,15 +1140,23 @@ private var verifyLoopbackTask: Task<Bool, Never>?
 private var verifyLoopbackGeneration = 0
 private var verifyLoopbackResult: Bool?
 
-private func loopbackHandshake() -> LoopbackHandshake {
+private func loopbackHandshake(fresh: Bool = false) -> LoopbackHandshake {
     verifyLoopbackLock.lock()
     defer { verifyLoopbackLock.unlock() }
-    if let running = verifyLoopbackTask {
+    if fresh {
+        // Invalidate whatever came before: the old
+        // task keeps running (the fetch ignores
+        // cancellation) but its cleanup sees a newer
+        // generation and discards its answer.
+        verifyLoopbackTask = nil
+        verifyLoopbackResult = nil
+    } else if let running = verifyLoopbackTask {
         return LoopbackHandshake(generation: verifyLoopbackGeneration, task: running)
     }
     verifyLoopbackGeneration += 1
     let generation = verifyLoopbackGeneration
     verifyLoopbackResult = nil
+    debugLog("[SideStore] 回环握手新发（第 \(generation) 次\(fresh ? "，旧请求作废" : "")）")
     // The lock is held across creation and assignment:
     // a fetch that answers instantly blocks in its
     // cleanup until the assignment lands, so it can
@@ -1124,12 +1176,12 @@ private func loopbackHandshake() -> LoopbackHandshake {
     return LoopbackHandshake(generation: generation, task: task)
 }
 
-/// Wait on the one handshake request until the
-/// deadline: true/false when it answered, nil when
-/// the deadline (or cancellation) came first. The
-/// request itself is never cancelled and never
-/// duplicated; a later wait on the same handle sees
-/// its answer whenever it lands.
+/// Wait on a handshake request until the deadline:
+/// true/false when it answered, nil when the
+/// deadline, cancellation, or a fresh invalidation
+/// came first. A superseded request's answer no
+/// longer counts, so its waiters return nil at once
+/// instead of hanging on a discarded fetch.
 private func waitLoopbackHandshake(_ handshake: LoopbackHandshake, until deadline: Date) async -> Bool? {
     while true {
         verifyLoopbackLock.lock()
@@ -1140,10 +1192,7 @@ private func waitLoopbackHandshake(_ handshake: LoopbackHandshake, until deadlin
             return result
         }
         if generation != handshake.generation {
-            // Superseded only after this request
-            // answered and cleared itself, so its value
-            // is already there.
-            return await handshake.task.value
+            return nil
         }
         if Task.isCancelled || Date() >= deadline {
             return nil
@@ -1153,6 +1202,6 @@ private func waitLoopbackHandshake(_ handshake: LoopbackHandshake, until deadlin
     }
 }
 
-func verifyLoopback(timeout: TimeInterval = 2) async -> Bool {
-    await waitLoopbackHandshake(loopbackHandshake(), until: Date().addingTimeInterval(timeout)) == true
+func verifyLoopback(timeout: TimeInterval = 2, fresh: Bool = false) async -> Bool {
+    await waitLoopbackHandshake(loopbackHandshake(fresh: fresh), until: Date().addingTimeInterval(timeout)) == true
 }

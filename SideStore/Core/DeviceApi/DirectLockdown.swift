@@ -165,6 +165,7 @@ enum DirectLockdown {
         guard _operationCount > 0 else { lock.unlock(); activationGate.release(); return }
         _operationCount -= 1; let last = _operationCount == 0
         _loopbackCheckedLeases.remove(leaseID)
+        _loopbackCheckFailedLeases.remove(leaseID)
         _hotspotPromptCancelledLeases.remove(leaseID)
         _unavailableLeases.remove(leaseID)
         lock.unlock()
@@ -251,6 +252,21 @@ enum DirectLockdown {
         if _loopbackCheckedLeases.contains(leaseID) { return false }
         _loopbackCheckedLeases.insert(leaseID)
         return true
+    }
+    /// Leases whose loopback verify already answered
+    /// failure after the repair jump: later device
+    /// steps fail fast with the same clear error
+    /// instead of each sending work in to hit the
+    /// same BrokenPipe. Removed when the lease ends.
+    private static var _loopbackCheckFailedLeases: Set<UUID> = []
+    static func markLoopbackCheckFailed() {
+        guard let leaseID = currentLeaseID else { return }
+        lock.lock(); _loopbackCheckFailedLeases.insert(leaseID); lock.unlock()
+    }
+    static var loopbackCheckFailedThisOperation: Bool {
+        guard let leaseID = currentLeaseID else { return false }
+        lock.lock(); defer { lock.unlock() }
+        return _loopbackCheckFailedLeases.contains(leaseID)
     }
     /// Ann (2026-12-26): 取消操作 on the 开启个人热点
     /// prompt ends the whole task, not just this device
@@ -1209,7 +1225,7 @@ private struct HotspotPromptView: View {
                     Text("自动开启热点")
                         .font(.system(size: 16))
                         .foregroundColor(.primary)
-                    Text("需配置好快捷指令使用，以后热点会自动开启。")
+                    Text("需配置好快捷指令使用")
                         .font(.system(size: 13))
                         .foregroundColor(.secondary)
                 }

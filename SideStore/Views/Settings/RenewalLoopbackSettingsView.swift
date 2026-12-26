@@ -143,28 +143,21 @@ struct RenewalLoopbackSettingsView: View
                 }
 
                 #if !os(tvOS)
-                // 后台续签快捷指令的安装入口（iCloud 链接）。两个形态
-                // 的动作同名，快捷指令按装了哪个应用就绑哪个，所以一支
-                // 通用、两个形态都显示这一行（Ann 2026-12-06 定）。
+                // 快捷指令下载入口（Ann 2026-12-26 定：蜂窝回环与后台
+                // 续签两个快捷指令合并一个入口，打开 GitHub 上的教程页，
+                // 页里分两部分放图片和快捷指令链接，换图换链接只改仓库
+                // 不用重新打包；页面不进 IPA，包里只有这个页面链接。
+                // 页面走 jsDelivr 镜像打开，页里图片是相对路径，会跟着
+                // 同一个镜像加载；后面补图只改仓库页面，不用重新构建，
+                // 镜像缓存更新可能稍有延迟）。
                 SwiftUI.Button
                 {
-                    if let url = URL(string: "https://www.icloud.com/shortcuts/56494e2917ed4217a434ad605f6d4070")
+                    if let url = URL(string: "https://cdn.jsdelivr.net/gh/vaeann/AltSource@main/docs/cellular-loopback/index.html")
                     {
                         UIApplication.shared.open(url)
                     }
                 } label: {
-                    self.rowLabel("后台续签快捷指令下载", "可以后台无感自动续签（WiFi/蜂窝）")
-                }
-
-                // 蜂窝回环快捷指令的安装入口（Ann 2026-12-11 给链接）。
-                SwiftUI.Button
-                {
-                    if let url = URL(string: "https://www.icloud.com/shortcuts/97165abf3bca4761ad314adbdcae12a8")
-                    {
-                        UIApplication.shared.open(url)
-                    }
-                } label: {
-                    self.rowLabel("蜂窝回环快捷指令下载", "用于前台操作时自动调用快捷指令")
+                    self.rowLabel("快捷指令下载", "蜂窝回环与后台续签快捷指令")
                 }
                 #endif
 

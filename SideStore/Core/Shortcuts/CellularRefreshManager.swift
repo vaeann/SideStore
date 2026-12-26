@@ -34,6 +34,58 @@ func markStagedSelfReinstallLoopbackStarted() {
     }
 }
 
+/// Outcome of waiting for a shortcuts:// jump.
+enum ShortcutReturn {
+    /// App resigned and came back: branch finished.
+    case returned
+    /// App never resigned: branch ran without a
+    /// foreground trip, or never started. Caller
+    /// settles and lets its own verify decide.
+    case noTrip
+    /// App resigned and has not come back within the
+    /// timeout: branch may still be running. Caller
+    /// must not send handshakes or jump the next
+    /// branch on top of it.
+    case timedOutInBackground
+}
+
+/// Wait for a shortcuts:// jump to finish and come
+/// back: opening the URL only foregrounds Shortcuts,
+/// it does not wait for the branch to run — Ann's
+/// branches end by opening LiveContainer again, so
+/// the branch is done when this app becomes active
+/// again after having resigned. A nil timeout waits
+/// until the return (or cancellation) however long
+/// the branch takes; the app is in the background
+/// meanwhile, so proceeding early would only race
+/// a half-finished branch. Needs proper testing
+/// on device.
+func waitForShortcutReturn(timeout: TimeInterval?) async -> ShortcutReturn {
+    let deadline = timeout.map { Date().addingTimeInterval($0) }
+    // Phase 1: wait for the app to resign active.
+    let resignDeadline = min(deadline ?? .distantFuture, Date().addingTimeInterval(2))
+    var resigned = await MainActor.run { UIApplication.shared.applicationState != .active }
+    while !resigned, Date() < resignDeadline, !Task.isCancelled {
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        resigned = await MainActor.run { UIApplication.shared.applicationState != .active }
+    }
+    guard resigned else {
+        debugLog("[CellularRefreshManager] 快捷指令跳转未见切后台，按已返回处理")
+        return .noTrip
+    }
+    // Phase 2: wait for the branch to bring us back.
+    while !Task.isCancelled {
+        if await MainActor.run(body: { UIApplication.shared.applicationState == .active }) {
+            debugLog("[CellularRefreshManager] 快捷指令支路已返回前台")
+            return .returned
+        }
+        if let deadline, Date() >= deadline { break }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+    }
+    debugLog("[CellularRefreshManager] 等快捷指令返回前台超时")
+    return .timedOutInBackground
+}
+
 public final class CellularRefreshManager: @unchecked Sendable {
     public static let shared = CellularRefreshManager()
 
@@ -397,7 +449,6 @@ public final class CellularRefreshManager: @unchecked Sendable {
                 markStagedSelfReinstallLoopbackStarted()
                 let effectiveBaseDelay = turnOffDataBaseDelayOverride ?? AppConstants.Shortcuts.defaultTurnOffDataBaseDelay
                 await sleep(baseDelay: effectiveBaseDelay, addOnDelay: addOnDelay)
-                _ = await waitForMinimuxerReady(timeout: 2.0)
                 return true
 
             case .cancelled:
@@ -432,9 +483,21 @@ public final class CellularRefreshManager: @unchecked Sendable {
             didTurnOffData = true
             persistedDataTurnedOff = true
             markStagedSelfReinstallLoopbackStarted()
+            // 关蜂窝 is one jump doing both actions
+            // (Enable LocalDevVPN, then cellular data
+            // off) and ends by opening this app again:
+            // wait for that return so the branch is
+            // actually finished, then settle. No
+            // readiness polling here — polling isReady
+            // every 200 ms stacked a fetchUDID per round
+            // (device log 2026-12-26 16:20, ten
+            // BrokenPipe handshakes) and left stale
+            // requests for the real verify to trip on.
+            // The device step verifies with one fresh
+            // handshake instead (ensureLoopbackHandshake).
+            _ = await waitForShortcutReturn(timeout: nil)
             let effectiveBaseDelay = turnOffDataBaseDelayOverride ?? AppConstants.Shortcuts.defaultTurnOffDataBaseDelay
             await sleep(baseDelay: effectiveBaseDelay, addOnDelay: addOnDelay)
-            _ = await waitForMinimuxerReady(timeout: 2.0)
         }
         return success
     }
@@ -609,7 +672,7 @@ public final class LocalDevVPNLoopbackManager: @unchecked Sendable {
         // Surge reflect) has no 10.7. interface but
         // already carries the connection — verify by
         // really connecting before jumping.
-        if minimuxer.network.isUTunAvailable, await verifyLoopback() {
+        if minimuxer.network.isUTunAvailable, await verifyLoopback(fresh: true) {
             debugLog("[LocalDevVPNLoopback] Proxy loopback verified; leaving it as-is.")
             return false
         }
@@ -649,6 +712,7 @@ public final class LocalDevVPNLoopbackManager: @unchecked Sendable {
         // flag, and the end of the operation would
         // close the user's loopback.
         let wasAlreadyUp = isLoopbackTunnelUp
+        let wasUTunUp = minimuxer.network.isUTunAvailable
         // The timeout covers the jump itself, not just
         // the poll after it, so callers sharing one
         // total budget are not charged twice.
@@ -659,9 +723,48 @@ public final class LocalDevVPNLoopbackManager: @unchecked Sendable {
         guard opened else {
             throw OperationError.invalidVPN(reason: NSLocalizedString("Could not open the LocalDevVPN turn-on shortcut. Check the shortcut name in Settings.", comment: ""))
         }
+        // Opening the URL does not wait for the branch:
+        // when the tunnel was already up this used to
+        // return in the same second, before Enable
+        // LocalDevVPN had even run (device log
+        // 2026-12-26 16:20:22), and the caller then
+        // verified against a half-finished repair.
+        // Wait for the branch to come back to the
+        // foreground first, whatever the tunnel state.
+        let shortcutReturn = await waitForShortcutReturn(timeout: max(0, deadline.timeIntervalSinceNow))
+        if shortcutReturn == .timedOutInBackground {
+            // Branch may still be running in Shortcuts:
+            // do not judge the tunnel or jump anything
+            // else on top of it.
+            throw OperationError.invalidVPN(reason: NSLocalizedString("The LocalDevVPN turn-on shortcut did not return. Check the shortcut name in Settings.", comment: ""))
+        }
+        // The return wait must not eat the whole
+        // budget: the tunnel gets its own poll window
+        // after the branch is back.
+        let tunnelDeadline = max(deadline, Date().addingTimeInterval(5))
+        var lastProxyVerify = Date.distantPast
         while true {
-            if isLoopbackTunnelUp {
-                if wasAlreadyUp {
+            // 10.7 tunnel, or a proxy loopback (utun
+            // with a fresh handshake answering) — the
+            // same acceptance beginIfNeeded uses, so a
+            // repair that brought a proxy loopback up
+            // is not reported as never started. Proxy
+            // verifies are spaced, never per poll round.
+            let tunnelUp = isLoopbackTunnelUp
+            var loopbackUp = tunnelUp
+            if !loopbackUp, minimuxer.network.isUTunAvailable,
+               Date().timeIntervalSince(lastProxyVerify) > 2 {
+                lastProxyVerify = Date()
+                loopbackUp = await verifyLoopback(timeout: 2, fresh: true)
+            }
+            if loopbackUp {
+                // Let the tunnel settle before the
+                // caller sends its fresh handshake.
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                // Ownership only for what this jump
+                // actually started: a 10.7 tunnel that
+                // replaced a proxy utun is ours to close.
+                if tunnelUp ? wasAlreadyUp : wasUTunUp {
                     debugLog("[LocalDevVPNLoopback] Tunnel was already up; leaving ownership as-is.")
                     return false
                 }
@@ -670,7 +773,8 @@ public final class LocalDevVPNLoopbackManager: @unchecked Sendable {
                 debugLog("[LocalDevVPNLoopback] Tunnel is up.")
                 return true
             }
-            guard Date() < deadline else { break }
+            if Task.isCancelled { throw CancellationError() }
+            guard Date() < tunnelDeadline else { break }
             try? await Task.sleep(nanoseconds: 300_000_000)
         }
         throw OperationError.invalidVPN(reason: NSLocalizedString("LocalDevVPN loopback did not start in time. Check the turn-on shortcut.", comment: ""))

@@ -61,8 +61,10 @@ final class RefreshAppOperation: BasePipelineOperation<InstallAppOperationContex
             // Ann (2026-12-26): direct may work at the
             // device step; do not fail on the loopback
             // gate before it gets its turn.
-            guard DirectLockdown.isActive || DirectLockdown.mayUseDirect
-                || await CellularRefreshManager.shared.isLoopbackReady(timeout: 2.0) else {
+            let loopbackReady = DirectLockdown.isActive || DirectLockdown.mayUseDirect
+                ? true
+                : await CellularRefreshManager.shared.isLoopbackReady(timeout: 2.0)
+            guard loopbackReady else {
                 throw OperationError.invalidVPN(reason: "回环 10.7.0.1 不通，请检查回环连接是否正常，再重试。")
             }
             try await self.installProfilesWithSingleRetry(profiles)

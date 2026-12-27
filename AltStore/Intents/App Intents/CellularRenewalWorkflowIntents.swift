@@ -306,8 +306,8 @@ struct CheckCellularRenewalModeIntent: AppIntent
     /// 判断顺序（Ann 2026-12-27 定）：先分蜂窝/Wi-Fi，再看能不能
     /// 直连，最后看回环开没开。四条路：
     /// - 直连 Wi-Fi：不开热点、不开回环、不走循环。
-    /// - 直连蜂窝：开热点、开回环备兜底、走循环（直连探不通时
-    ///   循环关数据退回环装，不用后台再跳蜂窝回环控制）。
+    /// - 直连蜂窝：开热点、不开回环、走循环（Ann 2026-12-27 定：
+    ///   用直连就是嫌回环麻烦，直连失败这次就失败，不备兜底）。
     /// - 回环 Wi-Fi：不开热点、开回环、不走循环。
     /// - 回环蜂窝：不开热点、开回环、走循环。
     /// 回环已经开着时要开回环回假：快捷指令不重复开，续签完也
@@ -318,18 +318,21 @@ struct CheckCellularRenewalModeIntent: AppIntent
 
         if cellular
         {
-            // 蜂窝下没地址探不了直连：系统 26.4 以上、有 Lockdown
-            // 记录、自动开启热点开着，三样齐算能直连，先开热点，
-            // 管线装描述文件时再真探。已有地址且探通（热点已开）
-            // 就不用再开。缺任一样算回环，不开热点。
+            // 蜂窝下没地址探不了直连：有 Lockdown 记录
+            // 算能直连，先开热点，管线装描述文件时再真探。
+            // 已有地址且探通（热点已开）就不用再开。没记录
+            // 算回环，不开热点。自动开启热点开关只管前台
+            // 跳不跳快捷指令，后台指令自己开热点，不看它
+            // （Ann 2026-12-27 定）。
             var needsHotspot = false
-            if DirectLockdown.isSystemSupported,
-               DirectLockdown.hasLockdownRecord(log: false),
-               UserDefaults.standard.isAutoHotspotEnabled
+            var direct = false
+            if DirectLockdown.hasLockdownRecord(log: false)
             {
+                direct = true
                 needsHotspot = !(await DirectLockdown.evaluateAsync()).isSupported
             }
-            let needsLoopback = !(await loopbackTCPReachable())
+            // 直连不开回环（Ann 定）；回环路才探回环开没开。
+            let needsLoopback = direct ? false : !(await loopbackTCPReachable())
             return CellularRenewalMode(needsHotspot: needsHotspot, needsLoopback: needsLoopback, usesCellularLoop: true)
         }
         else

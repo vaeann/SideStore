@@ -42,6 +42,10 @@ public final class PairingFileManagementViewModel: ObservableObject {
 
     public let supportedProtocols: [PairingProtocol] = [.lockdown, .rppairing]
 
+    public var hasAnyPairingFile: Bool {
+        supportedProtocols.contains { PairingFileManager.shared.hasPairingFile(for: $0) }
+    }
+
     public var allowedPairingTypes: [UTType] {
         PairingFileManager.supportedContentTypes
     }
@@ -75,6 +79,13 @@ public final class PairingFileManagementViewModel: ObservableObject {
         showFileImporter = true
     }
 
+    /// General import from the management section: no
+    /// target record, a merged file fills both.
+    public func promptImportGeneral() {
+        targetImportMode = nil
+        showFileImporter = true
+    }
+
     public func handleImportResult(_ result: Result<URL, Error>) {
         switch result {
         case .success(let url):
@@ -89,7 +100,9 @@ public final class PairingFileManagementViewModel: ObservableObject {
                 return
             }
 
-            let savedPref = preferredProtocol ?? targetImportMode
+            // General import (no target) never mismatches:
+            // whatever records the file carries get filled.
+            let savedPref = targetImportMode != nil ? (preferredProtocol ?? targetImportMode) : nil
             if let saved = savedPref, parsed.mode != saved {
                 presentProtocolMismatchAlert(saved: saved, provided: parsed.mode, url: url)
                 return

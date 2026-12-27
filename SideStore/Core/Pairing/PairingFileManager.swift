@@ -145,7 +145,7 @@ final class PairingFileManager: NSObject {
         } else {
             if let contents = fetchPairingFile(for: .rppairing) {
                 return sanitizePairingFileFor(contents: contents, pprotocol: .rppairing)
-            } else if #available(iOS 26.4, *), let contents = fetchPairingFile(for: .lockdown) {
+            } else if let contents = fetchPairingFile(for: .lockdown) {
                 return sanitizePairingFileFor(contents: contents, pprotocol: .lockdown)
             } else if let contents = fetchPairingFile(for: .unknown) {
                 if let _ = try? parse(content: contents, preferred: .rppairing) {
@@ -207,15 +207,46 @@ final class PairingFileManager: NSObject {
         try PairingFileParser.parse(content: content, preferred: preferred)
     }
 
+    /// Parse, resolving a both-records file instead of
+    /// throwing ambiguous: the parser refuses to pick
+    /// when no preferred protocol is given, which is
+    /// exactly the merged export re-imported through
+    /// onboarding or a deep link. RemotePairing wins
+    /// as the active protocol, matching migration.
+    func parseResolvingBoth(content: String, preferred: PairingProtocol? = nil) throws -> any PairingFile {
+        do {
+            return try parse(content: contents, preferred: preferred)
+        } catch {
+            if preferred == nil,
+               let both = try? parse(content: contents, preferred: .rppairing),
+               (try? parse(content: contents, preferred: .lockdown)) != nil {
+                return both
+            }
+            throw error
+        }
+    }
+
     @discardableResult
     func savePairingFile(contents: String, preferred: PairingProtocol? = nil) throws -> any PairingFile {
-        let parsed = try parse(content: contents, preferred: preferred)
-        let destinationURL = pairingFileURL(for: parsed.mode)
+        let parsed = try parseResolvingBoth(content: contents, preferred: preferred)
         let fm = FileManager.default
-        if fm.fileExists(atPath: destinationURL.path) {
-            try? fm.removeItem(at: destinationURL)
+        // Ann (2026-12-27): one imported file can carry
+        // both records (siboot V reads both); fill every
+        // slot it parses as, not just the preferred one.
+        var modes: [PairingProtocol] = [parsed.mode]
+        for mode in [PairingProtocol.lockdown, .rppairing] where mode != parsed.mode {
+            if (try? parse(content: contents, preferred: mode)) != nil {
+                modes.append(mode)
+            }
         }
-        try contents.write(to: destinationURL, atomically: true, encoding: .utf8)
+        for mode in modes {
+            let destinationURL = pairingFileURL(for: mode)
+            if fm.fileExists(atPath: destinationURL.path) {
+                try? fm.removeItem(at: destinationURL)
+            }
+            try contents.write(to: destinationURL, atomically: true, encoding: .utf8)
+        }
+        let destinationURL = pairingFileURL(for: parsed.mode)
         DirectLockdown.invalidateStatusCache()
         debugLog("[PairingFile] Saved \(parsed.mode.rawValue) pairing file to: \(destinationURL.path)")
         UserDefaults.standard.isPairingReset = false
@@ -233,7 +264,7 @@ final class PairingFileManager: NSObject {
         guard let content = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
             throw CocoaError(.fileReadInapplicableStringEncoding)
         }
-        let parsed = try parse(content: content, preferred: nil)
+        let parsed = try parseResolvingBoth(content: content, preferred: nil)
         return (content, parsed)
     }
 
@@ -241,6 +272,31 @@ final class PairingFileManager: NSObject {
         let (content, _) = try inspectPairingFile(from: url)
         let parsed = try savePairingFile(contents: content, preferred: preferred)
         persistedActiveProtocol = parsed.mode
+    }
+
+    /// Ann (2026-12-27): export one file holding every
+    /// record on hand — both records merged into a
+    /// single plist when both exist, the lone record
+    /// as-is when only one does. Nil when neither.
+    nonisolated func exportPairingFileURL() -> URL? {
+        var merged: [String: Any] = [:]
+        var found = false
+        for mode in [PairingProtocol.lockdown, .rppairing] {
+            guard let contents = fetchPairingFile(for: mode),
+                  let data = contents.data(using: .utf8),
+                  let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+            else { continue }
+            found = true
+            for (key, value) in plist {
+                merged[key] = value
+            }
+        }
+        guard found,
+              let data = try? PropertyListSerialization.data(fromPropertyList: merged, format: .xml, options: 0)
+        else { return nil }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("PairingFile.plist")
+        guard (try? data.write(to: url, options: .atomic)) != nil else { return nil }
+        return url
     }
 
     func deletePairingFile(for mode: PairingProtocol) {

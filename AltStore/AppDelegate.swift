@@ -110,6 +110,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         let suffixFormat: SuffixFormat = UserDefaults.standard.isRotateLogsOnStartupEnabled ? .timestamp : .none
         consoleLog.updateConfiguration(baseName: "console", suffixFormat: suffixFormat, policy: .subsequent)
         consoleLog.startCapturing()
+        consoleLog.pruneOldLogs()
 
         // register crash handler
         setupCrashHandler()

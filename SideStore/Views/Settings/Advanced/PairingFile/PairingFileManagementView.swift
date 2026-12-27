@@ -13,6 +13,7 @@ import MinimuxerCommon
 struct PairingFileManagementView: View {
     @ObservedObject private var themeManager = ThemeManager.shared
     @StateObject private var viewModel = PairingFileManagementViewModel()
+    @State private var exportURL: URL?
 
     var body: some View {
         List {
@@ -35,6 +36,9 @@ struct PairingFileManagementView: View {
                 }
                 .accessibilityLabel("Toggle Sensitive Information")
             }
+        }
+        .sheet(item: $exportURL) { url in
+            ActivityViewController(items: [url])
         }
         .onAppear {
             viewModel.refresh()
@@ -380,6 +384,23 @@ struct PairingFileManagementView: View {
 
     private var managementSection: some View {
         Section {
+            // Ann (2026-12-27): import/export live here,
+            // above reset, not as a toolbar icon. Import
+            // takes a merged file and fills both records;
+            // export writes one merged file.
+            SwiftUI.Button {
+                viewModel.promptImportGeneral()
+            } label: {
+                Label("导入配对文件", systemImage: "square.and.arrow.down")
+            }
+
+            SwiftUI.Button {
+                exportURL = PairingFileManager.shared.exportPairingFileURL()
+            } label: {
+                Label("导出配对文件", systemImage: "square.and.arrow.up")
+            }
+            .disabled(!viewModel.hasAnyPairingFile)
+
             SwiftUI.Button(role: .destructive, action: {
                 viewModel.confirmReset()
             }) {

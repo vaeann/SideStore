@@ -123,11 +123,10 @@ struct RenewalLoopbackSettingsView: View
                 }
 
                 // Ann (2026-12-26): below 蜂窝网络刷新.
-                // Hidden below iOS 26.4 and without a
-                // Lockdown record, where direct cannot
-                // work and the switch would do nothing;
-                // the stored value is kept.
-                if DirectLockdown.isSystemSupported && DirectLockdown.hasLockdownRecord(log: false) {
+                // Hidden without a Lockdown record, where
+                // direct cannot work and the switch would
+                // do nothing; the stored value is kept.
+                if DirectLockdown.hasLockdownRecord(log: false) {
                     Toggle(isOn: self.$isAutoHotspotEnabled)
                     {
                         self.rowLabel("自动开启热点", "纯蜂窝时用快捷指令开启个人热点，免回环直连")

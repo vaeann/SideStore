@@ -209,6 +209,11 @@ final class AppManager: ObservableObject, @unchecked Sendable
                 let operation = try ClearAppCacheOperation(context: context)
                 operation.includeUninstalledBackups = includeUninstalledBackups
                 try await operation.execute()
+                // Ann (2026-12-27): clearing the cache
+                // also clears history console logs.
+                await MainActor.run {
+                    (UIApplication.shared.delegate as? AppDelegate)?.consoleLog.clearHistoryLogs()
+                }
                 completion(.success(()))
             } catch {
                 completion(.failure(error))

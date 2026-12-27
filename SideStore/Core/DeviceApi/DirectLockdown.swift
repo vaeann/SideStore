@@ -3,7 +3,7 @@
 //  SideStore
 //
 //  Ann's fork (2026-12-26): loopback-free direct connection,
-//  one line, in this order: iOS >= 26.4 -> Lockdown record
+//  one line, in this order: Lockdown record
 //  -> Wi-Fi / hotspot-bridge address (pure cellular: the
 //  自动开启热点 switch runs the shortcut to open the
 //  hotspot, then wait for its address; switch off shows
@@ -119,7 +119,6 @@ enum DirectLockdown {
     /// the page refreshes in the background and only a
     /// real mode change adds/removes rows.
     static var lastKnownStatus: DirectLockdownStatus? {
-        if !isSystemSupported { return .systemUnsupported }
         lock.lock()
         let cached = _cachedStatus
         lock.unlock()
@@ -288,12 +287,10 @@ enum DirectLockdown {
 
     // MARK: - Flowchart head
 
-    /// iOS 26.4+: below it the sandbox refuses the direct
-    /// 62078 connection, so nothing probes or jumps.
-    static var isSystemSupported: Bool {
-        ProcessInfo.processInfo.isOperatingSystemAtLeast(
-            OperatingSystemVersion(majorVersion: 26, minorVersion: 4, patchVersion: 0))
-    }
+    /// No system-version gate (Ann 2026-12-27): evidence
+    /// runs both ways below 26.4, so the Lockdown record
+    /// plus the probe decide. A sandbox refusal probes
+    /// as systemUnsupported and falls back to loopback.
 
     /// Cheap head of the flowchart for the early gates
     /// (loopback start / data toggle / readiness): direct
@@ -302,7 +299,7 @@ enum DirectLockdown {
     /// first. No probe, no jump here; the one activation
     /// entry is directOrLoopback at the device step.
     static var mayUseDirect: Bool {
-        guard isSystemSupported, hasLockdownRecord(log: false) else { return false }
+        guard hasLockdownRecord(log: false) else { return false }
         guard !unavailableThisOperation else { return false }
         // Ann (2026-12-26): pure cellular with the
         // 自动开启热点 switch off also defers. The
@@ -311,8 +308,8 @@ enum DirectLockdown {
         // data toggles — deferring here is what keeps
         // the prompt (and the signing progress) from
         // arriving after those jumps already ran.
-        // Unsupported system / missing record never
-        // reach the prompt and keep the old loopback
+        // Missing record never reaches the prompt and
+        // keeps the old loopback
         // timing; a prompt choice of 回环继续 marks the
         // operation unavailable, and loopbackAfterDirect
         // then does the deferred setup there.
@@ -570,9 +567,7 @@ enum DirectLockdown {
             }
         }
         let status: DirectLockdownStatus
-        if !isSystemSupported {
-            status = .systemUnsupported
-        } else if !hasLockdownRecord() {
+        if !hasLockdownRecord() {
             status = .missingLockdownRecord
         } else {
             if sources.isEmpty {

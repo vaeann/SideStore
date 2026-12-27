@@ -156,6 +156,35 @@ class ConsoleLog {
     func startCapturing() {
         consoleLogger.startCapturing()
     }
+
+    /// Ann (2026-12-27): logs must not grow forever.
+    /// Startup keeps the last 7 days; the active file
+    /// is never deleted. Age comes from the file's
+    /// modification date, not its name.
+    func pruneOldLogs(keepDays: Int = 7) {
+        let cutoff = Date().addingTimeInterval(-Double(keepDays) * 24 * 60 * 60)
+        deleteHistoryLogs { modified in modified < cutoff }
+    }
+
+    /// Clear-cache button: every history log goes,
+    /// the active file stays.
+    func clearHistoryLogs() {
+        deleteHistoryLogs { _ in true }
+    }
+
+    private func deleteHistoryLogs(where shouldDelete: (Date) -> Bool) {
+        let active = logFileURL.standardizedFileURL
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .isRegularFileKey]
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: consoleLogsDir, includingPropertiesForKeys: keys) else { return }
+        for file in files where file.standardizedFileURL != active {
+            let values = try? file.resourceValues(forKeys: Set(keys))
+            guard values?.isRegularFile == true,
+                  let modified = values?.contentModificationDate,
+                  shouldDelete(modified) else { continue }
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
     
     func stopCapturing() {
         consoleLogger.stopCapturing()

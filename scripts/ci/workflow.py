@@ -116,9 +116,13 @@ def get_marketing_version():
     return runAndGet(f"grep MARKETING_VERSION {ROOT}/Build.xcconfig | sed -e 's/MARKETING_VERSION = //g'")
 
 def set_marketing_version(version):
+    # CFBundleVersion comes from CURRENT_PROJECT_VERSION and
+    # must match the short version, or the package guard in
+    # read_ipa_version rejects the built IPA.
     run(
         f"sed -E -i '' "
-        f"'s/^MARKETING_VERSION = .*/MARKETING_VERSION = {version}/' "
+        f"-e 's/^MARKETING_VERSION = .*/MARKETING_VERSION = {version}/' "
+        f"-e 's/^CURRENT_PROJECT_VERSION = .*/CURRENT_PROJECT_VERSION = {version}/' "
         f"{ROOT}/Build.xcconfig"
     )
 
@@ -520,10 +524,17 @@ def asset_build_nums(asset_names):
     return nums
 
 
+# Test builds 148-161 were handed out without updating the
+# feed, so the feed still says 147. Never reissue a number
+# below the last test build (Ann, 2026-12-27).
+BUILD_NUM_FLOOR = 161
+
+
 def compute_next_build_num(feed, asset_names):
     # The feed is the published truth; versioned assets guard
     # against a feed that lagged behind an uploaded package.
-    current = max([feed_nightly_build_num(feed)] + asset_build_nums(asset_names))
+    current = max([feed_nightly_build_num(feed), BUILD_NUM_FLOOR]
+                  + asset_build_nums(asset_names))
     return current + 1
 
 

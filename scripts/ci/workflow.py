@@ -543,6 +543,14 @@ def _fetch_json(url):
             last_error = str(error)
             print(f"Fetching {url} failed (attempt {attempt}/3): "
                   f"{last_error}", file=sys.stderr)
+            # The published feed is public: a bad or expired
+            # token must not break reading it. Drop the
+            # Authorization header and retry unauthenticated;
+            # publishing still fails later if the token is bad.
+            if "401" in last_error and "Authorization" in headers:
+                del headers["Authorization"]
+                print("Retrying without Authorization (public read)",
+                      file=sys.stderr)
             time.sleep(2 * attempt)
     raise SystemExit(
         f"Could not fetch {url} after retries ({last_error}); "

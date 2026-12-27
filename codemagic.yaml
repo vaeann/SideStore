@@ -69,6 +69,7 @@ workflows:
           fi
       - name: Setup Env (next published number + 1)
         script: |
+          set -e
           # 与 ios-nightly 同一套算号：读线上源当前每夜版号
           # 加一。读不到或解析失败直接停，不猜号、不构建。
           BUILD_NUM=$(python3 scripts/ci/workflow.py next-build-num)
@@ -111,6 +112,15 @@ workflows:
                  "environment group in Codemagic first." >&2
             exit 1
           fi
+          CODE=$(curl -s -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer $GITHUB_TOKEN" \
+            https://api.github.com/repos/vaeann/SideStore)
+          if [ "$CODE" != "200" ]; then
+            echo "GITHUB_TOKEN rejected by GitHub (HTTP $CODE):" \
+                 "regenerate a token with Contents read/write" \
+                 "on vaeann/SideStore and vaeann/LiveContainer." >&2
+            exit 1
+          fi
           echo "GH_TOKEN=$GITHUB_TOKEN" >> "$CM_ENV"
       - name: Submodules
         script: |
@@ -136,6 +146,7 @@ workflows:
           fi
       - name: Setup Env (next published number + 1)
         script: |
+          set -e
           # 读线上源当前每夜版号加一；读不到或解析失败直接停，
           # 不猜号、不构建。
           BUILD_NUM=$(python3 scripts/ci/workflow.py next-build-num)

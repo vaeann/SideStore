@@ -246,7 +246,7 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
         // — file gone, unpack fails, bundle or
         // version not the one targeted — falls back
         // to downloading, never gets stuck.
-        var appBundle: ALTApplication?
+        var reusedAppBundle: ALTApplication?
         if let reusePackageURL, !sourceURL.isFileURL,
            FileManager.default.fileExists(atPath: reusePackageURL.path)
         {
@@ -261,7 +261,7 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
                 {
                     debugLog("[DownloadAppOperation] Reusing downloaded package for retry: \(reusePackageURL.lastPathComponent)")
                     self.context.sharedContext.downloadFinishedAt = Date()
-                    appBundle = reused
+                    reusedAppBundle = reused
                 }
                 else
                 {
@@ -274,7 +274,7 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
             }
         }
         let appBundle: ALTApplication
-        if let reusedBundle = appBundle
+        if let reusedBundle = reusedAppBundle
         {
             appBundle = reusedBundle
         }

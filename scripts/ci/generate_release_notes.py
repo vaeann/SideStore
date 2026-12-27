@@ -100,56 +100,37 @@ def resolve_start_commit(last_successful: str):
         return first_commit()
 
 
+def accumulated_entries():
+    # Ann (2026-12-28): nightly notes accumulate in
+    # .github/RELEASE_NOTES.md — new features appended,
+    # old entries kept until a stable release takes
+    # them and the file is cleared. Commit messages
+    # no longer feed the notes, so small fixes stay
+    # out and earlier features stay visible.
+    candidates = [
+        Path(__file__).resolve().parents[2] / ".github" / "RELEASE_NOTES.md",
+        Path.cwd() / ".github" / "RELEASE_NOTES.md",
+    ]
+    for path in candidates:
+        if path.is_file():
+            return [
+                line.strip()
+                for line in path.read_text(encoding="utf-8").splitlines()
+                if line.strip().startswith("- ")
+            ]
+    return []
+
+
 def generate_release_notes(last_successful, tag, branch):
-    current = head_commit()
-
-    # fallback if missing/invalid
-    if not last_successful or not commit_exists(last_successful):
-        try:
-            last_successful = run("git rev-parse HEAD~10")
-        except Exception:
-            last_successful = first_commit()
-
-    messages = commit_messages(last_successful, current)
-
-    # fallback if empty range
-    if not messages:
-        try:
-            last_successful = run("git rev-parse HEAD~10")
-        except Exception:
-            last_successful = first_commit()
-        messages = commit_messages(last_successful, current)
-
     section = f"{TAG_MARKER} {tag}\n"
     section += f"{HEADER_MARKER} 更新内容：\n"
 
-    if not messages or last_successful == current:
+    entries = accumulated_entries()
+    if entries:
+        for entry in entries:
+            section += f"{entry}\n"
+    else:
         section += "- 无更新。\n"
-    else:
-        for m in messages:
-            section += f"{fmt_msg(m)}\n"
-
-    if commit_exists(branch):
-        previous_range = branch
-    else:
-        previous_range = last_successful
-
-    prev_authors = authors(previous_range)
-    recent_authors = authors(f"{last_successful}..{current}")
-    new_authors = recent_authors - prev_authors
-
-    if new_authors:
-        section += f"\n{HEADER_MARKER} 新贡献者\n"
-        for a in sorted(new_authors):
-            section += f"- {fmt_author(a)} 首次贡献\n"
-
-    if messages and last_successful != current:
-        url = repo_url()
-        section += (
-            f"\n{HEADER_MARKER} 完整更新日志："
-            f"[{ref_display(last_successful)}...{ref_display(current)}]"
-            f"({url}/compare/{last_successful}...{current})\n"
-        )
 
     return section
 
@@ -269,6 +250,10 @@ def main():
         )
 
     output_dir = Path.cwd()
+
+    if "--repo-root" in args:
+        idx = args.index("--repo-root")
+        del args[idx:idx + 2]
 
     if "--output-dir" in args:
         idx = args.index("--output-dir")

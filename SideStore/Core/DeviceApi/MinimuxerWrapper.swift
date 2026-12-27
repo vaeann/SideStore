@@ -660,7 +660,11 @@ private func verifyAfterRepair(_ name: String) async throws {
 /// (the old isLoopbackReady window) so one flaky probe
 /// right after a network change does not condemn a
 /// settling tunnel. Needs proper testing on device.
-private func loopbackTCPReachable() async -> Bool {
+/// Internal (not private) so 检查续签模式 can reuse the
+/// same probe to tell whether the loopback is already
+/// open; behavior unchanged, worst case ~2s of retries
+/// when the tunnel is down.
+func loopbackTCPReachable() async -> Bool {
     let deadline = Date().addingTimeInterval(2)
     while true {
         await minimuxer.network.refreshEndpoint()

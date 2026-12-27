@@ -63,6 +63,73 @@ struct CellularRenewalWorkflowStepQuery: EntityQuery
     }
 }
 
+// MARK: - 续签模式实体（检查续签模式递给快捷指令的三个判断结果）
+//
+// Ann (2026-12-27): 后台续签加直连，快捷指令先调「检查续签模式」，
+// 照三个结果准备：要开热点就打开个人热点、要开回环就 Enable
+// LocalDevVPN、走蜂窝循环就进原蜂窝循环，否则开始 Wi-Fi 续签。
+// 判断全在 SS 侧，快捷指令不自己分直连/回环。
+//
+// id 把三个布尔编码成三位（要开热点/要开回环/走蜂窝循环），
+// EntityQuery 靠 id 就能重建，不新增落盘缓存。
+
+@available(iOS 17.0, tvOS 17.0, *)
+struct CellularRenewalMode: AppEntity
+{
+    static var typeDisplayRepresentation: TypeDisplayRepresentation {
+        return "续签模式"
+    }
+
+    static var defaultQuery = CellularRenewalModeQuery()
+
+    var id: String {
+        return "mode-\(self.needsHotspot ? 1 : 0)\(self.needsLoopback ? 1 : 0)\(self.usesCellularLoop ? 1 : 0)"
+    }
+
+    @Property(title: "要开热点")
+    var needsHotspot: Bool
+
+    @Property(title: "要开回环")
+    var needsLoopback: Bool
+
+    @Property(title: "走蜂窝循环")
+    var usesCellularLoop: Bool
+
+    var displayRepresentation: DisplayRepresentation {
+        return DisplayRepresentation(title: "续签模式")
+    }
+
+    init(needsHotspot: Bool, needsLoopback: Bool, usesCellularLoop: Bool)
+    {
+        self.needsHotspot = needsHotspot
+        self.needsLoopback = needsLoopback
+        self.usesCellularLoop = usesCellularLoop
+    }
+
+    /// 从 id 的三位编码重建；格式不对回 nil。
+    init?(id: String)
+    {
+        guard id.hasPrefix("mode-") else { return nil }
+        let bits = Array(id.dropFirst(5))
+        guard bits.count == 3, bits.allSatisfy({ $0 == "0" || $0 == "1" }) else { return nil }
+        self.init(needsHotspot: bits[0] == "1", needsLoopback: bits[1] == "1", usesCellularLoop: bits[2] == "1")
+    }
+}
+
+@available(iOS 17.0, tvOS 17.0, *)
+struct CellularRenewalModeQuery: EntityQuery
+{
+    func entities(for identifiers: [CellularRenewalMode.ID]) async throws -> [CellularRenewalMode]
+    {
+        return identifiers.compactMap { CellularRenewalMode(id: $0) }
+    }
+
+    func suggestedEntities() async throws -> [CellularRenewalMode]
+    {
+        return []
+    }
+}
+
 // MARK: - 与 LC 转发的交接（共享容器里的两张小条子）
 //
 // 二合一形态下，快捷指令点的是 LC 名下的代理口，LC 再经 XPC 让
@@ -203,6 +270,80 @@ struct RequiresCellularRenewalWorkflowIntent: AppIntent
         debugLog("[CellularWorkflow] Requires: \(requires)")
         CellularWorkflowHandoff.writeResultNote(.init(nonce: pending?.nonce, kind: "requires", continuation: "", cellularEnabled: false, finished: false, boolValue: requires))
         return .result(value: requires)
+    }
+}
+
+@available(iOS 17.0, tvOS 17.0, *)
+struct CheckCellularRenewalModeIntent: AppIntent
+{
+    static var title: LocalizedStringResource = "检查续签模式"
+    static var description = IntentDescription("判断本次续签走哪条路：返回要不要开热点、要不要开回环、走不走蜂窝循环，快捷指令照结果准备。")
+    static var openAppWhenRun = false
+
+    init() {}
+
+    func perform() async throws -> some IntentResult & ReturnsValue<CellularRenewalMode>
+    {
+        // 宿主语境护栏：与检查续签网络同口径，回不开热点、不开
+        // 回环、不走蜂窝循环（Wi-Fi 路），不碰交接文件。
+        if CellularWorkflowHostForwarding.isLiveContainerHostContext
+        {
+            debugLog("[CellularWorkflow] Mode in LC host context, reporting Wi-Fi route")
+            return .result(value: CellularRenewalMode(needsHotspot: false, needsLoopback: false, usesCellularLoop: false))
+        }
+
+        let pending = CellularWorkflowHandoff.takePendingRequest()
+        let mode = await Self.currentMode()
+        debugLog("[CellularWorkflow] Mode: 要开热点=\(mode.needsHotspot) 要开回环=\(mode.needsLoopback) 走蜂窝循环=\(mode.usesCellularLoop)")
+        // 三个结果借现有纸条的三个布尔字段带回，不改转发协议
+        // （通讯是真机测好的）：cellularEnabled=走蜂窝循环，
+        // finished=要开热点，boolValue=要开回环。LC 代理口按
+        // 同一对应组装实体，两边注释互相对照。
+        CellularWorkflowHandoff.writeResultNote(.init(nonce: pending?.nonce, kind: "mode", continuation: mode.id, cellularEnabled: mode.usesCellularLoop, finished: mode.needsHotspot, boolValue: mode.needsLoopback))
+        return .result(value: mode)
+    }
+
+    /// 判断顺序（Ann 2026-12-27 定）：先分蜂窝/Wi-Fi，再看能不能
+    /// 直连，最后看回环开没开。四条路：
+    /// - 直连 Wi-Fi：不开热点、不开回环、不走循环。
+    /// - 直连蜂窝：开热点、开回环备兜底、走循环（直连探不通时
+    ///   循环关数据退回环装，不用后台再跳蜂窝回环控制）。
+    /// - 回环 Wi-Fi：不开热点、开回环、不走循环。
+    /// - 回环蜂窝：不开热点、开回环、走循环。
+    /// 回环已经开着时要开回环回假：快捷指令不重复开，续签完也
+    /// 不关它，恢复原样。
+    private static func currentMode() async -> CellularRenewalMode
+    {
+        let cellular = await CellularRefreshManager.shared.requiresCellularRenewal()
+
+        if cellular
+        {
+            // 蜂窝下没地址探不了直连：系统 26.4 以上、有 Lockdown
+            // 记录、自动开启热点开着，三样齐算能直连，先开热点，
+            // 管线装描述文件时再真探。已有地址且探通（热点已开）
+            // 就不用再开。缺任一样算回环，不开热点。
+            var needsHotspot = false
+            if DirectLockdown.isSystemSupported,
+               DirectLockdown.hasLockdownRecord(log: false),
+               UserDefaults.standard.isAutoHotspotEnabled
+            {
+                needsHotspot = !(await DirectLockdown.evaluateAsync()).isSupported
+            }
+            let needsLoopback = !(await loopbackTCPReachable())
+            return CellularRenewalMode(needsHotspot: needsHotspot, needsLoopback: needsLoopback, usesCellularLoop: true)
+        }
+        else
+        {
+            // Wi-Fi 下真探一次直连：地址在、62078 通才算直连，
+            // 直连就不用回环，连回环开没开都不用探；探不通算
+            // 回环，回环没开才要开。
+            if (await DirectLockdown.evaluateAsync()).isSupported
+            {
+                return CellularRenewalMode(needsHotspot: false, needsLoopback: false, usesCellularLoop: false)
+            }
+            let needsLoopback = !(await loopbackTCPReachable())
+            return CellularRenewalMode(needsHotspot: false, needsLoopback: needsLoopback, usesCellularLoop: false)
+        }
     }
 }
 

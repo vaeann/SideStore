@@ -1166,7 +1166,7 @@ private struct HotspotPromptView: View {
                     .padding(.vertical, 16)
                 SwiftUI.Divider().frame(height: 24)
                 SwiftUI.Button("回环继续") { onLoopback() }
-                    .font(.system(size: 18, weight: .semibold))
+                    .font(.system(size: 18))
                     .foregroundColor(theme)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 16)
@@ -1211,9 +1211,13 @@ private struct HotspotPromptView: View {
                     Text("正在等待个人热点")
                         .font(.system(size: 15))
                         .foregroundColor(.secondary)
-                    Spacer(minLength: 0)
                 }
-                .padding(.top, 2)
+                .frame(maxWidth: .infinity, alignment: .center)
+                // Steps stack spacing is 8, so 10 here
+                // makes the gap above this row 18, the
+                // same as the content's bottom padding
+                // to the divider below.
+                .padding(.top, 10)
             }
         }
         .padding(.horizontal, 22)

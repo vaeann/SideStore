@@ -273,7 +273,15 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
                 debugLog("[DownloadAppOperation] Kept package unusable (\(error)), downloading instead")
             }
         }
-        let appBundle = try await appBundle ?? downloadIPA(from: sourceURL)
+        let appBundle: ALTApplication
+        if let reusedBundle = appBundle
+        {
+            appBundle = reusedBundle
+        }
+        else
+        {
+            appBundle = try await downloadIPA(from: sourceURL)
+        }
         
         if self.context.bundleIdentifier == StoreApp.dolphinAppID, self.context.bundleIdentifier != appBundle.bundleIdentifier {
             // Manually update the app's bundle identifier to match the one specified in the source.

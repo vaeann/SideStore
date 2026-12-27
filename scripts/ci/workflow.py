@@ -5,8 +5,13 @@ import subprocess
 import datetime
 from pathlib import Path
 import time
+import hashlib
 import json
+import plistlib
+import zipfile
 import re
+import shlex
+import shutil
 from posix import getcwd
 
 # REPO ROOT relative to script dir
@@ -251,7 +256,7 @@ def retrieve_release_notes(tag):
     )
 
 # ----------------------------------------------------------
-# DEPLOY SOURCE.JSON
+# RELEASE METADATA
 # ----------------------------------------------------------
 def generate_metadata(release_tag, short_commit, marketing_version, channel, bundle_id, ipa_name, last_successful_commit=None):
     ipa_path = ROOT / ipa_name
@@ -278,53 +283,6 @@ def generate_metadata(release_tag, short_commit, marketing_version, channel, bun
         cmd += f" --last-successful-commit {last_successful_commit}"
 
     run(cmd)
-
-def deploy(repo, source_json, release_tag, marketing_version):
-    repo = (ROOT / repo).resolve()
-    source_json_path = repo / source_json
-    metadata = 'source-metadata.json'
-
-    if not repo.exists():
-        raise SystemExit(f"{repo} repo missing")
-
-    if not (repo / ".git").exists():
-        print("Repo is not a git repository, skipping deploy", file=sys.stderr)
-        return
-
-    if not source_json_path.exists():
-        raise SystemExit(f"{source_json} missing inside repo")
-
-    run("git config user.name 'github-actions[bot]'", check=False, cwd=repo)
-    run("git config user.email '41898282+github-actions[bot]@users.noreply.github.com'", check=False, cwd=repo)
-
-    # ------------------------------------------------------
-    run("git fetch origin main", check=False, cwd=repo)
-    run("git switch main || git switch -c main origin/main", cwd=repo)
-    run("git reset --hard origin/main", cwd=repo)
-    # ------------------------------------------------------
-
-    max_attempts = 5
-    for attempt in range(1, max_attempts + 1):
-        if attempt > 1:
-            run("git fetch --depth=1 origin HEAD", check=False, cwd=repo)
-            run("git reset --hard FETCH_HEAD", check=False, cwd=repo)
-
-        # regenerate after reset so we don't lose changes
-        run(f"python3 {SCRIPTS}/update_source_metadata.py '{ROOT}/{metadata}' '{source_json_path}'", cwd=repo)
-        run(f"git add --verbose {source_json}", cwd=repo)
-        run(f"git commit -m '{release_tag} - deployed {marketing_version}' || true", cwd=repo)
-
-        rc = subprocess.call("git push", shell=True, cwd=repo)
-
-        if rc == 0:
-            print("Deploy push succeeded", file=sys.stderr)
-            break
-
-        print(f"Push rejected (attempt {attempt}/{max_attempts}), retrying...", file=sys.stderr)
-        time.sleep(0.5)
-    else:
-        raise SystemExit("Deploy push failed after retries")
-
 
 def last_successful_commit(is_stable, tag=None):
     is_stable = str(is_stable).lower() in ("1", "true", "yes")
@@ -358,6 +316,162 @@ def last_successful_commit(is_stable, tag=None):
 
     return None
 
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def versioned_asset_action(assets, asset_name, local_sha256):
+    """Decide what to do about the versioned (immutable) IPA asset.
+
+    Returns "upload" when no asset with that name exists yet and
+    "skip" when the existing asset is byte-identical. Raises
+    SystemExit when an asset with that name already exists with
+    different content, or when its digest cannot be read: a
+    versioned asset must never be overwritten, because source
+    entries point at it by name and would silently start
+    downloading a different package than the version they
+    describe. This is also the guard that keeps a test build
+    from replacing a published nightly package of the same
+    version.
+    """
+    for asset in assets or []:
+        if asset.get("name") != asset_name:
+            continue
+        digest = asset.get("digest") or ""
+        if not digest:
+            raise SystemExit(
+                f"Release asset {asset_name} already exists but its "
+                "digest is unavailable; refusing to overwrite a "
+                "versioned asset without verifying its content."
+            )
+        remote_sha256 = digest.split(":", 1)[-1].strip().lower()
+        if remote_sha256 != local_sha256.lower():
+            raise SystemExit(
+                f"Release asset {asset_name} already exists with "
+                f"different content (remote sha256 {remote_sha256}, "
+                f"local sha256 {local_sha256}); refusing to "
+                "overwrite a versioned asset."
+            )
+        return "skip"
+    return "upload"
+
+
+def existing_release_assets(release_tag):
+    """Assets of an existing release, or None if it does not exist."""
+    exists = subprocess.call(
+        f"gh release view {shlex.quote(release_tag)}",
+        shell=True,
+        cwd=ROOT,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ) == 0
+    if not exists:
+        return None
+    out = runAndGet(
+        f"gh release view {shlex.quote(release_tag)} --json assets"
+    )
+    return json.loads(out).get("assets", [])
+
+
+def read_ipa_version(ipa_path):
+    """Version stamped inside the IPA; both keys must agree."""
+    with zipfile.ZipFile(ipa_path) as archive:
+        plist_names = [
+            name
+            for name in archive.namelist()
+            if name.startswith("Payload/")
+            and name.endswith(".app/Info.plist")
+            and name.count("/") == 2
+        ]
+        if len(plist_names) != 1:
+            raise SystemExit(
+                f"{ipa_path}: expected one Payload/*.app/Info.plist, "
+                f"found {len(plist_names)}"
+            )
+        info = plistlib.loads(archive.read(plist_names[0]))
+    short_version = info.get("CFBundleShortVersionString")
+    bundle_version = info.get("CFBundleVersion")
+    if not short_version:
+        raise SystemExit(f"{ipa_path}: CFBundleShortVersionString is missing")
+    if bundle_version and bundle_version != short_version:
+        raise SystemExit(
+            f"{ipa_path}: CFBundleVersion {bundle_version!r} does not "
+            f"match CFBundleShortVersionString {short_version!r}"
+        )
+    return short_version
+
+
+def _gh_capture(args):
+    return subprocess.run(
+        ["gh"] + args, cwd=ROOT, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, text=True,
+    )
+
+
+def fetch_previous_feed(release_tag, output_path):
+    """Download the published apps_sidestore.json, if it exists.
+
+    Returns "downloaded" or "missing". "missing" is only for a
+    release or asset that genuinely does not exist yet (first
+    channeled build). Network, rate-limit and parse failures
+    retry, then stop the build: regenerating the feed without
+    the previous one would drop the published stable / alpha
+    channels for good.
+    """
+    repo = getenv("GITHUB_REPOSITORY", "vaeann/SideStore")
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    last_error = ""
+    for attempt in range(1, 4):
+        result = _gh_capture([
+            "api", f"repos/{repo}/releases/tags/{release_tag}",
+            "--jq", "[.assets[].name]",
+        ])
+        if result.returncode == 0:
+            try:
+                asset_names = json.loads(result.stdout)
+            except Exception as error:
+                last_error = f"unparseable release asset list: {error}"
+            else:
+                if "apps_sidestore.json" not in asset_names:
+                    print("No published apps_sidestore.json yet; "
+                          "first channeled build.", file=sys.stderr)
+                    return "missing"
+                download = _gh_capture([
+                    "release", "download", release_tag,
+                    "--pattern", "apps_sidestore.json",
+                    "--dir", str(output_path.parent),
+                    "--clobber",
+                ])
+                if download.returncode == 0 and output_path.exists():
+                    try:
+                        json.loads(output_path.read_text())["apps"][0]
+                    except Exception as error:
+                        last_error = f"downloaded feed unparseable: {error}"
+                    else:
+                        return "downloaded"
+                else:
+                    last_error = (download.stderr or "").strip()
+        elif "HTTP 404" in result.stderr or "Not Found" in result.stderr:
+            print(f"No {release_tag} release yet; first build.",
+                  file=sys.stderr)
+            return "missing"
+        else:
+            last_error = (result.stderr or "").strip()
+        print(f"Fetching previous feed failed (attempt {attempt}/3): "
+              f"{last_error}", file=sys.stderr)
+        time.sleep(2 * attempt)
+    raise SystemExit(
+        "Could not fetch the published apps_sidestore.json after "
+        f"retries ({last_error}); refusing to regenerate the feed "
+        "without it and risk dropping published channels."
+    )
+
+
 def upload_release(release_name, release_tag, commit_sha, repo, upstream_tag_recommended, is_stable=False):
     is_stable = str(is_stable).lower() in ("1", "true", "yes")
     draft = False
@@ -381,6 +495,37 @@ def upload_release(release_name, release_tag, commit_sha, repo, upstream_tag_rec
 
     marketing_version = meta.get("version_ipa")
     build_datetime = meta.get("version_date")
+
+    # Verify the package first: the source entries generated from
+    # this metadata carry its size and sha256 and point at the
+    # versioned asset name, so the file on disk must be exactly
+    # the package the metadata describes before anything uploads.
+    ipa_path = ROOT / "SideStore.ipa"
+    if not ipa_path.is_file():
+        raise SystemExit("SideStore.ipa missing")
+    local_sha256 = sha256_file(ipa_path)
+    if meta.get("sha256") and meta["sha256"].lower() != local_sha256:
+        raise SystemExit(
+            "SideStore.ipa sha256 does not match source-metadata.json; "
+            "refusing to upload a package the source would misdescribe."
+        )
+    if meta.get("size") and int(meta["size"]) != ipa_path.stat().st_size:
+        raise SystemExit(
+            "SideStore.ipa size does not match source-metadata.json; "
+            "refusing to upload a package the source would misdescribe."
+        )
+    ipa_version = read_ipa_version(ipa_path)
+    if ipa_version != marketing_version:
+        raise SystemExit(
+            f"SideStore.ipa internal version {ipa_version} does not "
+            f"match source-metadata.json version {marketing_version}; "
+            "refusing to upload a misnamed package."
+        )
+    versioned_name = f"SideStore-{marketing_version}.ipa"
+    assets = existing_release_assets(release_tag)
+    versioned_action = versioned_asset_action(
+        assets, versioned_name, local_sha256
+    )
 
     dt = datetime.datetime.fromisoformat(
         build_datetime.replace("Z", "+00:00")
@@ -425,16 +570,9 @@ def upload_release(release_name, release_tag, commit_sha, repo, upstream_tag_rec
     prerelease_flag = "--prerelease" if prerelease else ""
     latest_flag = "--latest=true" if latest else ""
 
-    # create release if it doesn't exist
-    exists = subprocess.call(
-        f'gh release view "{release_tag}"',
-        shell=True,
-        cwd=ROOT,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    ) == 0
-
-    if exists:
+    # create release if it doesn't exist (existence was already
+    # checked above for the versioned-asset guard)
+    if assets is not None:
         run(
             f'gh release edit "{release_tag}" '
             f'--title "{release_name}" '
@@ -447,6 +585,26 @@ def upload_release(release_name, release_tag, commit_sha, repo, upstream_tag_rec
             f'--title "{release_name}" '
             f'--notes-file "{body_file}" '
             f'{draft_flag} {prerelease_flag} {latest_flag}'
+        )
+
+    # Upload the versioned asset first and never with --clobber:
+    # source entries point at SideStore-<version>.ipa, so that
+    # name must keep serving this exact package forever. The
+    # guard above has already refused a same-name asset with
+    # different content; an identical one is skipped. The fixed
+    # SideStore.ipa name is only a rolling "latest" convenience
+    # for manual downloads, so it (and the logs) may be replaced.
+    if versioned_action == "upload":
+        shutil.copyfile(ipa_path, ROOT / versioned_name)
+        run(
+            f"gh release upload {shlex.quote(release_tag)} "
+            f"{shlex.quote(versioned_name)}"
+        )
+    else:
+        print(
+            f"{versioned_name} already published with identical "
+            "content; skipping versioned upload.",
+            file=sys.stderr,
         )
 
     run(
@@ -530,15 +688,15 @@ COMMANDS = {
     "encrypt-tests-run"       : (lambda: encrypt_logs("tests-run-logs"),    0, ""),
 
     # ----------------------------------------------------------
-    # RELEASE / DEPLOY
+    # RELEASE
     # ----------------------------------------------------------
     "last-successful-commit"  : (last_successful_commit,     1, "<is_stable> [tag]"),
     "release-notes"           : (release_notes,              1, "<tag>"),
     "retrieve-release-notes"  : (retrieve_release_notes,     1, "<tag>"),
     "generate-metadata"       : (generate_metadata,          7,
                                  "<release_tag> <short_commit> <marketing_version> <channel> <bundle_id> <ipa_name> [last_successful_commit]"),
-    "deploy"                  : (deploy,                     4,
-                                 "<repo> <source_json> <release_tag> <marketing_version>"),
+    "fetch-previous-feed"     : (fetch_previous_feed,        2,
+                                 "<release_tag> <output_path>"),
     "upload-release"          : (upload_release,             5,
                                  "<release_name> <release_tag> <commit_sha> <repo> <upstream_tag_recommended> [is_stable]"),}
 

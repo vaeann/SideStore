@@ -2,7 +2,10 @@
 import datetime
 import hashlib
 import json
+import os
+import plistlib
 import subprocess
+import zipfile
 from pathlib import Path
 import argparse
 import sys
@@ -38,6 +41,34 @@ def file_size(path: Path) -> int:
     if not path.exists():
         raise SystemExit(f"Missing file: {path}")
     return path.stat().st_size
+
+
+def read_ipa_version(path: Path) -> str:
+    """Version stamped inside the IPA; both keys must agree."""
+    with zipfile.ZipFile(path) as archive:
+        plist_names = [
+            name
+            for name in archive.namelist()
+            if name.startswith("Payload/")
+            and name.endswith(".app/Info.plist")
+            and name.count("/") == 2
+        ]
+        if len(plist_names) != 1:
+            raise SystemExit(
+                f"{path}: expected one Payload/*.app/Info.plist, "
+                f"found {len(plist_names)}"
+            )
+        info = plistlib.loads(archive.read(plist_names[0]))
+    short_version = info.get("CFBundleShortVersionString")
+    bundle_version = info.get("CFBundleVersion")
+    if not short_version:
+        raise SystemExit(f"{path}: CFBundleShortVersionString is missing")
+    if bundle_version and bundle_version != short_version:
+        raise SystemExit(
+            f"{path}: CFBundleVersion {bundle_version!r} does not match "
+            f"CFBundleShortVersionString {short_version!r}"
+        )
+    return short_version
 
 
 def sha256(path: Path) -> str:
@@ -89,6 +120,19 @@ def main():
 
     if not ipa_path.is_file():
         raise SystemExit(f"Invalid IPA path: {ipa_path}")
+
+    # The asset file name and the source entry are named from
+    # --marketing-version, so the package itself must carry
+    # exactly that version; otherwise the feed would point at
+    # a versioned asset that does not exist, or describe one
+    # version while downloading another.
+    ipa_version = read_ipa_version(ipa_path)
+    if ipa_version != args.marketing_version:
+        raise SystemExit(
+            f"IPA internal version {ipa_version} does not match "
+            f"marketing version {args.marketing_version}; refusing "
+            "to generate metadata for a misnamed package."
+        )
 
     notes_dir.mkdir(parents=True, exist_ok=True)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -149,9 +193,16 @@ def main():
         "release_channel": args.release_channel.lower(),
         "size": file_size(ipa_path),
         "sha256": sha256(ipa_path),
+        # Versioned asset name, matching what upload_release
+        # actually uploads. The fixed SideStore.ipa name is a
+        # rolling "latest" convenience for manual downloads and
+        # is overwritten by the next build, so no source entry
+        # may point at it.
         "download_url": (
-            "https://github.com/SideStore/SideStore/releases/download/"
-            f"{args.release_tag}/SideStore.ipa"
+            "https://github.com/"
+            + os.environ.get("GITHUB_REPOSITORY", "vaeann/SideStore")
+            + "/releases/download/"
+            f"{args.release_tag}/SideStore-{args.marketing_version}.ipa"
         ),
         "localized_description": localized_description,
     }

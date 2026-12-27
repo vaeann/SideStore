@@ -22,6 +22,7 @@ the fallback for the first channeled build).
 """
 
 import argparse
+import hashlib
 import json
 import os
 import plistlib
@@ -43,6 +44,14 @@ def read_ipa_version(ipa_path):
     return info["CFBundleShortVersionString"]
 
 
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def preserved_channels(previous_app, template_app):
     """Pick the non-nightly channels that survive a regeneration.
 
@@ -52,8 +61,10 @@ def preserved_channels(previous_app, template_app):
     downloadURL still points into the rolling nightly release is
     a leftover mirror from before the channels were separated,
     not a promotion, and is ignored: a real promotion always
-    points at a permanent per-version release, because the
-    nightly asset is overwritten by the next build.
+    points at a permanent per-version package: either a
+    per-version release, or the versioned asset name inside
+    the nightly release. Only the rolling fixed-name nightly
+    asset is overwritten by the next build.
     """
     picked = {}
     for source in (previous_app, template_app):
@@ -69,7 +80,9 @@ def preserved_channels(previous_app, template_app):
             first = releases[0]
             if track == "stable" and (
                 first.get("version") == "0.0.0"
-                or "/releases/download/nightly/" in first.get("downloadURL", "")
+                or first.get("downloadURL", "").endswith(
+                    "/releases/download/nightly/SideStore.ipa"
+                )
             ):
                 continue
             picked[track] = channel
@@ -95,15 +108,43 @@ def main():
         feed = json.load(f)
 
     previous_app = None
-    if args.previous and os.path.exists(args.previous):
+    if args.previous:
+        # A supplied previous feed must be readable. Falling back
+        # to the template here would silently drop the published
+        # stable / alpha channels, and the next regeneration
+        # could no longer carry them over. The workflow only
+        # passes --previous when the asset really exists; a
+        # missing or unparseable file means the fetch failed.
+        if not os.path.exists(args.previous):
+            raise SystemExit(
+                f"Previous feed {args.previous} was supplied but does "
+                "not exist; refusing to regenerate without it and "
+                "risk dropping published channels."
+            )
         try:
             with open(args.previous, "r", encoding="utf-8") as f:
                 previous_app = json.load(f)["apps"][0]
-        except Exception:
-            previous_app = None
+        except Exception as error:
+            raise SystemExit(
+                f"Previous feed {args.previous} could not be parsed "
+                f"({error}); refusing to regenerate without it and "
+                "risk dropping published channels."
+            )
 
     version = read_ipa_version(args.ipa)
     size = os.path.getsize(args.ipa)
+    sha256 = sha256_file(args.ipa)
+    # The feed must point at the versioned asset name, never the
+    # rolling SideStore.ipa: the fixed name is overwritten by the
+    # next build (and must never be overwritten by a test build),
+    # so a feed entry naming it can end up describing one version
+    # while downloading another. The versioned asset is uploaded
+    # before this feed (see nightly.yml), and upload_release
+    # refuses to replace it with different content.
+    download_url = (
+        "https://github.com/vaeann/SideStore/releases/download/nightly/"
+        f"SideStore-{version}.ipa"
+    )
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     note = (
         f"构建自提交 {args.commit}：当前已发布的独立版版本。"
@@ -116,19 +157,36 @@ def main():
     app["versionDate"] = now
     app["versionDescription"] = note
     app["size"] = size
+    app["sha256"] = sha256
+    app["downloadURL"] = download_url
 
     version_entry = {
         "version": version,
         "date": now,
         "localizedDescription": note,
-        "downloadURL": app["downloadURL"],
+        "downloadURL": download_url,
         "size": size,
+        "sha256": sha256,
     }
     app["versions"] = [version_entry]
     nightly_channel = {"track": "nightly", "releases": [dict(version_entry)]}
-    app["releaseChannels"] = [nightly_channel] + preserved_channels(
-        previous_app, app
-    )
+    carried = preserved_channels(previous_app, app)
+    if previous_app is not None:
+        # Intercept channel loss before writing: every real
+        # (non-placeholder) channel in the published feed must
+        # survive into the regenerated one.
+        expected = {
+            channel["track"]
+            for channel in preserved_channels(previous_app, None)
+        }
+        missing = expected - {channel["track"] for channel in carried}
+        if missing:
+            raise SystemExit(
+                "Regenerated feed would drop published channel(s) "
+                + ", ".join(sorted(missing))
+                + "; refusing to write it."
+            )
+    app["releaseChannels"] = [nightly_channel] + carried
 
     with open(args.output, "w", encoding="utf-8") as f:
         json.dump(feed, f, ensure_ascii=False, indent=2)

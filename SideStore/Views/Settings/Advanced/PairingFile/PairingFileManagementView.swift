@@ -404,7 +404,7 @@ struct PairingFileManagementView: View {
             SwiftUI.Button(role: .destructive, action: {
                 viewModel.confirmReset()
             }) {
-                Text("Reset Pairing Files")
+                Label("Reset Pairing Files", systemImage: "trash")
             }
         } header: {
             Text("MANAGEMENT")

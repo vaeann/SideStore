@@ -50,6 +50,18 @@ public final class AppBootManager {
             debugLog("[AppBootManager] startMinimuxer(): no loopback tunnel, skipping UDID validation")
             return
         }
+        // Ann (2026-12-27): with Surge up, a utun exists
+        // but it is not the loopback tunnel, so this
+        // validation probes 10.7.0.1 into Surge and
+        // waits out minimuxer's ~10s session timeout at
+        // every launch. When direct lockdown works the
+        // probe already proved the pairing record, so
+        // skip the loopback validation entirely.
+        if case .supported = await DirectLockdown.evaluateAsync() {
+            debugLog("[AppBootManager] startMinimuxer(): direct lockdown supported, skipping UDID validation")
+            self.needsPairingPrompt = false
+            return
+        }
         // Validate the pairing by trying to fetch the UDID
         do {
             debugLog("[AppBootManager] startMinimuxer(): Minimuxer fetchUDID() based connection starting...")

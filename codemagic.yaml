@@ -34,6 +34,10 @@ workflows:
         HOMEBREW_NO_AUTO_UPDATE: "1"
         # 见文件头：触发时改成要发的号；默认 1 只是测试构建。
         BUILD_NUM: "161"
+        # Ann (2026-12-27): backup builds are test builds,
+        # version shows e.g. 0.7.0.162(test). Stable
+        # GitHub builds carry no suffix.
+        VERSION_SUFFIX: "(test)"
     scripts:
       - name: Submodules
         script: |
@@ -60,7 +64,7 @@ workflows:
           MARKETING_VERSION=$(python3 scripts/ci/workflow.py get-marketing-version)
           SHORT_COMMIT=$(python3 scripts/ci/workflow.py commit-id)
           NORMALIZED_VERSION=$(python3 scripts/ci/workflow.py compute-normalized "$MARKETING_VERSION" "$BUILD_NUM" "$SHORT_COMMIT")
-          python3 scripts/ci/workflow.py set-marketing-version "$NORMALIZED_VERSION"
+          python3 scripts/ci/workflow.py set-marketing-version "$NORMALIZED_VERSION${VERSION_SUFFIX:-}"
           echo "MARKETING_VERSION=$NORMALIZED_VERSION"
       - name: Build
         script: |

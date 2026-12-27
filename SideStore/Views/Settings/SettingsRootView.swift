@@ -295,7 +295,7 @@ final class SettingsRootCoordinator: NSObject, ObservableObject
         host.present(alertController, animated: true, completion: nil)
     }
 
-    func clearCache()
+    func clearCache(onSuccess: @escaping () -> Void = {})
     {
         guard let host = self.host else { return }
 
@@ -311,7 +311,14 @@ final class SettingsRootCoordinator: NSObject, ObservableObject
                 DispatchQueue.main.async {
                     switch result
                     {
-                    case .success: break
+                    case .success:
+                        // Ann (2026-12-27): success was silent
+                        // and the size on the row never
+                        // refreshed. Toast it and let the
+                        // row recompute its size.
+                        let toast = ToastView(text: "缓存已清理", detailText: nil)
+                        toast.show(in: host)
+                        onSuccess()
                     case .failure(let error):
                         let alertController = UIAlertController(title: NSLocalizedString("Unable to Clear Cache", comment: ""), message: error.localizedDescription, preferredStyle: .alert)
                         alertController.addAction(.ok)
@@ -819,7 +826,13 @@ struct SettingsRootView: View
             }
             SwiftUI.Button
             {
-                self.coordinator.clearCache()
+                self.coordinator.clearCache {
+                    CacheManager.shared.formattedCacheSize(includeUninstalledBackups: false) { sizeString in
+                        DispatchQueue.main.async {
+                            self.cacheSizeText = sizeString
+                        }
+                    }
+                }
             } label: {
                 HStack
                 {

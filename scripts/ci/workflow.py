@@ -12,6 +12,8 @@ import zipfile
 import re
 import shlex
 import shutil
+import urllib.error
+import urllib.request
 from posix import getcwd
 
 # REPO ROOT relative to script dir
@@ -406,9 +408,12 @@ def read_ipa_version(ipa_path):
 
 
 def _gh_capture(args):
+    env = dict(os.environ)
+    if not env.get("GH_TOKEN") and env.get("GITHUB_TOKEN"):
+        env["GH_TOKEN"] = env["GITHUB_TOKEN"]
     return subprocess.run(
         ["gh"] + args, cwd=ROOT, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, text=True,
+        stderr=subprocess.PIPE, text=True, env=env,
     )
 
 
@@ -472,6 +477,142 @@ def fetch_previous_feed(release_tag, output_path):
     )
 
 
+# ----------------------------------------------------------
+# NEXT BUILD NUMBER (Codemagic nightly)
+# ----------------------------------------------------------
+
+def parse_build_num(version):
+    """Fourth segment of a clean x.y.z.N version, else stop.
+
+    A (test) suffix or any other shape is refused: the nightly
+    number sequence is shared with GitHub builds, so guessing
+    here could reissue a published version.
+    """
+    match = re.fullmatch(r"\d+\.\d+\.\d+\.(\d+)", (version or "").strip())
+    if not match:
+        raise SystemExit(
+            f"Cannot parse build number from version {version!r}; "
+            "refusing to guess the next nightly number."
+        )
+    return int(match.group(1))
+
+
+def feed_nightly_build_num(feed):
+    try:
+        app = feed["apps"][0]
+    except Exception:
+        raise SystemExit("Published feed has no apps[0]; refusing to "
+                         "guess the next nightly number.")
+    for channel in app.get("releaseChannels", []):
+        if channel.get("track") == "nightly":
+            releases = channel.get("releases") or []
+            if releases:
+                return parse_build_num(releases[0].get("version"))
+    return parse_build_num(app.get("version"))
+
+
+def asset_build_nums(asset_names):
+    nums = []
+    for name in asset_names or []:
+        match = re.fullmatch(r"SideStore-\d+\.\d+\.\d+\.(\d+)\.ipa", name or "")
+        if match:
+            nums.append(int(match.group(1)))
+    return nums
+
+
+def compute_next_build_num(feed, asset_names):
+    # The feed is the published truth; versioned assets guard
+    # against a feed that lagged behind an uploaded package.
+    current = max([feed_nightly_build_num(feed)] + asset_build_nums(asset_names))
+    return current + 1
+
+
+def _fetch_json(url):
+    headers = {"Accept": "application/vnd.github+json",
+               "User-Agent": "vaeann-sidestore-ci"}
+    token = getenv("GITHUB_TOKEN") or getenv("GH_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    last_error = ""
+    for attempt in range(1, 4):
+        try:
+            request = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except Exception as error:
+            last_error = str(error)
+            print(f"Fetching {url} failed (attempt {attempt}/3): "
+                  f"{last_error}", file=sys.stderr)
+            time.sleep(2 * attempt)
+    raise SystemExit(
+        f"Could not fetch {url} after retries ({last_error}); "
+        "refusing to build a nightly without knowing the current "
+        "published version."
+    )
+
+
+def next_build_num(feed_file=None, assets_file=None):
+    """Next shared nightly number: published current + 1.
+
+    Online (Codemagic nightly): reads the published
+    apps_sidestore.json from the nightly release and the
+    release's versioned asset names. With file arguments it
+    reads local JSON instead (tests).
+    """
+    if feed_file:
+        feed = json.loads(Path(feed_file).read_text(encoding="utf-8"))
+        asset_names = []
+        if assets_file:
+            asset_names = json.loads(
+                Path(assets_file).read_text(encoding="utf-8"))
+        return compute_next_build_num(feed, asset_names)
+    repo = getenv("GITHUB_REPOSITORY", "vaeann/SideStore")
+    feed = _fetch_json(
+        f"https://github.com/{repo}/releases/download/nightly/"
+        "apps_sidestore.json"
+    )
+    release = _fetch_json(
+        f"https://api.github.com/repos/{repo}/releases/tags/nightly"
+    )
+    asset_names = [a.get("name") for a in release.get("assets", [])]
+    return compute_next_build_num(feed, asset_names)
+
+
+def move_release_tag(release_tag, commit_sha, repo):
+    """Point the rolling tag at this build's commit.
+
+    On GitHub Actions the checkout can push the tag. On
+    Codemagic it cannot, so with a token present the ref is
+    moved through the API instead (never print the token).
+    """
+    token = getenv("GITHUB_TOKEN") or getenv("GH_TOKEN")
+    if not token:
+        run(f'git tag -f "{release_tag}" "{commit_sha}"')
+        run(f'git push origin "refs/tags/{release_tag}" --force')
+        return
+    headers = {"Accept": "application/vnd.github+json",
+               "Authorization": f"Bearer {token}",
+               "User-Agent": "vaeann-sidestore-ci"}
+    ref_url = f"https://api.github.com/repos/{repo}/git/refs/tags/{release_tag}"
+    body = json.dumps({"sha": commit_sha, "force": True}).encode()
+    try:
+        request = urllib.request.Request(
+            ref_url, data=body, headers=headers, method="PATCH")
+        with urllib.request.urlopen(request, timeout=30):
+            pass
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            raise SystemExit(
+                f"Moving tag {release_tag} via API failed: HTTP {error.code}")
+        body = json.dumps(
+            {"ref": f"refs/tags/{release_tag}", "sha": commit_sha}).encode()
+        request = urllib.request.Request(
+            f"https://api.github.com/repos/{repo}/git/refs",
+            data=body, headers=headers, method="POST")
+        with urllib.request.urlopen(request, timeout=30):
+            pass
+
+
 def upload_release(release_name, release_tag, commit_sha, repo, upstream_tag_recommended, is_stable=False):
     is_stable = str(is_stable).lower() in ("1", "true", "yes")
     draft = False
@@ -482,7 +623,8 @@ def upload_release(release_name, release_tag, commit_sha, repo, upstream_tag_rec
         prerelease = False
         latest = True
 
-    token = getenv("GH_TOKEN")
+    # Codemagic supplies GITHUB_TOKEN; gh reads GH_TOKEN.
+    token = getenv("GH_TOKEN") or getenv("GITHUB_TOKEN")
     if token:
         os.environ["GH_TOKEN"] = token
 
@@ -613,8 +755,7 @@ def upload_release(release_name, release_tag, commit_sha, repo, upstream_tag_rec
         f'--clobber'
     )
 
-    run(f'git tag -f "{release_tag}" "{commit_sha}"')
-    run(f'git push origin "refs/tags/{release_tag}" --force')
+    move_release_tag(release_tag, commit_sha, repo)
 
 
 def getFormattedUploadMsg(release_name, commit_sha, repo, upstream_block, built_time, built_date, marketing_version, is_stable):
@@ -697,6 +838,8 @@ COMMANDS = {
                                  "<release_tag> <short_commit> <marketing_version> <channel> <bundle_id> <ipa_name> [last_successful_commit]"),
     "fetch-previous-feed"     : (fetch_previous_feed,        2,
                                  "<release_tag> <output_path>"),
+    "next-build-num"          : (next_build_num,             0,
+                                 "[feed_json] [asset_names_json]"),
     "upload-release"          : (upload_release,             5,
                                  "<release_name> <release_tag> <commit_sha> <repo> <upstream_tag_recommended> [is_stable]"),}
 

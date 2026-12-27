@@ -1,43 +1,51 @@
-# Codemagic 备用构建（手动触发专用）
+# Codemagic 备用构建（手动触发专用，两条工作流）
 #
-# 用途：GitHub Actions 的 macOS 机器排队卡住时，才手动点一次做备用。
-# 平时不用它构建，GitHub 仍是主路。
+# Ann 2026-12-27 定：GitHub Actions 排队问题大，以后可能主要用
+# 备用。两条工作流分工：
 #
-# 关键点：
-# - 没有 triggering: 一节 —— Codemagic 只在手动点“Start new build”
-#   或调 API 时才跑，push 不会自动跑。
-# - Xcode 钉在 27.2，和 GitHub 那边一致；签名走 Makefile 里的
-#   fakesign（ldid），不用苹果证书。
-# - 只出包、不发版：编完的 IPA 从 Codemagic 上下载回来，再从
-#   GitHub 那边发 nightly、更新 feed（feed 生成、上传 release
-#   那些步骤都在 GitHub 那边做，不在这里做）。Codemagic 自带的
-#   GitHub Releases 发布只认 tag 触发，手动构建用不了。
-# - 版本号 BUILD_NUM：触发构建时必须改成要发的号，出的版本就是
-#   0.7.0.<这个号>。这里默认 1 只表示“测试构建”，用默认 1 编出
-#   的包不要发版；发版的号不能和 GitHub 已经发过的重。
-# - 测试、缓存都没接：测试要模拟器、平时也没开；缓存备用一年
-#   难得用几次，冷构建就行。日志加密那步也省了（只留 build.log
-#   当产物，不上传）。
-# - 和 GitHub 构建的步骤一一对应：装 ldid/xcbeautify、预取
-#   OpenSSL/Unicorn（SPM 离线包）、算版本号、workflow.py build。
-# - 待第一次实跑验证：PlistBuddy 在不在（这里其实没直接用到）、
-#   ldid 装不装得上、submodule 拉不拉得到、make build 通不通。
+# - ios-test 内测版：版号用正常每夜版号，不带后缀；只出包
+#   不发布，下载附件真机测；不传 GitHub、不更新源，公开每夜
+#   版不受影响。
+# - ios-nightly 每夜版：版号干净。构建前读线上源（nightly
+#   release 里的 apps_sidestore.json 和带版号包名）当前版号
+#   加一作新版号，与 GitHub 共用一套版号序列，不手改号；出包
+#   后走和 GitHub nightly.yml 相同的发布顺序：生成 metadata、
+#   传带版号包并验版号哈希、最后更新源文件。
+# - 两条同一套算号（Ann 2026-12-27 改定，取代 (test) 后缀）：
+#   内测每次都是线上每夜版号加一、同一个号，只有每夜版
+#   发布、源更新后才涨，版号不会越测越大。内测测的就是
+#   下一版每夜的号，测好发每夜版版号不变。
+#
+# 前提（Ann 手动做一次）：ios-nightly 要往 GitHub 传包更新源，
+# 需在 Codemagic 后台建环境变量组 github_publish，里面放
+# GITHUB_TOKEN（对 vaeann/SideStore 有 contents 写权限的令牌）。
+# 令牌只存 Codemagic 后台，不要写进本文件、不要发聊天。
+# 没建组或令牌为空时 ios-nightly 第一步就停，不会白构建。
+#
+# 共同规矩：
+# - 没有 triggering: 一节 —— 只在手动点“Start new build”或调
+#   API 时跑，push 不自动跑。用备用期间 GitHub 自动触发关着，
+#   免得推代码烧号。
+# - Xcode 钉 27.2 与 GitHub 一致；签名走 Makefile fakesign
+#   （ldid），不用苹果证书。
+# - 不要在 GitHub 构建进行中同时跑 ios-nightly：两边读到的
+#   当前版号相同会撞号（带版号包守卫会拦下后传的那个，但
+#   白构建一轮）。
+# - 测试、缓存都没接：冷构建即可。
 
 workflows:
-  ios-backup:
-    name: iOS backup build
+  ios-test:
+    name: iOS test build (internal)
     instance_type: mac_mini_m2
     max_build_duration: 60
     environment:
       xcode: 27.2
       vars:
         HOMEBREW_NO_AUTO_UPDATE: "1"
-        # 见文件头：触发时改成要发的号；默认 1 只是测试构建。
-        BUILD_NUM: "161"
-        # Ann (2026-12-27): backup builds are test builds,
-        # version shows e.g. 0.7.0.162(test). Stable
-        # GitHub builds carry no suffix.
-        VERSION_SUFFIX: "(test)"
+        GITHUB_REPOSITORY: vaeann/SideStore
+        # 版号不写死：构建前读线上源当前每夜版号加一，与
+        # ios-nightly 同一套算号；每次内测同号，每夜发布后
+        # 才涨。读公开源，不需要令牌。
     scripts:
       - name: Submodules
         script: |
@@ -59,17 +67,136 @@ workflows:
           if [ ! -f "$UNICORN_FILE" ]; then
             curl -fsSL "https://github.com/mahee96/unicorn/releases/download/2.1.4-multiarch/Unicorn.xcframework.zip" -o "$UNICORN_FILE"
           fi
-      - name: Setup Env
+      - name: Setup Env (next published number + 1)
         script: |
+          # 与 ios-nightly 同一套算号：读线上源当前每夜版号
+          # 加一。读不到或解析失败直接停，不猜号、不构建。
+          BUILD_NUM=$(python3 scripts/ci/workflow.py next-build-num)
           MARKETING_VERSION=$(python3 scripts/ci/workflow.py get-marketing-version)
           SHORT_COMMIT=$(python3 scripts/ci/workflow.py commit-id)
           NORMALIZED_VERSION=$(python3 scripts/ci/workflow.py compute-normalized "$MARKETING_VERSION" "$BUILD_NUM" "$SHORT_COMMIT")
-          python3 scripts/ci/workflow.py set-marketing-version "$NORMALIZED_VERSION${VERSION_SUFFIX:-}"
-          echo "MARKETING_VERSION=$NORMALIZED_VERSION"
+          python3 scripts/ci/workflow.py set-marketing-version "$NORMALIZED_VERSION"
+          {
+            echo "BUILD_NUM=$BUILD_NUM"
+            echo "MARKETING_VERSION=$NORMALIZED_VERSION"
+          } >> "$CM_ENV"
+          echo "Test version: $NORMALIZED_VERSION"
       - name: Build
         script: |
           python3 scripts/ci/workflow.py build
     artifacts:
       - SideStore.ipa
       - SideStore.dSYMs.zip
+      - build/logs/build.log
+
+  ios-nightly:
+    name: iOS nightly build (publish)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: 27.2
+      groups:
+        # Ann 在 Codemagic 后台建组，内含 GITHUB_TOKEN。
+        - github_publish
+      vars:
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        CHANNEL: nightly
+        RELEASE_NAME: Nightly
+        GITHUB_REPOSITORY: vaeann/SideStore
+    scripts:
+      - name: Check publish token
+        script: |
+          if [ -z "$GITHUB_TOKEN" ]; then
+            echo "GITHUB_TOKEN missing: create the github_publish" \
+                 "environment group in Codemagic first." >&2
+            exit 1
+          fi
+          echo "GH_TOKEN=$GITHUB_TOKEN" >> "$CM_ENV"
+      - name: Submodules
+        script: |
+          git submodule update --init --recursive
+          git fetch --tags --force || true
+          git fetch --unshallow || true
+      - name: Install tools
+        script: |
+          brew install ldid xcbeautify gh
+      - name: Pre-populate Binary Artifacts
+        script: |
+          ARTIFACTS_DIR="$HOME/Library/Caches/org.swift.swiftpm/artifacts"
+          mkdir -p "$ARTIFACTS_DIR"
+
+          OPENSSL_FILE="$ARTIFACTS_DIR/https___github_com_krzyzanowskim_OpenSSL_releases_download_3_6_2000_OpenSSL_xcframework_zip"
+          if [ ! -f "$OPENSSL_FILE" ]; then
+            curl -fsSL "https://github.com/krzyzanowskim/OpenSSL/releases/download/3.6.2000/OpenSSL.xcframework.zip" -o "$OPENSSL_FILE"
+          fi
+
+          UNICORN_FILE="$ARTIFACTS_DIR/https___github_com_mahee96_unicorn_releases_download_2_1_4_multiarch_Unicorn_xcframework_zip"
+          if [ ! -f "$UNICORN_FILE" ]; then
+            curl -fsSL "https://github.com/mahee96/unicorn/releases/download/2.1.4-multiarch/Unicorn.xcframework.zip" -o "$UNICORN_FILE"
+          fi
+      - name: Setup Env (next published number + 1)
+        script: |
+          # 读线上源当前每夜版号加一；读不到或解析失败直接停，
+          # 不猜号、不构建。
+          BUILD_NUM=$(python3 scripts/ci/workflow.py next-build-num)
+          MARKETING_VERSION=$(python3 scripts/ci/workflow.py get-marketing-version)
+          SHORT_COMMIT=$(python3 scripts/ci/workflow.py commit-id)
+          NORMALIZED_VERSION=$(python3 scripts/ci/workflow.py compute-normalized "$MARKETING_VERSION" "$BUILD_NUM" "$SHORT_COMMIT")
+          python3 scripts/ci/workflow.py set-marketing-version "$NORMALIZED_VERSION"
+          LAST_SUCCESSFUL_COMMIT=$(python3 scripts/ci/workflow.py last-successful-commit "false" "$CHANNEL" || echo "")
+          {
+            echo "BUILD_NUM=$BUILD_NUM"
+            echo "SHORT_COMMIT=$SHORT_COMMIT"
+            echo "MARKETING_VERSION=$NORMALIZED_VERSION"
+            echo "LAST_SUCCESSFUL_COMMIT=$LAST_SUCCESSFUL_COMMIT"
+          } >> "$CM_ENV"
+          echo "Nightly version: $NORMALIZED_VERSION"
+      - name: Build
+        script: |
+          python3 scripts/ci/workflow.py build
+          python3 scripts/ci/workflow.py encrypt-build
+      - name: Generate Metadata
+        script: |
+          python3 scripts/ci/workflow.py dump-project-settings
+          PRODUCT_NAME=$(python3 scripts/ci/workflow.py read-product-name)
+          BUNDLE_ID=$(python3 scripts/ci/workflow.py read-bundle-id)
+          python3 scripts/ci/workflow.py generate-metadata \
+            "$CHANNEL" \
+            "$SHORT_COMMIT" \
+            "$MARKETING_VERSION" \
+            "$CHANNEL" \
+            "$BUNDLE_ID" \
+            "$PRODUCT_NAME.ipa" \
+            "$LAST_SUCCESSFUL_COMMIT"
+      # 发布顺序与 nightly.yml 一致：先传带版号包（脚本内验
+      # 包内版号、大小、哈希，同名不同内容拒绝覆盖），源文件
+      # 最后更新。
+      - name: Upload Release
+        script: |
+          python3 scripts/ci/workflow.py upload-release \
+            "$RELEASE_NAME" \
+            "$CHANNEL" \
+            "$CM_COMMIT" \
+            "$GITHUB_REPOSITORY" \
+            ""
+      - name: Upload vaeann source feed
+        script: |
+          PREVIOUS=$(python3 scripts/ci/workflow.py fetch-previous-feed \
+            "$CHANNEL" .prev-feed/apps_sidestore.json)
+          PREVIOUS_ARG=""
+          if [ "$PREVIOUS" = "downloaded" ]; then
+            PREVIOUS_ARG="--previous .prev-feed/apps_sidestore.json"
+          fi
+          python3 scripts/ci/generate_vaeann_feed.py \
+            --ipa SideStore.ipa \
+            --template scripts/ci/apps_sidestore.json \
+            --output apps_sidestore.json \
+            --commit "$SHORT_COMMIT" \
+            $PREVIOUS_ARG
+          gh release upload "$CHANNEL" apps_sidestore.json --clobber
+    artifacts:
+      - SideStore.ipa
+      - SideStore.dSYMs.zip
+      - apps_sidestore.json
+      - source-metadata.json
       - build/logs/build.log

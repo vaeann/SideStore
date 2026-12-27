@@ -17,6 +17,7 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
     private let bundleIdentifier: String
     private var sourceURL: URL?
     private let destinationURL: URL
+    private let reusePackageURL: URL?
 
     private let session = URLSession(configuration: .default)
     private let temporaryDirectory = FileManager.default.uniqueTemporaryURL()
@@ -54,13 +55,14 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
         self.activeDownload?.cancel()
     }
 
-    init(app: AppProtocol, destinationURL: URL, context: InstallAppOperationContext) throws {
+    init(app: AppProtocol, destinationURL: URL, reusePackageURL: URL? = nil, context: InstallAppOperationContext) throws {
         self.app = app
 
         self.appName = app.name
         self.bundleIdentifier = context.bundleIdentifier
         self.sourceURL = app.url
         self.destinationURL = destinationURL
+        self.reusePackageURL = reusePackageURL
 
         try super.init(context: context)
     }
@@ -109,6 +111,7 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
         self.context.sharedContext.downloadResumeEntries = [:]
         self.context.sharedContext.downloadFailurePromptID = nil
         self.context.sharedContext.downloadTemporaryDirectory = nil
+        self.context.sharedContext.downloadedPackageURL = nil
         self.context.sharedContext.downloadPaused = false
         self.context.sharedContext.downloadPauseHandler = nil
         self.context.sharedContext.downloadCancelHandler = nil
@@ -237,7 +240,40 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
             self.context.appVersion = appVersion
         }
         
-        let appBundle = try await downloadIPA(from: sourceURL)
+        // Retry of a signing/install failure reuses
+        // the package the failed attempt already
+        // downloaded (Ann 2026-12-28). Anything off
+        // — file gone, unpack fails, bundle or
+        // version not the one targeted — falls back
+        // to downloading, never gets stuck.
+        var appBundle: ALTApplication?
+        if let reusePackageURL, !sourceURL.isFileURL,
+           FileManager.default.fileExists(atPath: reusePackageURL.path)
+        {
+            do
+            {
+                let reused = try await downloadIPA(from: reusePackageURL)
+                let versionMatches = (app as? AppVersion).map {
+                    reused.version == $0.version
+                        && (reused.buildVersion.isEmpty ? nil : reused.buildVersion) == $0.buildVersion
+                } ?? true
+                if reused.bundleIdentifier == app.bundleIdentifier, versionMatches
+                {
+                    debugLog("[DownloadAppOperation] Reusing downloaded package for retry: \(reusePackageURL.lastPathComponent)")
+                    self.context.sharedContext.downloadFinishedAt = Date()
+                    appBundle = reused
+                }
+                else
+                {
+                    debugLog("[DownloadAppOperation] Kept package does not match target, downloading instead")
+                }
+            }
+            catch
+            {
+                debugLog("[DownloadAppOperation] Kept package unusable (\(error)), downloading instead")
+            }
+        }
+        let appBundle = try await appBundle ?? downloadIPA(from: sourceURL)
         
         if self.context.bundleIdentifier == StoreApp.dolphinAppID, self.context.bundleIdentifier != appBundle.bundleIdentifier {
             // Manually update the app's bundle identifier to match the one specified in the source.
@@ -307,6 +343,10 @@ final class DownloadAppOperation: BasePipelineOperation<InstallAppOperationConte
             try FileManager.default.copyItem(at: fileURL, to: ipaURL)
             
             self.context.ipaURL = ipaURL
+            if !sourceURL.isFileURL || sourceURL == self.reusePackageURL
+            {
+                self.context.sharedContext.downloadedPackageURL = ipaURL
+            }
         }
         
         guard let appBundle = ALTApplication(fileURL: appBundleURL) else {

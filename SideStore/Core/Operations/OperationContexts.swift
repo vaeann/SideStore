@@ -287,6 +287,7 @@ final class SharedPipelineContext: @unchecked Sendable
     private var rawDownloadResumeEntries = [String: UUID]()
     private var rawDownloadFailurePromptID: UUID?
     private var rawDownloadTemporaryDirectory: URL?
+    private var rawDownloadedPackageURL: URL?
     private var rawDownloadFailurePromptHandledExternally = false
     private var rawDownloadPaused = false
     private var rawDownloadCancelledByUser = false
@@ -433,6 +434,15 @@ final class SharedPipelineContext: @unchecked Sendable
     }
 
     /// Resign-host screen prompts with its own retry.
+    /// The downloaded .ipa in the context temp
+    /// directory, published so a signing/install
+    /// failure can keep it for retry instead of
+    /// downloading again (Ann 2026-12-28).
+    var downloadedPackageURL: URL? {
+        get { lock.withLock { rawDownloadedPackageURL } }
+        set { lock.withLock { rawDownloadedPackageURL = newValue } }
+    }
+
     var downloadFailurePromptHandledExternally: Bool {
         get { lock.withLock { rawDownloadFailurePromptHandledExternally } }
         set { lock.withLock { rawDownloadFailurePromptHandledExternally = newValue } }

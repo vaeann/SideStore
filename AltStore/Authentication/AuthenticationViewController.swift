@@ -7,6 +7,9 @@
 //
 
 @preconcurrency import UIKit
+#if !os(tvOS)
+import SwiftUI
+#endif
 
 import SideSign
 
@@ -16,7 +19,14 @@ final class AuthenticationViewController: UIViewController
     var completionHandler: (((ALTAccount, ALTAppleAPISession, String)?) -> Void)?
     
     private weak var toastView: ToastView?
-    
+
+    #if !os(tvOS)
+    // Anisette settings entry under the sign-in button, so a
+    // failed sign-in can be fixed without leaving this screen
+    // (Ann 2026-12-27).
+    private let anisetteSettingsButton = UIButton(type: .system)
+    #endif
+
     @IBOutlet private var appleIDTextField: UITextField!
     @IBOutlet private var passwordTextField: UITextField!
     @IBOutlet private var signInButton: UIButton!
@@ -100,6 +110,10 @@ final class AuthenticationViewController: UIViewController
             self.contentStackView.spacing = 20
         }
         
+        #if !os(tvOS)
+        self.setUpAnisetteSettingsButton()
+        #endif
+
         self.appleIDTextField.delegate = self
         self.passwordTextField.delegate = self
 
@@ -109,6 +123,17 @@ final class AuthenticationViewController: UIViewController
         self.update()
     }
     
+    override func viewWillAppear(_ animated: Bool)
+    {
+        super.viewWillAppear(animated)
+
+        #if !os(tvOS)
+        // Refresh the current-server menu item: it may have
+        // changed on the server list pushed from here.
+        self.refreshAnisetteSettingsMenu()
+        #endif
+    }
+
     override func viewDidDisappear(_ animated: Bool)
     {
         super.viewDidDisappear(animated)
@@ -232,6 +257,83 @@ private extension AuthenticationViewController
         }
     }
 }
+
+#if !os(tvOS)
+private extension AuthenticationViewController
+{
+    func setUpAnisetteSettingsButton()
+    {
+        // Plain text button, centered: the storyboard stack
+        // stretches arranged views full width, so the title
+        // centers itself. No pill background, unlike the
+        // sign-in button above it.
+        self.anisetteSettingsButton.setTitle(NSLocalizedString("Anisette 服务器设置", comment: ""), for: .normal)
+        self.anisetteSettingsButton.titleLabel?.font = .systemFont(ofSize: 15)
+        self.anisetteSettingsButton.tintColor = .altPrimary
+        self.anisetteSettingsButton.showsMenuAsPrimaryAction = true
+
+        guard let stackView = self.signInButton.superview as? UIStackView,
+              let index = stackView.arrangedSubviews.firstIndex(of: self.signInButton)
+        else { return }
+
+        stackView.insertArrangedSubview(self.anisetteSettingsButton, at: index + 1)
+        stackView.setCustomSpacing(16, after: self.signInButton)
+    }
+
+    func refreshAnisetteSettingsMenu()
+    {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+
+            // Same current server the My Apps header shows:
+            // on-device mode names itself, otherwise the
+            // selected server's name from the local list.
+            let serverName: String
+            if UserDefaults.standard.useOnDeviceAnisette
+            {
+                serverName = NSLocalizedString("本机 Anisette", comment: "")
+            }
+            else
+            {
+                let address = UserDefaults.standard.menuAnisetteURL
+                let servers = await AnisetteServersManager.shared.loadLocalServers()
+                serverName = servers.first(where: { $0.address == address })?.name
+                    ?? URL(string: address)?.host
+                    ?? address
+            }
+
+            let serverAction = UIAction(
+                title: serverName,
+                subtitle: NSLocalizedString("当前服务器，点按更换", comment: ""),
+                image: UIImage(systemName: "server.rack")
+            ) { [weak self] _ in
+                guard let self else { return }
+                let hosting = UIHostingController(rootView: AnisetteServersView(selected: UserDefaults.standard.menuAnisetteURL))
+                self.navigationController?.pushViewController(hosting, animated: true)
+            }
+
+            let clientConfigAction = UIAction(
+                title: NSLocalizedString("Anisette 客户端设置", comment: ""),
+                image: UIImage(systemName: "slider.horizontal.3")
+            ) { [weak self] _ in
+                guard let self else { return }
+                let hosting = UIHostingController(rootView: AnisetteDataView())
+                self.navigationController?.pushViewController(hosting, animated: true)
+            }
+
+            let resetAction = UIAction(
+                title: NSLocalizedString("重置 adi.pb", comment: ""),
+                image: UIImage(systemName: "arrow.counterclockwise"),
+                attributes: .destructive
+            ) { _ in
+                UserCustomizationsView.presentResetAdiDialog()
+            }
+
+            self.anisetteSettingsButton.menu = UIMenu(children: [serverAction, clientConfigAction, resetAction])
+        }
+    }
+}
+#endif
 
 extension AuthenticationViewController: UITextFieldDelegate
 {

@@ -28,6 +28,11 @@ jobs:
           submodules: recursive
           fetch-depth: 1    # shallow clone just for PR
 
+      # 临时补丁：登录报应用名，上游修复后连 patches/ 一起删。
+      # 打不上直接失败停构建，不静默跳过。
+      - name: Apply SideSign patch
+        run: git -C Dependencies/SideSign apply ../../patches/sidesign-client-app-name.patch
+
       - run: brew install ldid xcbeautify
 
       - name: Setup Env

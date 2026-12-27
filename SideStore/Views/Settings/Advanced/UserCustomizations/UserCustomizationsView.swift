@@ -76,7 +76,7 @@ struct UserCustomizationsView: View {
                 }
 
                 SwiftUI.Button(role: .destructive) {
-                    presentResetAdiDialog()
+                    Self.presentResetAdiDialog()
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Reset adi.pb")
@@ -565,7 +565,9 @@ struct UserCustomizationsView: View {
         wireGuardExportURL = url
     }
 
-    private func presentResetAdiDialog() {
+    // Static so the sign-in screen's Anisette menu can reuse the
+    // same confirmation dialog and reset logic (Ann 2026-12-27).
+    static func presentResetAdiDialog() {
         guard let top = UIApplication.shared.topViewController() else { return }
         let alertController = UIAlertController(
             title: NSLocalizedString("Reset adi.pb", comment: ""),

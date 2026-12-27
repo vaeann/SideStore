@@ -374,6 +374,13 @@ class MyAppsViewController: UICollectionViewController
         case storeInstall
         /// Exact targeted version (object-ID URI).
         case storeVersion(URL)
+        /// Source install/update whose package
+        /// already downloaded; signing/install
+        /// failure retries from this kept file,
+        /// falling back to the store (exact
+        /// version when known) if it is gone or
+        /// no longer matches (Ann 2026-12-28).
+        case downloadedStore(URL, URL?)
         case refresh
         case reinstall
     }
@@ -1234,6 +1241,63 @@ class MyAppsViewController: UICollectionViewController
         }
     }
 
+    /// Signing/install failure of a source
+    /// install/update: keep the downloaded
+    /// package in the retry directory so the
+    /// failure card's retry reuses it instead
+    /// of downloading again (Ann 2026-12-28).
+    /// Download/unpack failures never reach
+    /// here — they keep the resume prompt.
+    private func keepStorePackageForRetry(bundleID: String, group: RefreshGroup?)
+    {
+        guard let group,
+              group.sharedContext.downloadFinishedAt != nil,
+              !group.sharedContext.downloadOrUnpackFailed,
+              let packageURL = group.sharedContext.downloadedPackageURL,
+              FileManager.default.fileExists(atPath: packageURL.path)
+        else { return }
+        let versionID: URL?
+        switch self.failureRetries[bundleID]
+        {
+        case .storeInstall:
+            versionID = nil
+        case .storeVersion(let id):
+            versionID = id
+        case .downloadedStore(_, let id):
+            versionID = id
+        default:
+            return
+        }
+        // Already our kept copy (a retry that
+        // failed again): just re-register it.
+        if packageURL.path.hasPrefix(Self.retryPackagesDirectory.path)
+        {
+            self.failureRetries[bundleID] = .downloadedStore(packageURL, versionID)
+            return
+        }
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let keptURL = Self.keepLocalPackageForRetry(at: packageURL)
+            await MainActor.run {
+                guard let self, let keptURL else { return }
+                // Only upgrade a still-standing store
+                // failure; a newer job or a dismissal
+                // meanwhile owns the row now.
+                switch self.failureRetries[bundleID]
+                {
+                case .storeInstall, .storeVersion, .downloadedStore:
+                    if case .downloadedStore(let oldURL, _) = self.failureRetries[bundleID], oldURL != keptURL
+                    {
+                        self.discardDownloadedPackage(at: oldURL)
+                    }
+                    self.failureRetries[bundleID] = .downloadedStore(keptURL, versionID)
+                    self.collectionView.reloadData()
+                default:
+                    self.discardDownloadedPackage(at: keptURL)
+                }
+            }
+        }
+    }
+
     private func syncRowProgress()
     {
         let manager = AppManager.shared
@@ -1624,6 +1688,7 @@ class MyAppsViewController: UICollectionViewController
                 }
                 else if failed
                 {
+                    self.keepStorePackageForRetry(bundleID: bundleID, group: group)
                     self.pendingCardFailures.insert(bundleID)
                     changed = true
                 }
@@ -1806,6 +1871,7 @@ class MyAppsViewController: UICollectionViewController
                 }
                 else if failed, !wasLinkCovered
                 {
+                    self.keepStorePackageForRetry(bundleID: bundleID, group: group)
                     self.rowProgressFailures[bundleID] = (kind == .refresh) ? "续签失败" : "安装失败"
                     if group.sharedContext.downloadFailed
                     {
@@ -2351,6 +2417,10 @@ class MyAppsViewController: UICollectionViewController
                 {
                     self.discardDownloadedPackage(at: fileURL)
                 }
+                else if case .downloadedStore(let fileURL, _) = self.failureRetries[bundleID]
+                {
+                    self.discardDownloadedPackage(at: fileURL)
+                }
                 self.failureRetries[bundleID] = nil
             }
             self.rowProgressFailures[bundleID] = nil
@@ -2385,6 +2455,10 @@ class MyAppsViewController: UICollectionViewController
                 self.discardDownloadedPackage(at: fileURL)
             }
             else if case .localFile(let fileURL) = self.failureRetries[bundleID]
+            {
+                self.discardDownloadedPackage(at: fileURL)
+            }
+            else if case .downloadedStore(let fileURL, _) = self.failureRetries[bundleID]
             {
                 self.discardDownloadedPackage(at: fileURL)
             }
@@ -2510,18 +2584,60 @@ class MyAppsViewController: UICollectionViewController
             }
             self.dismissFailure(bundleID: bundleID, keepRetry: true)
             self.sideloadApp(at: url, presentingViewController: host) { _ in }
-        case .storeInstall, .storeVersion:
+        case .storeInstall, .storeVersion, .downloadedStore:
+            // Kept package from the failed attempt,
+            // reused when still there; gone, the
+            // store path below downloads again
+            // (Ann 2026-12-28).
+            var keptPackageURL: URL?
+            var capturedVersionID: URL?
+            if case .downloadedStore(let fileURL, let versionID) = retry
+            {
+                capturedVersionID = versionID
+                if FileManager.default.fileExists(atPath: fileURL.path)
+                {
+                    keptPackageURL = fileURL
+                }
+            }
+            else if case .storeVersion(let versionID) = retry
+            {
+                capturedVersionID = versionID
+            }
             // Exact version when captured (historical
             // version, compatible fallback, self
             // update); otherwise the store app's
             // current offer.
             var version: AppVersion?
-            if case .storeVersion(let versionID) = retry
+            if let versionID = capturedVersionID
             {
                 let context = DatabaseManager.shared.viewContext
                 if let objectID = context.persistentStoreCoordinator?.managedObjectID(forURIRepresentation: versionID)
                 {
                     version = try? context.existingObject(with: objectID) as? AppVersion
+                }
+                if version == nil, let keptPackageURL
+                {
+                    // Source dropped the version but
+                    // the package is in hand: install
+                    // from it directly.
+                    self.dismissFailure(bundleID: bundleID, keepRetry: true)
+                    self.sideloadApp(at: keptPackageURL, presentingViewController: host, keepPackageForRetry: false) { [weak self] result in
+                        guard let self else { return }
+                        switch result
+                        {
+                        case .success:
+                            self.discardDownloadedPackage(at: keptPackageURL)
+                        case .failure:
+                            for (key, retry) in Array(self.failureRetries)
+                            {
+                                if case .localFile(let localURL) = retry, localURL == keptPackageURL
+                                {
+                                    self.failureRetries[key] = .downloadedStore(keptPackageURL, capturedVersionID)
+                                }
+                            }
+                        }
+                    }
+                    return true
                 }
                 guard version != nil else
                 {
@@ -2546,11 +2662,15 @@ class MyAppsViewController: UICollectionViewController
             {
                 self.dismissFailure(bundleID: bundleID, keepRetry: true)
                 var group: RefreshGroup?
-                group = AppManager.shared.update(installedApp, to: version, presentingViewController: host) { [weak self] result in
+                group = AppManager.shared.update(installedApp, to: version, reusePackageURL: keptPackageURL, presentingViewController: host) { [weak self] result in
                     Task { @MainActor in
                         // Download/unpack failure: the
                         // unified retry prompt only
                         // (Ann 2026-12-20).
+                        if case .success = result
+                        {
+                            self?.discardDownloadedPackage(at: keptPackageURL)
+                        }
                         if case .failure(let error) = result, !(error is CancellationError),
                            group?.isDownloadOrUnpackFailure != true, let self
                         {
@@ -2564,7 +2684,7 @@ class MyAppsViewController: UICollectionViewController
             }
             self.dismissFailure(bundleID: bundleID, keepRetry: true)
             var group: RefreshGroup!
-            group = AppManager.shared.install(.app((version as AppProtocol?) ?? storeApp!), presentingViewController: host) { [weak self] result in
+            group = AppManager.shared.install(.app((version as AppProtocol?) ?? storeApp!), reusePackageURL: keptPackageURL, presentingViewController: host) { [weak self] result in
                 Task { @MainActor in
                     switch result
                     {
@@ -2580,6 +2700,7 @@ class MyAppsViewController: UICollectionViewController
                         }
                         self?.reconfigureVisibleCells()
                     case .success:
+                        self?.discardDownloadedPackage(at: keptPackageURL)
                         self?.reconfigureVisibleCells()
                     }
                 }

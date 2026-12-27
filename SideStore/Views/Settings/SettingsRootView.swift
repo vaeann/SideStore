@@ -597,6 +597,7 @@ struct SettingsRootView: View
                     self.coordinator.signIn()
                 } label: {
                     Text(NSLocalizedString("Sign in with Apple ID", comment: ""))
+                        .frame(maxWidth: .infinity)
                 }
             } header: {
                 Text(NSLocalizedString("ACCOUNT", comment: ""))

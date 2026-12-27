@@ -277,6 +277,26 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
                                            generation: generation) }
     }
 
+    /// 停止 button (Ann 2026-12-28): cancel the
+    /// in-flight test/refresh right away. Cancelling
+    /// the task fires measureSpeed's cancellation
+    /// handler, which cancels the probe download;
+    /// the generation bump keeps the cancelled run
+    /// from recording the mirror it was on or
+    /// clearing a newer run's state. Results already
+    /// measured stay. Picking another mirror does
+    /// not stop the test; only this does.
+    @MainActor func stopTesting()
+    {
+        guard isTesting else { return }
+        refreshGeneration += 1
+        refreshTask?.cancel()
+        refreshTask = nil
+        isRefreshingList = false
+        isMeasuringSpeed = false
+        testingBase = nil
+    }
+
     @MainActor private func measure(_ queue: [GitHubProxyEntry],
                                     sizeMB: Int, generation: Int) async
     {
@@ -678,6 +698,37 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
 
 // MARK: - Settings UI (Ann's fork, Chinese literals on purpose)
 
+/// 测速 / 停止 button shared by the current-mirror
+/// row and the list (Ann 2026-12-28): play triangle
+/// + 测速 in the theme color when idle, red square
+/// + 停止 while testing; tapping 停止 cancels.
+private struct GitHubProxyTestButton: View
+{
+    @ObservedObject var manager = GitHubProxyManager.shared
+
+    var body: some View
+    {
+        SwiftUI.Button
+        {
+            if manager.isTesting
+            {
+                manager.stopTesting()
+            }
+            else
+            {
+                manager.testManually()
+            }
+        } label: {
+            HStack(spacing: 4)
+            {
+                Image(systemName: manager.isTesting ? "stop.fill" : "play.fill")
+                Text(manager.isTesting ? "停止" : "测速")
+            }
+            .foregroundColor(manager.isTesting ? .red : .accentColor)
+        }
+    }
+}
+
 /// Current-mirror row shown under the GitHub加速 toggle.
 struct GitHubProxyCurrentRow: View
 {
@@ -703,12 +754,8 @@ struct GitHubProxyCurrentRow: View
                 }
             }
             Spacer()
-            SwiftUI.Button("测速")
-            {
-                manager.testManually()
-            }
-            .buttonStyle(.borderless)
-            .disabled(manager.isTesting)
+            GitHubProxyTestButton()
+                .buttonStyle(.borderless)
         }
     }
 
@@ -768,12 +815,8 @@ struct GitHubProxyListView: View
                 Toggle("连续测速", isOn: Binding(
                     get: { manager.continuousTest },
                     set: { manager.setContinuousTest($0) }))
-                SwiftUI.Button("测速")
-                {
-                    manager.testManually()
-                }
-                .disabled(manager.isTesting)
-                .frame(maxWidth: .infinity, alignment: .center)
+                GitHubProxyTestButton()
+                    .frame(maxWidth: .infinity, alignment: .center)
             }
             Section
             {

@@ -50,6 +50,11 @@ workflows:
       - name: Submodules
         script: |
           git submodule update --init --recursive
+      - name: Apply SideSign patch
+        script: |
+          # 临时补丁：登录报应用名，上游修复后连 patches/ 一起删。
+          # 打不上直接失败停构建，不静默跳过。
+          git -C Dependencies/SideSign apply ../../patches/sidesign-client-app-name.patch
       - name: Install tools
         script: |
           brew install ldid xcbeautify
@@ -127,6 +132,11 @@ workflows:
           git submodule update --init --recursive
           git fetch --tags --force || true
           git fetch --unshallow || true
+      - name: Apply SideSign patch
+        script: |
+          # 临时补丁：登录报应用名，上游修复后连 patches/ 一起删。
+          # 打不上直接失败停构建，不静默跳过。
+          git -C Dependencies/SideSign apply ../../patches/sidesign-client-app-name.patch
       - name: Install tools
         script: |
           brew install ldid xcbeautify gh

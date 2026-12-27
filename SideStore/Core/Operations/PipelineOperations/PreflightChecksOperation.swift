@@ -54,7 +54,7 @@ final class PreflightChecksOperation: BasePipelineOperation<StandaloneOperationC
 
             let incomingTargetID: String?
             switch operation {
-                case .install(let app, let customBundleIdentifier), .update(let app, let customBundleIdentifier), .reinstall(let app, let customBundleIdentifier):
+                case .install(let app, let customBundleIdentifier, _), .update(let app, let customBundleIdentifier, _), .reinstall(let app, let customBundleIdentifier):
                     if let customBundleIdentifier = customBundleIdentifier, !customBundleIdentifier.isEmpty {
                         incomingTargetID = customBundleIdentifier
                     } else if !currentTeamID.isEmpty {

@@ -12,8 +12,8 @@ import CoreData
 
 enum AppOperation: CustomStringConvertible
 {
-    case install(AppProtocol, customBundleIdentifier: String? = nil)
-    case update(AppProtocol, customBundleIdentifier: String? = nil)
+    case install(AppProtocol, customBundleIdentifier: String? = nil, reusePackageURL: URL? = nil)
+    case update(AppProtocol, customBundleIdentifier: String? = nil, reusePackageURL: URL? = nil)
     case reinstall(AppProtocol, customBundleIdentifier: String? = nil)
     case refresh(InstalledApp)
     case activate(InstalledApp)
@@ -60,12 +60,26 @@ enum AppOperation: CustomStringConvertible
     var app: AppProtocol {
         switch self
         {
-        case .install(let app, _), .update(let app, _), .reinstall(let app, _):
+        case .install(let app, _, _), .update(let app, _, _), .reinstall(let app, _):
             return app
         case .refresh(let app), .activate(let app), .deactivate(let app), .deleteApp(let app),
              .backup(let app),  .restore(let app),  .resign(let app, _),
              .removeApp(let app), .removeDeactivatedApp(let app):
             return app
+        }
+    }
+    
+    /// Package already downloaded by a failed
+    /// attempt of this same install/update;
+    /// DownloadAppOperation reuses it instead of
+    /// downloading again (Ann 2026-12-28).
+    var reusePackageURL: URL? {
+        switch self
+        {
+        case .install(_, _, let url), .update(_, _, let url):
+            return url
+        default:
+            return nil
         }
     }
     

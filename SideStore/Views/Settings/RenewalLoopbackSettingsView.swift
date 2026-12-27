@@ -11,7 +11,7 @@
 import SwiftUI
 @preconcurrency import UIKit
 #if !os(tvOS)
-import SafariServices
+import WebKit
 #endif
 
 struct RenewalLoopbackSettingsView: View
@@ -201,8 +201,7 @@ struct RenewalLoopbackSettingsView: View
         {
             if let url = URL(string: "https://vaeann.github.io/AltSource/cellular-loopback/")
             {
-                ShortcutGuideSafariView(url: url, tintColor: themeManager.primaryColor)
-                    .ignoresSafeArea()
+                ShortcutGuideCardView(url: url)
             }
         }
         #endif
@@ -297,23 +296,220 @@ struct RenewalLoopbackSettingsView: View
 }
 
 #if !os(tvOS)
-/// In-app wrapper for the shortcut guide page, so tapping
-/// 「快捷指令下载」 stays inside SideStore instead of jumping
-/// to Safari. Needs proper testing on device.
-private struct ShortcutGuideSafariView: UIViewControllerRepresentable
+/// Shortcut guide as an in-app card (Ann 2026-12-28): same
+/// full-page sheet size as the old Safari popup, but no browser
+/// chrome — just a title, a close button, and the page itself.
+/// Shortcut import links leave the app; the full-size action
+/// images open inside the card with a back button.
+struct ShortcutGuideCardView: View
 {
     let url: URL
-    let tintColor: UIColor
+    var title: String = "快捷指令下载"
 
-    func makeUIViewController(context: Context) -> SFSafariViewController
+    @Environment(\.dismiss) private var dismiss
+    @State private var isLoading: Bool = true
+    @State private var loadFailed: Bool = false
+    @State private var canGoBack: Bool = false
+    @State private var goBackToken: Int = 0
+    @State private var reloadToken: Int = 0
+
+    var body: some View
     {
-        let viewController = SFSafariViewController(url: self.url)
-        viewController.preferredControlTintColor = self.tintColor
-        return viewController
+        VStack(spacing: 0)
+        {
+            ZStack
+            {
+                Text(self.title)
+                    .font(.system(size: 17, weight: .semibold))
+
+                HStack
+                {
+                    if self.canGoBack
+                    {
+                        SwiftUI.Button
+                        {
+                            self.goBackToken += 1
+                        } label: {
+                            HStack(spacing: 2)
+                            {
+                                Image(systemName: "chevron.left")
+                                Text("返回")
+                            }
+                        }
+                    }
+
+                    Spacer()
+
+                    SwiftUI.Button
+                    {
+                        self.dismiss()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.title3)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 52)
+
+            Divider()
+
+            ZStack
+            {
+                ShortcutGuideWebView(
+                    url: self.url,
+                    isLoading: self.$isLoading,
+                    loadFailed: self.$loadFailed,
+                    canGoBack: self.$canGoBack,
+                    goBackToken: self.goBackToken,
+                    reloadToken: self.reloadToken
+                )
+
+                if self.loadFailed
+                {
+                    VStack(spacing: 12)
+                    {
+                        Text("页面加载失败")
+                            .foregroundColor(.secondary)
+
+                        SwiftUI.Button("重试")
+                        {
+                            self.loadFailed = false
+                            self.reloadToken += 1
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(.systemBackground))
+                }
+                else if self.isLoading
+                {
+                    ProgressView()
+                }
+            }
+        }
+    }
+}
+
+private struct ShortcutGuideWebView: UIViewRepresentable
+{
+    let url: URL
+    @Binding var isLoading: Bool
+    @Binding var loadFailed: Bool
+    @Binding var canGoBack: Bool
+    let goBackToken: Int
+    let reloadToken: Int
+
+    func makeCoordinator() -> Coordinator
+    {
+        Coordinator(self)
     }
 
-    func updateUIViewController(_ uiViewController: SFSafariViewController, context: Context)
+    func makeUIView(context: Context) -> WKWebView
     {
+        let webView = WKWebView()
+        webView.navigationDelegate = context.coordinator
+        webView.allowsBackForwardNavigationGestures = true
+        webView.load(URLRequest(url: self.url))
+        return webView
+    }
+
+    func updateUIView(_ webView: WKWebView, context: Context)
+    {
+        context.coordinator.parent = self
+
+        if context.coordinator.lastGoBackToken != self.goBackToken
+        {
+            context.coordinator.lastGoBackToken = self.goBackToken
+            if webView.canGoBack
+            {
+                webView.goBack()
+            }
+        }
+
+        if context.coordinator.lastReloadToken != self.reloadToken
+        {
+            context.coordinator.lastReloadToken = self.reloadToken
+            webView.load(URLRequest(url: self.url))
+        }
+    }
+
+    final class Coordinator: NSObject, WKNavigationDelegate
+    {
+        var parent: ShortcutGuideWebView
+        var lastGoBackToken: Int = 0
+        var lastReloadToken: Int = 0
+
+        init(_ parent: ShortcutGuideWebView)
+        {
+            self.parent = parent
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void)
+        {
+            guard let url = navigationAction.request.url else
+            {
+                decisionHandler(.allow)
+                return
+            }
+
+            // Import links and anything off the guide site leave
+            // the app; the guide page and its images stay inside.
+            if url.host != self.parent.url.host
+            {
+                decisionHandler(.cancel)
+                UIApplication.shared.open(url)
+                return
+            }
+
+            // Image links use target="_blank"; load them in this
+            // same web view so back returns to the guide.
+            if navigationAction.targetFrame == nil
+            {
+                decisionHandler(.cancel)
+                webView.load(navigationAction.request)
+                return
+            }
+
+            decisionHandler(.allow)
+        }
+
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!)
+        {
+            self.parent.isLoading = true
+            self.parent.canGoBack = webView.canGoBack
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!)
+        {
+            self.parent.isLoading = false
+            self.parent.loadFailed = false
+            self.parent.canGoBack = webView.canGoBack
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error)
+        {
+            self.handleFailure(webView, error: error)
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error)
+        {
+            self.handleFailure(webView, error: error)
+        }
+
+        private func handleFailure(_ webView: WKWebView, error: Error)
+        {
+            // Going back or cancelling a load reports as cancelled;
+            // that is not a failure worth showing retry for.
+            if (error as NSError).code == NSURLErrorCancelled
+            {
+                return
+            }
+
+            self.parent.isLoading = false
+            self.parent.loadFailed = true
+            self.parent.canGoBack = webView.canGoBack
+        }
     }
 }
 #endif

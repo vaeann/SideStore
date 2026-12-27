@@ -1,0 +1,41 @@
+SideSign 登录报应用名补丁（临时，等上游修复后撤掉）
+
+苹果 2026-12-25 起，登录请求不报应用名直接回 -20970、不查
+账号密码。上游 SideStore/SideSign 尚未修复（钉住的提交
+752d1ef 无此修复），先用本补丁在构建时打到子模块上：
+登录请求头加 X-Apple-Client-App-Name: SideStore。
+
+撤掉方法（上游修复后）：
+1. 删本文件 patches/sidesign-client-app-name.patch。
+2. 删打补丁步：codemagic.yaml 两处、.github/workflows/
+   alpha.yml、pr.yml、stable.yml、nightly.yml 各一处
+   “Apply SideSign patch”。
+3. 子模块 Dependencies/SideSign 指针更新到上游修复提交。
+
+diff --git a/Sources/Constants.swift b/Sources/Constants.swift
+index 53d3070..1c0914f 100644
+--- a/Sources/Constants.swift
++++ b/Sources/Constants.swift
+@@ -15,6 +15,10 @@ public enum Constants {
+         public static let service        = "iCloud"
+         public static let headerVersion  = "1.0.1"
+         public static let authApp        = "com.apple.gs.xcode.auth"
++        // Since 25 December 2026 Apple answers a sign-in request that
++        // names no app with -20970 without checking the password.
++        // Any non-empty name is accepted.
++        public static let clientAppName  = "SideStore"
+         public static let userAgent      = "AuthKit/1 (Macintosh; OS X 26.6) (com.apple.dt.Xcode/26.0)"
+     }
+ 
+diff --git a/Sources/DeveloperPortal/Authentication.swift b/Sources/DeveloperPortal/Authentication.swift
+index 0b8e0f2..a85ad25 100644
+--- a/Sources/DeveloperPortal/Authentication.swift
++++ b/Sources/DeveloperPortal/Authentication.swift
+@@ -322,6 +322,7 @@ public extension DeveloperPortal {
+             "X-MMe-Client-Info": anisetteData.clientInfo,
+             "Accept": "*/*",
+             "User-Agent": h.grandSlam.userAgent,
++            "X-Apple-Client-App-Name": Constants.GrandSlam.clientAppName,
+             "Connection": "close"
+         ]
+         headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }

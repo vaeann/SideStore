@@ -110,6 +110,7 @@ final class PipelineExecutor: @unchecked Sendable {
                 let downloadedAppURL = context.temporaryDirectory.appendingPathComponent("App.app")
                 let step = try DownloadAppOperation(app: downloadingApp,
                                                     destinationURL: downloadedAppURL,
+                                                    reusePackageURL: appOperation.reusePackageURL,
                                                     context: context)
                 let downloadedAppBundle = try await step.execute(parentProgress: progress)
                 context.targetAppBundle = downloadedAppBundle

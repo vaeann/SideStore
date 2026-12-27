@@ -490,6 +490,7 @@ final class AppManager: ObservableObject, @unchecked Sendable
 
     @discardableResult
     func install(_ target: InstallTarget,
+                 reusePackageURL: URL? = nil,
                  presentingViewController: UIViewController? = nil,
                  dbBackgroundContext: NSManagedObjectContext? = nil,
                  context: StandaloneOperationContext? = nil,
@@ -501,7 +502,7 @@ final class AppManager: ObservableObject, @unchecked Sendable
 
         let app = self.resolveApp(for: target)
         let group = self.pipelineRunner.performSingleOperation(
-            .install(app),
+            .install(app, reusePackageURL: reusePackageURL),
             handler: pipelineHandler,
             dbContext: dbContext,
             completionHandler: { [weak presentingViewController] result in
@@ -612,6 +613,7 @@ final class AppManager: ObservableObject, @unchecked Sendable
     @discardableResult
     func update(_ installedApp: InstalledApp,
                 to version: AppVersion? = nil,
+                reusePackageURL: URL? = nil,
                 presentingViewController: UIViewController?,
                 completionHandler: @escaping (Result<InstalledApp, Error>) -> Void) -> RefreshGroup?
     {
@@ -634,7 +636,7 @@ final class AppManager: ObservableObject, @unchecked Sendable
         let pipelineHandler = self.makePipelineHandler(presentingViewController: presentingViewController)
         let dbContext = self.getValidDbContext()
         let group = self.pipelineRunner.performSingleOperation(
-            .update(appVersion, customBundleIdentifier: installedApp.customBundleIdentifier), 
+            .update(appVersion, customBundleIdentifier: installedApp.customBundleIdentifier, reusePackageURL: reusePackageURL), 
             handler: pipelineHandler, 
             dbContext: dbContext, 
             completionHandler: completionHandler

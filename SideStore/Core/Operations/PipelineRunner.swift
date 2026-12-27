@@ -406,9 +406,9 @@ final class PipelineRunner: Sendable
         context.groupOperationsCount = operationsCount
         
         switch operation {
-            case .install(_, let customID), .reinstall(_, let customID):
+            case .install(_, let customID, _), .reinstall(_, let customID):
                 context.customBundleIdentifier = customID
-            case .update(_, let customID):
+            case .update(_, let customID, _):
                 context.customBundleIdentifier = customID
                 context.isStoreUpdate = true
             case .resign(_, let mode):

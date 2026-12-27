@@ -215,11 +215,11 @@ final class PairingFileManager: NSObject {
     /// as the active protocol, matching migration.
     func parseResolvingBoth(content: String, preferred: PairingProtocol? = nil) throws -> any PairingFile {
         do {
-            return try parse(content: contents, preferred: preferred)
+            return try parse(content: content, preferred: preferred)
         } catch {
             if preferred == nil,
-               let both = try? parse(content: contents, preferred: .rppairing),
-               (try? parse(content: contents, preferred: .lockdown)) != nil {
+               let both = try? parse(content: content, preferred: .rppairing),
+               (try? parse(content: content, preferred: .lockdown)) != nil {
                 return both
             }
             throw error

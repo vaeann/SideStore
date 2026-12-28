@@ -366,6 +366,39 @@ def versioned_asset_action(assets, asset_name, local_sha256):
     return "upload"
 
 
+KEEP_VERSIONED = 3
+
+
+def stale_versioned_assets(asset_names, prefixes, protected=()):
+    """Versioned package names beyond the newest KEEP_VERSIONED per kind.
+
+    Only names shaped exactly ``<prefix>-<numeric version>.ipa``
+    count; fixed names, feeds and logs never match. Protected
+    names (pointed at by a non-nightly channel) are kept on top
+    of the newest three (Ann, 2026-12-28).
+    """
+    stale = []
+    for prefix in prefixes:
+        pattern = re.compile(
+            rf"^{re.escape(prefix)}-(\d+(?:\.\d+)*)\.ipa$"
+        )
+        versioned = []
+        for name in asset_names:
+            match = pattern.match(name)
+            if match:
+                version = tuple(
+                    int(part) for part in match.group(1).split(".")
+                )
+                versioned.append((version, name))
+        versioned.sort(reverse=True)
+        stale.extend(
+            name
+            for _version, name in versioned[KEEP_VERSIONED:]
+            if name not in protected
+        )
+    return stale
+
+
 def existing_release_assets(release_tag):
     """Assets of an existing release, or None if it does not exist."""
     exists = subprocess.call(
@@ -632,6 +665,51 @@ def move_release_tag(release_tag, commit_sha, repo):
             pass
 
 
+def prune_old_versioned(release_tag):
+    """Delete nightly versioned packages older than the newest three.
+
+    The nightly channel in the feed only ever lists the current
+    build, so pruning cannot strand it; a stable / alpha
+    promotion may point at a versioned asset inside this
+    release, though, so those names are read from the published
+    feed first and kept on top of the three. Every failure only
+    warns: the publish itself has already succeeded, and the
+    next run prunes again.
+    """
+    try:
+        feed_path = ROOT / ".prev-feed-prune" / "apps_sidestore.json"
+        protected = set()
+        if fetch_previous_feed(release_tag, feed_path) == "downloaded":
+            app = json.loads(feed_path.read_text())["apps"][0]
+            for channel in app.get("releaseChannels", []):
+                if channel.get("track") == "nightly":
+                    continue
+                for entry in channel.get("releases") or []:
+                    url = entry.get("downloadURL", "")
+                    if "/releases/download/nightly/" in url:
+                        protected.add(
+                            url.rsplit("/", 1)[-1].replace("%2B", "+")
+                        )
+        assets = existing_release_assets(release_tag) or []
+    except (Exception, SystemExit) as error:
+        print(f"warning: skipping old-package pruning ({error})",
+              file=sys.stderr)
+        return
+    names = [asset.get("name", "") for asset in assets]
+    for name in stale_versioned_assets(names, ["SideStore"], protected):
+        result = _gh_capture(
+            ["release", "delete-asset", release_tag, name, "--yes"]
+        )
+        if result.returncode == 0:
+            print(f"Pruned old nightly package {name}", file=sys.stderr)
+        else:
+            print(
+                f"warning: could not prune {name} "
+                f"({result.stderr.strip()})",
+                file=sys.stderr,
+            )
+
+
 def upload_release(release_name, release_tag, commit_sha, repo, upstream_tag_recommended, is_stable=False):
     is_stable = str(is_stable).lower() in ("1", "true", "yes")
     draft = False
@@ -750,7 +828,8 @@ def upload_release(release_name, release_tag, commit_sha, repo, upstream_tag_rec
 
     # Upload the versioned asset first and never with --clobber:
     # source entries point at SideStore-<version>.ipa, so that
-    # name must keep serving this exact package forever. The
+    # name must keep serving this exact package while it lives
+    # (pruning below keeps the newest three). The
     # guard above has already refused a same-name asset with
     # different content; an identical one is skipped. The fixed
     # SideStore.ipa name is only a rolling "latest" convenience
@@ -775,6 +854,12 @@ def upload_release(release_name, release_tag, commit_sha, repo, upstream_tag_rec
     )
 
     move_release_tag(release_tag, commit_sha, repo)
+
+    # Keep only the newest three versioned nightly packages
+    # (Ann, 2026-12-28). Stable releases are permanent and
+    # never pruned; pruning failures only warn.
+    if release_tag == "nightly" and not is_stable:
+        prune_old_versioned(release_tag)
 
 
 def getFormattedUploadMsg(release_name, commit_sha, repo, upstream_block, built_time, built_date, marketing_version, is_stable):

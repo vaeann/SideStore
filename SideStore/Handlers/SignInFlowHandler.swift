@@ -13,6 +13,7 @@ class SignInFlowHandler: AnyObject, SignInHandler, AnisetteServerHandler {
     
     private weak var presentingViewController: UIViewController?
     private weak var presentedAuthVC: AuthenticationViewController?
+    private weak var identityRetryVC: IdentityRetryViewController?
     
     private var credentialsContinuation: CheckedContinuation<(String, String), Error>?
     private var activeAuthCompletionHandler: ((Result<(ALTAccount, ALTAppleAPISession), Error>) -> Void)?
@@ -752,6 +753,62 @@ class SignInFlowHandler: AnyObject, SignInHandler, AnisetteServerHandler {
     }
 
     @MainActor
+    func resolveIdentityRetry(attempted: Int) async -> Int? {
+        guard self.isPresenterAvailable else { return nil }
+
+        return await withCheckedContinuation { continuation in
+            var hasResumed = false
+            let retryVC = IdentityRetryViewController(attempted: attempted) { [weak self] count in
+                guard !hasResumed else { return }
+                hasResumed = true
+                if count == nil {
+                    // Resume only after the dismiss animation
+                    // finishes, so the next presentation on this
+                    // presenter cannot silently fail and hang.
+                    let presented = self?.identityRetryVC
+                    self?.identityRetryVC = nil
+                    if let presented, presented.presentingViewController != nil {
+                        presented.dismiss(animated: true) {
+                            continuation.resume(returning: nil)
+                        }
+                    } else {
+                        continuation.resume(returning: nil)
+                    }
+                } else {
+                    continuation.resume(returning: count)
+                }
+            }
+            self.identityRetryVC = retryVC
+            retryVC.modalPresentationStyle = .overFullScreen
+            retryVC.modalTransitionStyle = .crossDissolve
+            self.activePresenter?.present(retryVC, animated: true)
+        }
+    }
+
+    @MainActor
+    func updateIdentityRetryProgress(current: Int, total: Int, cancel: @escaping @Sendable () -> Void) async {
+        if let retryVC = self.identityRetryVC {
+            retryVC.showProgress(current: current, total: total, cancel: cancel)
+        }
+    }
+
+    @MainActor
+    func finishIdentityRetry() async {
+        guard let retryVC = self.identityRetryVC else { return }
+        self.identityRetryVC = nil
+        // Wait for the dismiss animation: presenting the next
+        // card (another retry round, verification code) on the
+        // same presenter mid-dismiss silently fails and the
+        // flow hangs. Needs proper testing on device.
+        guard retryVC.presentingViewController != nil else { return }
+        await withCheckedContinuation { continuation in
+            retryVC.dismiss(animated: true) {
+                continuation.resume()
+            }
+        }
+    }
+
+    @MainActor
     func warnOutdatedAnisetteServer() async throws -> Bool {
         guard let presenter = self.activePresenter else {
             throw OperationError.invalidParameters("SignInFlowHandler: Cannot show outdated anisette warning because presenting view controller is unavailable")
@@ -768,5 +825,180 @@ class SignInFlowHandler: AnyObject, SignInHandler, AnisetteServerHandler {
             
             presenter.present(alert, animated: true)
         }
+    }
+}
+
+/// Card shown when Apple rejects the anisette identity
+/// (-29004): first asks how many fresh identities to try
+/// (10/20/30, default 30), then shows retry progress with a
+/// cancel button. Layout follows Ann's approved preview
+/// (2026-12-28); needs proper testing on device.
+final class IdentityRetryViewController: UIViewController {
+
+    private let attempted: Int
+    private let onChoice: (Int?) -> Void
+    private var cancelAction: (@Sendable () -> Void)?
+
+    private let counts = [10, 20, 30]
+    private let probabilities = [58, 82, 93]
+
+    private let titleLabel = UILabel()
+    private let messageLabel = UILabel()
+    private let chooseStack = UIStackView()
+    private let progressStack = UIStackView()
+    private let segmentedControl = UISegmentedControl(items: ["10 次", "20 次", "30 次"])
+    private let probabilityLabel = UILabel()
+    private let progressLabel = UILabel()
+    private let progressBar = UIProgressView(progressViewStyle: .default)
+
+    init(attempted: Int, onChoice: @escaping (Int?) -> Void) {
+        self.attempted = attempted
+        self.onChoice = onChoice
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        self.view.backgroundColor = UIColor.black.withAlphaComponent(0.45)
+
+        let card = UIView()
+        card.backgroundColor = .systemBackground
+        card.layer.cornerRadius = 24
+        card.translatesAutoresizingMaskIntoConstraints = false
+        self.view.addSubview(card)
+        NSLayoutConstraint.activate([
+            card.centerXAnchor.constraint(equalTo: self.view.centerXAnchor),
+            card.centerYAnchor.constraint(equalTo: self.view.centerYAnchor),
+            card.widthAnchor.constraint(equalToConstant: 340),
+            card.leadingAnchor.constraint(greaterThanOrEqualTo: self.view.leadingAnchor, constant: 24),
+            card.trailingAnchor.constraint(lessThanOrEqualTo: self.view.trailingAnchor, constant: -24),
+        ])
+
+        self.titleLabel.text = NSLocalizedString("登录身份被拒绝", comment: "")
+        self.titleLabel.font = .systemFont(ofSize: 20, weight: .bold)
+        self.titleLabel.textAlignment = .center
+
+        self.messageLabel.font = .systemFont(ofSize: 15)
+        self.messageLabel.textColor = .secondaryLabel
+        self.messageLabel.textAlignment = .center
+        self.messageLabel.numberOfLines = 0
+        self.messageLabel.text = self.attempted == 0
+            ? NSLocalizedString("苹果拒绝了当前登录身份（-29004），不是账号或密码问题。自动换一个新身份重试，通常多试几次就能登上。", comment: "")
+            : String(format: NSLocalizedString("已重试 %d 次还没登上，不是账号或密码问题。是否再抽一轮？", comment: ""), self.attempted)
+
+        let countTitle = UILabel()
+        countTitle.text = NSLocalizedString("重试次数", comment: "")
+        countTitle.font = .systemFont(ofSize: 14)
+        countTitle.textColor = .secondaryLabel
+        countTitle.textAlignment = .center
+
+        self.segmentedControl.selectedSegmentIndex = 2
+        self.segmentedControl.addTarget(self, action: #selector(self.countChanged), for: .valueChanged)
+        self.probabilityLabel.font = .systemFont(ofSize: 13)
+        self.probabilityLabel.textColor = .secondaryLabel
+        self.probabilityLabel.textAlignment = .center
+        self.countChanged()
+
+        let cancelButton = self.makeButton(title: NSLocalizedString("取消操作", comment: ""), filled: false)
+        cancelButton.addTarget(self, action: #selector(self.cancelTapped), for: .touchUpInside)
+        let startButton = self.makeButton(title: NSLocalizedString("开始重试", comment: ""), filled: true)
+        startButton.addTarget(self, action: #selector(self.startTapped), for: .touchUpInside)
+        let buttonRow = UIStackView(arrangedSubviews: [cancelButton, startButton])
+        buttonRow.axis = .horizontal
+        buttonRow.spacing = 12
+        buttonRow.distribution = .fillEqually
+
+        self.chooseStack.axis = .vertical
+        self.chooseStack.spacing = 14
+        [countTitle, self.segmentedControl, self.probabilityLabel, buttonRow].forEach {
+            self.chooseStack.addArrangedSubview($0)
+        }
+
+        let spinner = UIActivityIndicatorView(style: .medium)
+        spinner.startAnimating()
+        self.progressLabel.font = .systemFont(ofSize: 15)
+        self.progressLabel.textAlignment = .center
+        self.progressBar.tintColor = .altPrimary
+        let noteLabel = UILabel()
+        noteLabel.text = NSLocalizedString("抽到苹果接受的身份会自动继续登录", comment: "")
+        noteLabel.font = .systemFont(ofSize: 13)
+        noteLabel.textColor = .secondaryLabel
+        noteLabel.textAlignment = .center
+        let progressCancelButton = self.makeButton(title: NSLocalizedString("取消操作", comment: ""), filled: false)
+        progressCancelButton.addTarget(self, action: #selector(self.progressCancelTapped), for: .touchUpInside)
+
+        self.progressStack.axis = .vertical
+        self.progressStack.spacing = 14
+        self.progressStack.alignment = .center
+        [spinner, self.progressLabel, self.progressBar, noteLabel, progressCancelButton].forEach {
+            self.progressStack.addArrangedSubview($0)
+        }
+        self.progressBar.widthAnchor.constraint(equalTo: self.progressStack.widthAnchor).isActive = true
+        progressCancelButton.widthAnchor.constraint(equalTo: self.progressStack.widthAnchor).isActive = true
+        self.progressStack.isHidden = true
+
+        let stack = UIStackView(arrangedSubviews: [self.titleLabel, self.messageLabel, self.chooseStack, self.progressStack])
+        stack.axis = .vertical
+        stack.spacing = 14
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 24),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -24),
+            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 24),
+            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -24),
+        ])
+    }
+
+    func showProgress(current: Int, total: Int, cancel: @escaping @Sendable () -> Void) {
+        self.cancelAction = cancel
+        self.titleLabel.text = NSLocalizedString("正在换身份重试", comment: "")
+        self.messageLabel.isHidden = true
+        self.chooseStack.isHidden = true
+        self.progressStack.isHidden = false
+        self.progressLabel.text = String(format: NSLocalizedString("第 %d 次 / 共 %d 次", comment: ""), current, total)
+        self.progressBar.progress = total > 0 ? Float(current) / Float(total) : 0
+    }
+
+    private func makeButton(title: String, filled: Bool) -> UIButton {
+        let button = UIButton(type: .system)
+        button.setTitle(title, for: .normal)
+        button.titleLabel?.font = .systemFont(ofSize: 16, weight: filled ? .bold : .regular)
+        button.layer.cornerRadius = 14
+        button.heightAnchor.constraint(equalToConstant: 50).isActive = true
+        if filled {
+            button.backgroundColor = .altPrimary
+            button.setTitleColor(.white, for: .normal)
+        } else {
+            button.backgroundColor = .secondarySystemFill
+            button.setTitleColor(.label, for: .normal)
+        }
+        return button
+    }
+
+    @objc private func countChanged() {
+        let index = self.segmentedControl.selectedSegmentIndex
+        self.probabilityLabel.text = String(
+            format: NSLocalizedString("%d 次登上概率约 %d%%", comment: ""),
+            self.counts[index], self.probabilities[index]
+        )
+    }
+
+    @objc private func startTapped() {
+        self.onChoice(self.counts[self.segmentedControl.selectedSegmentIndex])
+    }
+
+    @objc private func cancelTapped() {
+        self.onChoice(nil)
+    }
+
+    @objc private func progressCancelTapped() {
+        // Close the card right away; the in-flight request may
+        // not answer cancellation until it returns or times
+        // out, and the card must not sit there looking stuck.
+        self.cancelAction?()
+        self.dismiss(animated: true)
     }
 }

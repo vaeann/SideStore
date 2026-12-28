@@ -71,6 +71,15 @@ class ClearAppCacheOperation: BaseStandaloneOperation<StandaloneOperationContext
         catch { allErrors.append(error) }
         
         self.setProgress(60)
+        // Ann (2026-12-28): the settings cache size
+        // counts cached payloads (the bulk of it), but
+        // clearing never removed them, so the number
+        // never changed. Clear them too; apps being
+        // managed right now keep theirs.
+        do { try self.clearCachedPayloads() }
+        catch { allErrors.append(error) }
+
+        self.setProgress(75)
         if self.includeUninstalledBackups {
             do { try await self.removeUninstalledAppBackupDirectories() }
             catch { allErrors.append(error) }
@@ -89,6 +98,37 @@ class ClearAppCacheOperation: BaseStandaloneOperation<StandaloneOperationContext
         dataCache.removeAll()
     }
     
+    private func clearCachedPayloads() throws {
+        let payloadsDirectory = InstalledApp.appsDirectoryURL.appendingPathComponent("Payloads")
+        guard let dirs = try? FileManager.default.contentsOfDirectory(at: payloadsDirectory, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else { return }
+        var errors = [Error]()
+        for dir in dirs {
+            let appURL = dir.appendingPathComponent("App.app")
+            if let bundleID = Self.bundleIdentifier(at: appURL),
+               AppManager.shared.isActivelyManagingApp(withBundleID: bundleID)
+            {
+                continue
+            }
+            do {
+                self.verboseLog("[ClearAppCacheOperation] Removing cached payload: \(dir.lastPathComponent)")
+                try FileManager.default.removeItem(at: dir)
+            } catch {
+                errors.append(error)
+            }
+        }
+        if !errors.isEmpty {
+            throw OperationError.cacheClearError(errors: errors.map { $0.localizedDescription })
+        }
+    }
+
+    private static func bundleIdentifier(at bundleURL: URL) -> String? {
+        let plistURL = bundleURL.appendingPathComponent("Info.plist")
+        guard let data = try? Data(contentsOf: plistURL),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        else { return nil }
+        return plist["CFBundleIdentifier"] as? String
+    }
+
     private func clearTemporaryDirectory() async throws {
         let intent = NSFileAccessIntent.writingIntent(with: FileManager.default.temporaryDirectory, options: [.forDeleting])
         try await self.coordinator.coordinate(with: [intent], queue: self.coordinatorQueue)

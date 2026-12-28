@@ -699,11 +699,13 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
 // MARK: - Settings UI (Ann's fork, Chinese literals on purpose)
 
 /// 测速 / 停止 button shared by the current-mirror
-/// row and the list (Ann 2026-12-28): play triangle
-/// + 测速 in the theme color when idle, red square
-/// + 停止 while testing; tapping 停止 cancels.
+/// row and the list (Ann 2026-12-28): inside the
+/// list it carries an icon (play triangle when
+/// idle, red square while testing); the outside
+/// row button is text only. Tapping 停止 cancels.
 private struct GitHubProxyTestButton: View
 {
+    var showsIcon: Bool
     @ObservedObject var manager = GitHubProxyManager.shared
 
     var body: some View
@@ -721,7 +723,10 @@ private struct GitHubProxyTestButton: View
         } label: {
             HStack(spacing: 4)
             {
-                Image(systemName: manager.isTesting ? "stop.fill" : "play.fill")
+                if showsIcon
+                {
+                    Image(systemName: manager.isTesting ? "stop.fill" : "play.fill")
+                }
                 Text(manager.isTesting ? "停止" : "测速")
             }
             .foregroundColor(manager.isTesting ? .red : .accentColor)
@@ -754,7 +759,7 @@ struct GitHubProxyCurrentRow: View
                 }
             }
             Spacer()
-            GitHubProxyTestButton()
+            GitHubProxyTestButton(showsIcon: false)
                 .buttonStyle(.borderless)
         }
     }
@@ -815,7 +820,7 @@ struct GitHubProxyListView: View
                 Toggle("连续测速", isOn: Binding(
                     get: { manager.continuousTest },
                     set: { manager.setContinuousTest($0) }))
-                GitHubProxyTestButton()
+                GitHubProxyTestButton(showsIcon: true)
                     .frame(maxWidth: .infinity, alignment: .center)
             }
             Section

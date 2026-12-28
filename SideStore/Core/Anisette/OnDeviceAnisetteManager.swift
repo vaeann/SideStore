@@ -46,10 +46,17 @@ public actor OnDeviceAnisetteManager {
     public func fetchAnisetteData() async throws -> ALTAnisetteData {
         debugLog("[OnDeviceAnisetteManager] [Fetch] Fetching on-device Anisette headers...")
 
-        let identifierUUID = await AnisetteConfigManager.shared.resolveDeviceIdentifier()
+        var snapshot = AnisetteConfigManager.shared.identitySnapshot()
+        let identifierUUID: UUID
+        if let parsed = AnisetteConfigManager.shared.parsedIdentifier(snapshot.identifier) {
+            identifierUUID = parsed
+        } else {
+            identifierUUID = await AnisetteConfigManager.shared.resolveDeviceIdentifier()
+            snapshot = AnisetteConfigManager.shared.identitySnapshot()
+        }
 
         var existingAdiPbData: Data? = nil
-        if let base64Blob = AnisetteConfigManager.shared.anisetteAdiBlob,
+        if let base64Blob = snapshot.adiBlob,
            let decoded = Data(base64Encoded: base64Blob, options: .ignoreUnknownCharacters),
            !decoded.isEmpty {
             existingAdiPbData = decoded
@@ -74,7 +81,7 @@ public actor OnDeviceAnisetteManager {
         )
 
         if let freshBlob = newAdiPb {
-            AnisetteConfigManager.shared.anisetteAdiBlob = freshBlob.base64EncodedString()
+            AnisetteConfigManager.shared.storeAdiBlob(freshBlob.base64EncodedString(), generation: snapshot.generation)
             debugLog("[OnDeviceAnisetteManager] [Fetch] Fresh local provisioning completed -> saved new adi.pb (\(freshBlob.count) bytes) to Keychain")
         }
 

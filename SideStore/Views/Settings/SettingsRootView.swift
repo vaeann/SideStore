@@ -466,6 +466,9 @@ struct SettingsRootView: View
     }
 
     @State private var versionCopied: Bool = false
+    // Ann (2026-12-28): 操作教程说明改弹窗打开，和快捷指令
+    // 下载一致，底栏不露出来。
+    @State private var showsTutorialGuide: Bool = false
 
     // Ann's fork: state for the footer's Check for Updates row —
     // whether the host app's own update is known to be available
@@ -486,6 +489,24 @@ struct SettingsRootView: View
     @State private var latestStableVersionText: String = ""
     @State private var appBackupsSizeText: String?
     @State private var cacheSizeText: String?
+
+    private func refreshCacheSize()
+    {
+        CacheManager.shared.formattedCacheSize(includeUninstalledBackups: false) { sizeString in
+            DispatchQueue.main.async {
+                self.cacheSizeText = sizeString
+            }
+        }
+    }
+
+    private func refreshAppBackupsSize()
+    {
+        CacheManager.shared.formattedAllBackupsSize { sizeString in
+            DispatchQueue.main.async {
+                self.appBackupsSizeText = sizeString
+            }
+        }
+    }
 
     private var currentBetaTrack: String
     {
@@ -752,12 +773,34 @@ struct SettingsRootView: View
                 Text("续签与回环")
             }
 
+            #if os(tvOS)
             NavigationLink
             {
                 TutorialView()
             } label: {
                 Text("操作教程说明")
             }
+            #else
+            SwiftUI.Button
+            {
+                self.showsTutorialGuide = true
+            } label: {
+                HStack
+                {
+                    Text("操作教程说明")
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .tint(.primary)
+            .sheet(isPresented: self.$showsTutorialGuide)
+            {
+                TutorialView()
+            }
+            #endif
         } header: {
             Text("应用续签")
         }
@@ -819,11 +862,10 @@ struct SettingsRootView: View
                 }
             }
             .task {
-                CacheManager.shared.formattedAllBackupsSize { sizeString in
-                    DispatchQueue.main.async {
-                        self.appBackupsSizeText = sizeString
-                    }
-                }
+                self.refreshAppBackupsSize()
+            }
+            .onAppear {
+                self.refreshAppBackupsSize()
             }
             SwiftUI.Button
             {
@@ -847,11 +889,10 @@ struct SettingsRootView: View
                 }
             }
             .task {
-                CacheManager.shared.formattedCacheSize(includeUninstalledBackups: false) { sizeString in
-                    DispatchQueue.main.async {
-                        self.cacheSizeText = sizeString
-                    }
-                }
+                self.refreshCacheSize()
+            }
+            .onAppear {
+                self.refreshCacheSize()
             }
         } header: {
             Text(NSLocalizedString("TECHY THINGS", comment: ""))

@@ -31,8 +31,17 @@ enum AnisetteProvider {
         let startIndex = servers.firstIndex(where: { $0.absoluteString == lastServer }) ?? 0
 
         let provider = SideSign.AnisetteDataManager.shared
-        let existingBlob = AnisetteConfigManager.shared.anisetteAdiBlob.flatMap { Data(base64Encoded: $0) }
-        let identifier = await AnisetteConfigManager.shared.resolveDeviceIdentifier()
+        // Read identifier + adi blob as one locked snapshot so
+        // an identity rotation cannot split the pair.
+        var snapshot = AnisetteConfigManager.shared.identitySnapshot()
+        let identifier: UUID
+        if let parsed = AnisetteConfigManager.shared.parsedIdentifier(snapshot.identifier) {
+            identifier = parsed
+        } else {
+            identifier = await AnisetteConfigManager.shared.resolveDeviceIdentifier()
+            snapshot = AnisetteConfigManager.shared.identitySnapshot()
+        }
+        let existingBlob = snapshot.adiBlob.flatMap { Data(base64Encoded: $0) }
         let headers = await AnisetteConfigManager.shared.makeRequestHeaders()
 
         let (anisetteData, newAdiBlob) = try await provider.fetchAnisetteDataWithFailover(
@@ -64,7 +73,7 @@ enum AnisetteProvider {
         )
 
         if let freshBlob = newAdiBlob {
-            AnisetteConfigManager.shared.anisetteAdiBlob = freshBlob.base64EncodedString()
+            AnisetteConfigManager.shared.storeAdiBlob(freshBlob.base64EncodedString(), generation: snapshot.generation)
         }
 
         return anisetteData

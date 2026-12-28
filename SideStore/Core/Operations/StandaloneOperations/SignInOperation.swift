@@ -21,6 +21,10 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
     
     private var appleIDEmailAddress: String?
     private var requiresPostAuthFlow = false
+    /// Set once a verification code has been requested during
+    /// this sign-in; identity retry must never run after that
+    /// (Ann 2026-12-28, lockout safety line).
+    private var verificationRequested = false
     
     let signInHandler: SignInHandler
     let anisetteServerHandler: AnisetteServerHandler
@@ -128,7 +132,7 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
             if self.isCancelled { throw OperationError.cancelled }
             
             do {
-                let (account, session) = try await self.signIn(appleID: appleID, password: password)
+                let (account, session) = try await self.signInWithIdentityRetry(appleID: appleID, password: password)
                 self.debugLog("[SignInOperation] authenticationLoop: signIn succeeded.")
                 
                 await handler.handleSignInResult(.success((account, session)))
@@ -137,11 +141,107 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
                 return (account, session)
             } catch {
                 self.debugLog("[SignInOperation] authenticationLoop: Attempt failed with error: \(error)")
+                if case DeveloperPortalError.userCancelled = error {
+                    // User cancelled the identity-retry prompt:
+                    // not a sign-in failure. Report it only so
+                    // the auth screen stops its spinner (it
+                    // special-cases userCancelled, no error
+                    // toast), then wait for credentials again.
+                    await handler.handleSignInResult(.failure(error))
+                    continue
+                }
                 await handler.handleSignInResult(.failure(error))
             }
         }
     }
     
+    /// -29004 means Apple rejected the anisette identity before
+    /// checking the password. With the user's OK from the
+    /// prompt, rotate to a fresh identity and sign in again,
+    /// up to the chosen count per round; when a round runs
+    /// out, prompt again. Any other error (wrong password,
+    /// unknown, verification already requested) stops here
+    /// and surfaces unchanged.
+    private func signInWithIdentityRetry(appleID: String, password: String) async throws -> (ALTAccount, ALTAppleAPISession) {
+        self.verificationRequested = false
+
+        do {
+            return try await self.signIn(appleID: appleID, password: password)
+        } catch {
+            guard Self.isIdentityRejected(error), !self.verificationRequested else { throw error }
+            self.debugLog("[SignInOperation] Identity rejected (-29004), prompting for identity retry.")
+        }
+
+        var attempted = 0
+        while true {
+            guard let count = await self.signInHandler.resolveIdentityRetry(attempted: attempted) else {
+                throw DeveloperPortalError.userCancelled
+            }
+
+            if let result = try await self.identityRetryRound(appleID: appleID, password: password, count: count) {
+                return result
+            }
+            attempted += count
+        }
+    }
+
+    /// One round of fresh-identity attempts. Returns nil when
+    /// every identity in the round was rejected.
+    private func identityRetryRound(appleID: String, password: String, count: Int) async throws -> (ALTAccount, ALTAppleAPISession)? {
+        // The progress card's cancel button cancels this task,
+        // which interrupts the in-flight request instead of
+        // waiting for it to finish.
+        let task = Task { () throws -> (ALTAccount, ALTAppleAPISession)? in
+            for attempt in 1...count {
+                try Task.checkCancellation()
+
+                // Fresh identity: new identifier, no adi blob.
+                // The next anisette fetch provisions a new adi
+                // for it through the existing path.
+                AnisetteConfigManager.shared.rotateIdentity()
+
+                await self.signInHandler.updateIdentityRetryProgress(current: attempt, total: count) { [weak self] in
+                    self?.identityRetryTask?.cancel()
+                }
+                try await Task.sleep(nanoseconds: 1_000_000_000)
+
+                do {
+                    return try await self.signIn(appleID: appleID, password: password)
+                } catch {
+                    if Task.isCancelled { throw DeveloperPortalError.userCancelled }
+                    guard Self.isIdentityRejected(error), !self.verificationRequested else { throw error }
+                    self.debugLog("[SignInOperation] Identity \(attempt)/\(count) rejected (-29004).")
+                }
+            }
+            return nil
+        }
+        self.identityRetryTask = task
+        defer { self.identityRetryTask = nil }
+
+        do {
+            let result = try await task.value
+            await self.signInHandler.finishIdentityRetry()
+            // The in-flight request may ignore cancellation and
+            // still succeed; the user already cancelled.
+            if task.isCancelled { throw DeveloperPortalError.userCancelled }
+            return result
+        } catch {
+            await self.signInHandler.finishIdentityRetry()
+            if error is CancellationError { throw DeveloperPortalError.userCancelled }
+            throw error
+        }
+    }
+
+    private var identityRetryTask: Task<(ALTAccount, ALTAppleAPISession)?, Error>?
+
+    private static func isIdentityRejected(_ error: Error) -> Bool {
+        if let serverError = error as? ServerError,
+           case .underlyingError(let code, _) = serverError {
+            return code == -29004
+        }
+        return (error as NSError).code == -29004
+    }
+
     private func signIn(appleID: String, password: String) async throws -> (ALTAccount, ALTAppleAPISession) {
         self.appleIDEmailAddress = appleID
         
@@ -156,10 +256,13 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
             anisetteData: anisetteData,
             xcodeVersion: xcodeVersion,
             accountRepairHandler: { url, message in
-                await handler.accountRepair(url: url, message: message)
+                await handler.finishIdentityRetry()
+                return await handler.accountRepair(url: url, message: message)
             },
-            verificationHandler: { request in
-                try await handler.verificationCode(for: request)
+            verificationHandler: { [weak self] request in
+                self?.verificationRequested = true
+                await handler.finishIdentityRetry()
+                return try await handler.verificationCode(for: request)
             }
         )
         

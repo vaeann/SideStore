@@ -29,7 +29,16 @@ protocol SignInHandler: AnyObject, CertificateProvisioningHandler, DeviceProvisi
     func verificationCode(for request: TwoFactorRequest) async throws -> TwoFactorResponse
     func accountRepair(url: URL, message: String) async -> AccountRepairDecision
     func handleSignInResult(_ result: Result<(ALTAccount, ALTAppleAPISession), Error>) async
-    
+
+    /// Apple rejected the anisette identity (-29004). Ask the
+    /// user whether to retry with fresh identities; returns the
+    /// chosen attempt count, or nil when the user cancels.
+    /// `attempted` is how many fresh identities already failed
+    /// in earlier rounds (0 on the first prompt).
+    func resolveIdentityRetry(attempted: Int) async -> Int?
+    func updateIdentityRetryProgress(current: Int, total: Int, cancel: @escaping @Sendable () -> Void) async
+    func finishIdentityRetry() async
+
     func resolveTeam(_ teams: [ALTTeam]) async throws -> ALTTeam
     func resolveProvisioningError(_ error: Error) async -> ProvisioningErrorDecision
     func resolvePostAuth() async
@@ -42,3 +51,9 @@ protocol SignInHandler: AnyObject, CertificateProvisioningHandler, DeviceProvisi
     func complete() async
 }
 
+
+extension SignInHandler {
+    func resolveIdentityRetry(attempted: Int) async -> Int? { nil }
+    func updateIdentityRetryProgress(current: Int, total: Int, cancel: @escaping @Sendable () -> Void) async {}
+    func finishIdentityRetry() async {}
+}

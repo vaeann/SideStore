@@ -310,8 +310,59 @@ struct ShortcutGuideCardView: View
     @State private var isLoading: Bool = true
     @State private var loadFailed: Bool = false
     @State private var canGoBack: Bool = false
+    @State private var currentPath: String = ""
     @State private var goBackToken: Int = 0
     @State private var reloadToken: Int = 0
+
+    /// Title follows the page actually showing: jumping from
+    /// the tutorial to the shortcut guide (or back) renames
+    /// the card instead of keeping the entry title
+    /// (Ann 2026-12-28).
+    private var displayTitle: String
+    {
+        if self.currentPath.contains("cellular-loopback")
+        {
+            return "快捷指令下载"
+        }
+        if self.currentPath.contains("/tutorial")
+        {
+            return "操作教程说明"
+        }
+        return self.title
+    }
+
+    /// Native liquid-glass round button (iOS 26+), same
+    /// component and size on both sides; older systems get
+    /// a plain filled circle (Ann 2026-12-28).
+    @ViewBuilder
+    private func glassRoundButton(systemName: String, action: @escaping () -> Void) -> some View
+    {
+        if #available(iOS 26.0, *)
+        {
+            SwiftUI.Button(action: action)
+            {
+                Image(systemName: systemName)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundColor(.primary)
+            }
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+            .controlSize(.large)
+        }
+        else
+        {
+            SwiftUI.Button(action: action)
+            {
+                Image(systemName: systemName)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundColor(.primary)
+                    .frame(width: 44, height: 44)
+                    .background(Circle().fill(Color(.secondarySystemFill)))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
 
     var body: some View
     {
@@ -319,39 +370,40 @@ struct ShortcutGuideCardView: View
         {
             ZStack
             {
-                Text(self.title)
+                Text(self.displayTitle)
                     .font(.system(size: 17, weight: .semibold))
 
                 HStack
                 {
-                    if self.canGoBack
+                    // Equal-width zones both sides so the title
+                    // stays truly centred whether or not the
+                    // back button is showing.
+                    ZStack(alignment: .leading)
                     {
-                        SwiftUI.Button
+                        if self.canGoBack
                         {
-                            self.goBackToken += 1
-                        } label: {
-                            HStack(spacing: 2)
+                            self.glassRoundButton(systemName: "chevron.left")
                             {
-                                Image(systemName: "chevron.left")
-                                Text("返回")
+                                self.goBackToken += 1
                             }
                         }
                     }
+                    .frame(width: 72, alignment: .leading)
 
                     Spacer()
 
-                    SwiftUI.Button
+                    ZStack(alignment: .trailing)
                     {
-                        self.dismiss()
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.title3)
-                            .foregroundColor(.secondary)
+                        self.glassRoundButton(systemName: "xmark")
+                        {
+                            self.dismiss()
+                        }
                     }
+                    .frame(width: 72, alignment: .trailing)
                 }
             }
             .padding(.horizontal, 16)
-            .frame(height: 52)
+            .frame(height: 60)
 
             Divider()
 
@@ -362,6 +414,7 @@ struct ShortcutGuideCardView: View
                     isLoading: self.$isLoading,
                     loadFailed: self.$loadFailed,
                     canGoBack: self.$canGoBack,
+                    currentPath: self.$currentPath,
                     goBackToken: self.goBackToken,
                     reloadToken: self.reloadToken
                 )
@@ -397,6 +450,7 @@ private struct ShortcutGuideWebView: UIViewRepresentable
     @Binding var isLoading: Bool
     @Binding var loadFailed: Bool
     @Binding var canGoBack: Bool
+    @Binding var currentPath: String
     let goBackToken: Int
     let reloadToken: Int
 
@@ -478,6 +532,7 @@ private struct ShortcutGuideWebView: UIViewRepresentable
         {
             self.parent.isLoading = true
             self.parent.canGoBack = webView.canGoBack
+            self.parent.currentPath = webView.url?.path ?? ""
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!)
@@ -485,6 +540,7 @@ private struct ShortcutGuideWebView: UIViewRepresentable
             self.parent.isLoading = false
             self.parent.loadFailed = false
             self.parent.canGoBack = webView.canGoBack
+            self.parent.currentPath = webView.url?.path ?? ""
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error)

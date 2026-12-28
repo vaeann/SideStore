@@ -55,7 +55,49 @@ public actor AnisetteConfigManager {
         get { Keychain.shared.adiPb }
         set { Keychain.shared.adiPb = newValue }
     }
-    
+
+    // Identity rotation (-29004 retry) swaps identifier and
+    // adi blob as one locked step and bumps the generation, so
+    // a concurrent anisette fetch (e.g. background refresh)
+    // can neither read a mismatched pair nor write its stale
+    // blob back over the fresh identity.
+    private static let identityLock = NSLock()
+    private nonisolated(unsafe) static var identityGeneration = 0
+
+    public nonisolated func rotateIdentity() {
+        Self.identityLock.lock()
+        defer { Self.identityLock.unlock() }
+        Keychain.shared.identifier = UUID().uuidString
+        Keychain.shared.adiPb = nil
+        Self.identityGeneration += 1
+    }
+
+    public nonisolated func identitySnapshot() -> (identifier: String?, adiBlob: String?, generation: Int) {
+        Self.identityLock.lock()
+        defer { Self.identityLock.unlock() }
+        return (Keychain.shared.identifier, Keychain.shared.adiPb, Self.identityGeneration)
+    }
+
+    /// Stores a freshly provisioned adi blob only if the
+    /// identity has not rotated since `generation` was read.
+    public nonisolated func storeAdiBlob(_ blob: String, generation: Int) {
+        Self.identityLock.lock()
+        defer { Self.identityLock.unlock() }
+        guard Self.identityGeneration == generation else { return }
+        Keychain.shared.adiPb = blob
+    }
+
+    public nonisolated func parsedIdentifier(_ storedId: String?) -> UUID? {
+        guard let storedId, !storedId.isEmpty else { return nil }
+        if let parsed = UUID(uuidString: storedId) {
+            return parsed
+        }
+        if let data = Data(base64Encoded: storedId), data.count == 16 {
+            return data.withUnsafeBytes { UUID(uuid: $0.load(as: uuid_t.self)) }
+        }
+        return nil
+    }
+
     public func resolveDeviceIdentifier() -> UUID {
         if let storedId = anisetteIdentifier, !storedId.isEmpty {
             if let parsed = UUID(uuidString: storedId) {

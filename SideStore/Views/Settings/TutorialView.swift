@@ -13,7 +13,6 @@ struct TutorialView: View
         if let url = URL(string: "https://vaeann.github.io/AltSource/tutorial/")
         {
             ShortcutGuideCardView(url: url, title: "操作教程说明")
-                .navigationBarHidden(true)
         }
         #else
         Text("教程加载失败，请检查网络后重试。")

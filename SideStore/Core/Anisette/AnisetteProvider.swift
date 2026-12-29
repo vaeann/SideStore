@@ -42,7 +42,7 @@ enum AnisetteProvider {
             snapshot = AnisetteConfigManager.shared.identitySnapshot()
         }
         let existingBlob = snapshot.adiBlob.flatMap { Data(base64Encoded: $0) }
-        let headers = await AnisetteConfigManager.shared.makeRequestHeaders()
+        let headers = await AnisetteConfigManager.shared.makeRequestHeaders(for: snapshot)
 
         let (anisetteData, newAdiBlob) = try await provider.fetchAnisetteDataWithFailover(
             servers: UserDefaults.standard.disableAnisetteRotation ? [servers[startIndex]] : servers,

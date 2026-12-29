@@ -123,8 +123,8 @@ class ImportExport {
             if let pass = account.password, !pass.isEmpty {
                 AuthManager.shared.password = pass
             }
-            AnisetteConfigManager.shared.anisetteAdiBlob = account.anisetteAdiBlob
-            AnisetteConfigManager.shared.anisetteIdentifier = account.anisetteIdentifier
+            AnisetteConfigManager.shared.replaceIdentity(identifier: account.anisetteIdentifier,
+                                                         adiBlob: account.anisetteAdiBlob)
             
             let altCert = try CertificateManager.parse(account.certificateData, password: account.certificatePassword)
             try CertificateManager.shared.setActiveCertificate(altCert)
@@ -286,8 +286,8 @@ extension ImportExport {
         await AuthManager.shared.signOut()
         AuthManager.shared.currentAppleID = account.email
         AuthManager.shared.password = account.password
-        AnisetteConfigManager.shared.anisetteAdiBlob = account.anisetteAdiBlob
-        AnisetteConfigManager.shared.anisetteIdentifier = account.anisetteIdentifier
+        AnisetteConfigManager.shared.replaceIdentity(identifier: account.anisetteIdentifier,
+                                                     adiBlob: account.anisetteAdiBlob)
         
         let altCert = try CertificateManager.parse(account.certificateData, password: account.certificatePassword)
         try CertificateManager.shared.setActiveCertificate(altCert)

@@ -65,7 +65,7 @@ public actor OnDeviceAnisetteManager {
             debugLog("[OnDeviceAnisetteManager] [Fetch] No existing adi.pb in Keychain -> local in-memory provisioning will be performed")
         }
 
-        let headers = await AnisetteConfigManager.shared.makeRequestHeaders()
+        let headers = await AnisetteConfigManager.shared.makeRequestHeaders(for: snapshot)
 
         let sourceURLString = UserDefaults.standard.menuAnisetteList.isEmpty ? AnisetteServersManager.defaultSource : UserDefaults.standard.menuAnisetteList
         let sourceURL = URL(string: sourceURLString) ?? AppConstants.Anisette.defaultODAMetadataURL

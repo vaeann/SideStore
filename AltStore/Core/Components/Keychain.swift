@@ -82,6 +82,13 @@ public class Keychain
     @KeychainItem(key: "adiPb")
     public var adiPb: String?
 
+    // Serial number the current anisette identity was made
+    // with (nil for identities made without one). Kept next
+    // to identifier/adiPb so the three move together; see
+    // AnisetteConfigManager.
+    @KeychainItem(key: "anisetteSerialNumber")
+    public var anisetteSerialNumber: String?
+
     @KeychainItem(key: "deviceUDID")
     public var deviceUDID: String?
 

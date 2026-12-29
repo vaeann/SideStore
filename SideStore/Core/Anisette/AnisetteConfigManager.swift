@@ -43,6 +43,11 @@ public struct AnisetteConfig: Codable, Equatable {
     }
 }
 
+/// identifier + adi blob + the serial the identity was made
+/// with, read as one locked set, plus the identity generation.
+public typealias AnisetteIdentitySnapshot =
+    (identifier: String?, adiBlob: String?, serialNumber: String?, generation: Int)
+
 public actor AnisetteConfigManager {
     public static let shared = AnisetteConfigManager()
     
@@ -56,26 +61,79 @@ public actor AnisetteConfigManager {
         set { Keychain.shared.adiPb = newValue }
     }
 
-    // Identity rotation (-29004 retry) swaps identifier and
-    // adi blob as one locked step and bumps the generation, so
-    // a concurrent anisette fetch (e.g. background refresh)
-    // can neither read a mismatched pair nor write its stale
-    // blob back over the fresh identity.
+    // Identity rotation (-29004 retry) swaps identifier, adi
+    // blob and serial number as one locked step and bumps the
+    // generation, so a concurrent anisette fetch (e.g.
+    // background refresh) can neither read a mismatched set
+    // nor write its stale blob back over the fresh identity.
     private static let identityLock = NSLock()
     private nonisolated(unsafe) static var identityGeneration = 0
+
+    // Since about 2026-12-20 Apple refuses most new anisette
+    // identities made without a serial number at sign-in
+    // (-29004) and never takes one it has refused; identities
+    // made with this serial number are taken (FrizzleM siboot
+    // 2.6.1, 55/55 with vs 6/116 without on 2026-12-28). The
+    // serial goes out as X-Apple-I-SRL-NO in both provisioning
+    // requests and at sign-in, and an identity must sign in
+    // with the serial it was made with, so it is stored with
+    // the identity: nil means made without one (AnisetteKit's
+    // default "0" goes out instead, as before), and existing
+    // identities are never given one after the fact.
+    private static let newIdentitySerialNumber = "C02000000000"
+    // How many identities with the serial Apple may refuse in
+    // one sign-in before the next are made without: every
+    // sideloader sends the same one, so Apple can stop taking
+    // it, and the old odds are better then. Counted per
+    // sign-in (reset by SignInOperation), not persisted.
+    private static let serialRefusalLimit = 2
+    private nonisolated(unsafe) static var serialRefusals = 0
 
     public nonisolated func rotateIdentity() {
         Self.identityLock.lock()
         defer { Self.identityLock.unlock() }
         Keychain.shared.identifier = UUID().uuidString
         Keychain.shared.adiPb = nil
+        Keychain.shared.anisetteSerialNumber =
+            Self.serialRefusals < Self.serialRefusalLimit ? Self.newIdentitySerialNumber : nil
         Self.identityGeneration += 1
     }
 
-    public nonisolated func identitySnapshot() -> (identifier: String?, adiBlob: String?, generation: Int) {
+    /// Replaces the whole identity at once (account import).
+    /// The imported identity's serial is unknown, so it is
+    /// treated as made without one rather than inheriting the
+    /// previous identity's.
+    public nonisolated func replaceIdentity(identifier: String, adiBlob: String) {
         Self.identityLock.lock()
         defer { Self.identityLock.unlock() }
-        return (Keychain.shared.identifier, Keychain.shared.adiPb, Self.identityGeneration)
+        Keychain.shared.identifier = identifier
+        Keychain.shared.adiPb = adiBlob
+        Keychain.shared.anisetteSerialNumber = nil
+        Self.identityGeneration += 1
+    }
+
+    /// Counts one -29004 refusal of the current identity
+    /// against the serial budget, if it was made with the
+    /// serial. Call only for a confirmed -29004.
+    public nonisolated func noteSerialIdentityRejected() {
+        Self.identityLock.lock()
+        defer { Self.identityLock.unlock() }
+        if Keychain.shared.anisetteSerialNumber == Self.newIdentitySerialNumber {
+            Self.serialRefusals += 1
+        }
+    }
+
+    public nonisolated func resetSerialRefusalCount() {
+        Self.identityLock.lock()
+        defer { Self.identityLock.unlock() }
+        Self.serialRefusals = 0
+    }
+
+    public nonisolated func identitySnapshot() -> AnisetteIdentitySnapshot {
+        Self.identityLock.lock()
+        defer { Self.identityLock.unlock() }
+        return (Keychain.shared.identifier, Keychain.shared.adiPb,
+                Keychain.shared.anisetteSerialNumber, Self.identityGeneration)
     }
 
     /// Stores a freshly provisioned adi blob only if the
@@ -195,8 +253,36 @@ public actor AnisetteConfigManager {
         )
     }
 
-    public func makeRequestHeaders() -> AnisetteRequestHeaders {
+    /// The serial to send for the snapshotted identity, or nil
+    /// for AnisetteKit's default. A serial is only ever
+    /// assigned here to an identity that has not been
+    /// provisioned yet (no adi blob: first sign-in, or after
+    /// resetting adi.pb); an existing identity keeps
+    /// whatever it was made with. A serial set by hand in the
+    /// client config wins and blocks assignment, as upstream.
+    private nonisolated func identitySerialNumber(for snapshot: AnisetteIdentitySnapshot) -> String? {
+        Self.identityLock.lock()
+        defer { Self.identityLock.unlock() }
+        // Rotated since the snapshot: keep the serial paired
+        // with the snapshotted identifier/adi blob.
+        guard Self.identityGeneration == snapshot.generation else {
+            return snapshot.serialNumber
+        }
+        if let stored = Keychain.shared.anisetteSerialNumber, !stored.isEmpty {
+            return stored
+        }
+        if let adiBlob = snapshot.adiBlob, !adiBlob.isEmpty {
+            return nil
+        }
+        guard Self.serialRefusals < Self.serialRefusalLimit else { return nil }
+        Keychain.shared.anisetteSerialNumber = Self.newIdentitySerialNumber
+        return Self.newIdentitySerialNumber
+    }
+
+    public func makeRequestHeaders(for snapshot: AnisetteIdentitySnapshot) -> AnisetteRequestHeaders {
         let config = loadConfig()
+        let handSetSerial: String? = config.customSerialNumber.flatMap { $0.isEmpty ? nil : $0 }
+        let identitySerial = handSetSerial == nil ? identitySerialNumber(for: snapshot) : nil
         return AnisetteRequestHeaders().with {
             $0.clientInfo = config.clientInfo.isEmpty ? AppConstants.Anisette.defaultClientInfo : config.clientInfo
             $0.userAgent  = config.userAgent.isEmpty ? AppConstants.Anisette.defaultUserAgent : config.userAgent
@@ -204,7 +290,7 @@ public actor AnisetteConfigManager {
             if let customDev = config.customDeviceID, !customDev.isEmpty { $0.deviceID = customDev }
             if let loc = config.customLocale, !loc.isEmpty { $0.locale = loc }
             if let tz = config.customTimeZone, !tz.isEmpty { $0.timeZone = tz }
-            if let serial = config.customSerialNumber, !serial.isEmpty { $0.serialNumber = serial }
+            if let serial = handSetSerial ?? identitySerial { $0.serialNumber = serial }
             if let routing = config.customRoutingInfo, !routing.isEmpty { $0.routingInfo = routing }
         }
     }

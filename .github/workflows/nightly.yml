@@ -2,7 +2,8 @@ name: Nightly SideStore Build
 
 on:
   push:
-    branches: [develop, LiveContainerSupport]
+    # 只许正式分支发每夜版（develop 等分支推代码不发版）。
+    branches: [LiveContainerSupport]
     paths-ignore:
       - '**.md'
       - 'docs/**'
@@ -14,9 +15,16 @@ on:
       - 'codemagic.yaml'
   workflow_dispatch:
 
+# 发布排队不取消：正在发布的 run 被取消会留中间态（包传了、
+# 源没更新）。排队中的旧 run 被新 run 顶掉没关系，它还没发布；
+# 发布前 workflow.py 还会复核版号必须大于线上，旧 run 后完成
+# 也降不了级。
 concurrency:
-  group: ${{ github.ref }}
-  cancel-in-progress: true
+  group: sidestore-nightly
+  cancel-in-progress: false
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -28,6 +36,14 @@ jobs:
       UPSTREAM_CHANNEL: ""
 
     steps:
+      # 手动触发也只许正式分支，别的分支直接停，不白构建。
+      - name: Branch guard
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/LiveContainerSupport" ]; then
+            echo "Nightly only publishes from LiveContainerSupport, not $GITHUB_REF" >&2
+            exit 1
+          fi
+
       - uses: actions/checkout@v4
         with:
           submodules: recursive
@@ -72,7 +88,10 @@ jobs:
       - name: Setup Env
         if: steps.build_gate.outputs.should_skip != 'true'
         run: |
-          BUILD_NUM="${{ github.run_number }}"
+          # 版号读线上源当前每夜版号加一，与 Codemagic 同一套；
+          # 不用 github.run_number（删构建记录/换平台都会撞号倒退）。
+          # 读不到线上源直接停，不猜号。
+          BUILD_NUM=$(python3 scripts/ci/workflow.py next-build-num)
           MARKETING_VERSION=$(python3 scripts/ci/workflow.py get-marketing-version)
           SHORT_COMMIT=$(python3 scripts/ci/workflow.py commit-id)
 
@@ -297,3 +316,10 @@ jobs:
             --commit "$SHORT_COMMIT" \
             $PREVIOUS_ARG
           gh release upload "$CHANNEL" apps_sidestore.json --clobber
+          # 发布后回读自检：源里每夜版号/下载地址/哈希对上刚传的
+          # 包、正式版还在，才算发布完成；对不上直接报错。
+          python3 scripts/ci/workflow.py verify-published-feed \
+            "$CHANNEL" "$MARKETING_VERSION" SideStore.ipa
+          # 清理旧包放源更新+自检之后：清理时保护源当前指向的
+          # 每夜/正式版包，源没更新成功就不清理。
+          python3 scripts/ci/workflow.py prune-old-versioned "$CHANNEL"

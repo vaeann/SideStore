@@ -117,13 +117,25 @@ workflows:
                  "environment group in Codemagic first." >&2
             exit 1
           fi
-          CODE=$(curl -s -o /dev/null -w '%{http_code}' \
+          # 不只验能读：查令牌对本仓的 push 权限，只读令牌在
+          # 这里就停，不白构建一轮到传包才失败。
+          RESP=$(curl -s -w '\n%{http_code}' \
             -H "Authorization: Bearer $GITHUB_TOKEN" \
             https://api.github.com/repos/vaeann/SideStore)
+          CODE=$(printf '%s' "$RESP" | tail -n 1)
           if [ "$CODE" != "200" ]; then
             echo "GITHUB_TOKEN rejected by GitHub (HTTP $CODE):" \
                  "regenerate a token with Contents read/write" \
                  "on vaeann/SideStore and vaeann/LiveContainer." >&2
+            exit 1
+          fi
+          PUSH=$(printf '%s' "$RESP" | sed '$d' | python3 -c \
+            'import json,sys; print(json.load(sys.stdin).get("permissions",{}).get("push"))')
+          if [ "$PUSH" != "True" ]; then
+            echo "GITHUB_TOKEN can read but not write vaeann/SideStore" \
+                 "(permissions.push=$PUSH): regenerate a token with" \
+                 "Contents read/write on vaeann/SideStore and" \
+                 "vaeann/LiveContainer." >&2
             exit 1
           fi
           echo "GH_TOKEN=$GITHUB_TOKEN" >> "$CM_ENV"
@@ -215,6 +227,11 @@ workflows:
             --commit "$SHORT_COMMIT" \
             $PREVIOUS_ARG
           gh release upload "$CHANNEL" apps_sidestore.json --clobber
+          # 发布后回读自检（与 nightly.yml 同一套）：对不上报错。
+          python3 scripts/ci/workflow.py verify-published-feed \
+            "$CHANNEL" "$MARKETING_VERSION" SideStore.ipa
+          # 清理旧包放源更新+自检之后，保护源当前指向的包。
+          python3 scripts/ci/workflow.py prune-old-versioned "$CHANNEL"
     artifacts:
       - SideStore.ipa
       - SideStore.dSYMs.zip

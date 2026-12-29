@@ -164,11 +164,17 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
     /// and surfaces unchanged.
     private func signInWithIdentityRetry(appleID: String, password: String) async throws -> (ALTAccount, ALTAppleAPISession) {
         self.verificationRequested = false
+        // Serial budget is per sign-in: after two identities
+        // made with the serial are refused, fresh identities
+        // are made without it (see AnisetteConfigManager).
+        AnisetteConfigManager.shared.resetSerialRefusalCount()
+        defer { AnisetteConfigManager.shared.resetSerialRefusalCount() }
 
         do {
             return try await self.signIn(appleID: appleID, password: password)
         } catch {
             guard Self.isIdentityRejected(error), !self.verificationRequested else { throw error }
+            AnisetteConfigManager.shared.noteSerialIdentityRejected()
             self.debugLog("[SignInOperation] Identity rejected (-29004), prompting for identity retry.")
         }
 
@@ -210,6 +216,7 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
                 } catch {
                     if Task.isCancelled { throw DeveloperPortalError.userCancelled }
                     guard Self.isIdentityRejected(error), !self.verificationRequested else { throw error }
+                    AnisetteConfigManager.shared.noteSerialIdentityRejected()
                     self.debugLog("[SignInOperation] Identity \(attempt)/\(count) rejected (-29004).")
                 }
             }

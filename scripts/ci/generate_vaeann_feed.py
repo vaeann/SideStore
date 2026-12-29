@@ -186,6 +186,54 @@ def main():
                 + ", ".join(sorted(missing))
                 + "; refusing to write it."
             )
+    # Downgrade guard: an older run finishing late must not
+    # rewrite the feed back to its version.
+    if previous_app is not None:
+        for channel in previous_app.get("releaseChannels", []):
+            if channel.get("track") != "nightly":
+                continue
+            releases = channel.get("releases") or []
+            if not releases:
+                continue
+            try:
+                online_num = int(
+                    str(releases[0].get("version", "")).rsplit(".", 1)[1])
+                new_num = int(version.rsplit(".", 1)[1])
+            except (ValueError, IndexError):
+                raise SystemExit(
+                    "Cannot parse nightly build numbers for the "
+                    "downgrade check; refusing to rewrite the feed.")
+            if new_num < online_num:
+                raise SystemExit(
+                    f"Refusing to regenerate feed at {version}: "
+                    f"published nightly is already build "
+                    f"{online_num}.")
+    # Stable must survive every regeneration. It comes from the
+    # published feed, or from the seed committed in the template
+    # (scripts/ci/apps_sidestore.json) if the feed is gone. If
+    # neither has it, stop instead of silently publishing a
+    # feed with no stable channel.
+    if "stable" not in {channel["track"] for channel in carried}:
+        raise SystemExit(
+            "No stable channel in the published feed or the "
+            "committed template seed; refusing to publish a feed "
+            "without stable. Restore the stable entry (promotion "
+            "or seed) first.")
+    # Seed freshness is a warning only: the published feed wins,
+    # but after a promotion the template seed should be updated
+    # or a lost feed would resurrect the older stable.
+    seed_stable = [c for c in preserved_channels(None, app)
+                   if c["track"] == "stable"]
+    prev_stable = [c for c in preserved_channels(previous_app, None)
+                   if c["track"] == "stable"]
+    if seed_stable and prev_stable:
+        seed_v = (seed_stable[0].get("releases") or [{}])[0].get("version")
+        prev_v = (prev_stable[0].get("releases") or [{}])[0].get("version")
+        if seed_v != prev_v:
+            print(f"warning: template stable seed is {seed_v} but "
+                  f"published stable is {prev_v}; update the seed "
+                  "in scripts/ci/apps_sidestore.json after a "
+                  "promotion.", file=sys.stderr)
     app["releaseChannels"] = [nightly_channel] + carried
 
     with open(args.output, "w", encoding="utf-8") as f:

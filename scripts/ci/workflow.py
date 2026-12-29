@@ -237,7 +237,10 @@ def encrypt_logs(name):
     pwd = getenv("BUILD_LOG_ZIP_PASSWORD")
     cwd = getcwd()
     if not pwd or not pwd.strip():
-        print("BUILD_LOG_ZIP_PASSWORD not set — logs will be uploaded UNENCRYPTED", file=sys.stderr)
+        # No password (Codemagic): the zip stays a private CI
+        # artifact only. Build logs are never uploaded to the
+        # public release (see upload_release), encrypted or not.
+        print("BUILD_LOG_ZIP_PASSWORD not set — log zip unencrypted, CI artifact only", file=sys.stderr)
         run(f'cd {cwd}/build/logs && zip -r {cwd}/{name}.zip *')
         return
     run(f'cd {cwd}/build/logs && zip -e -P "{pwd}" {cwd}/{name}.zip *')
@@ -668,13 +671,13 @@ def move_release_tag(release_tag, commit_sha, repo):
 def prune_old_versioned(release_tag):
     """Delete nightly versioned packages older than the newest three.
 
-    The nightly channel in the feed only ever lists the current
-    build, so pruning cannot strand it; a stable / alpha
-    promotion may point at a versioned asset inside this
-    release, though, so those names are read from the published
-    feed first and kept on top of the three. Every failure only
-    warns: the publish itself has already succeeded, and the
-    next run prunes again.
+    Called only after the feed has been updated and verified
+    (nightly.yml / codemagic.yaml), never before: pruning first
+    could delete the package the still-published feed points at.
+    Every channel in the published feed (nightly included) has
+    its pointed-at package protected on top of the newest
+    three. Every failure only warns: the publish itself has
+    already succeeded, and the next run prunes again.
     """
     try:
         feed_path = ROOT / ".prev-feed-prune" / "apps_sidestore.json"
@@ -682,11 +685,9 @@ def prune_old_versioned(release_tag):
         if fetch_previous_feed(release_tag, feed_path) == "downloaded":
             app = json.loads(feed_path.read_text())["apps"][0]
             for channel in app.get("releaseChannels", []):
-                if channel.get("track") == "nightly":
-                    continue
                 for entry in channel.get("releases") or []:
                     url = entry.get("downloadURL", "")
-                    if "/releases/download/nightly/" in url:
+                    if f"/releases/download/{release_tag}/" in url:
                         protected.add(
                             url.rsplit("/", 1)[-1].replace("%2B", "+")
                         )
@@ -708,6 +709,88 @@ def prune_old_versioned(release_tag):
                 f"({result.stderr.strip()})",
                 file=sys.stderr,
             )
+
+
+def verify_uploaded_assets(release_tag, expected_sha256):
+    """Re-read the release and check uploaded packages by digest.
+
+    expected_sha256 maps asset name to the local sha256. The
+    feed is only updated after this passes, so the source never
+    points at a package whose uploaded bytes differ from the
+    one that was verified locally. Digest may lag the upload
+    briefly, so retry before giving up.
+    """
+    last = ""
+    for attempt in range(1, 4):
+        assets = existing_release_assets(release_tag) or []
+        by_name = {a.get("name"): a for a in assets}
+        problems = []
+        for name, sha in expected_sha256.items():
+            asset = by_name.get(name)
+            if asset is None:
+                problems.append(f"{name} missing from release")
+                continue
+            digest = (asset.get("digest") or "").split(":", 1)[-1].strip().lower()
+            if not digest:
+                problems.append(f"{name} digest unavailable")
+            elif digest != sha.lower():
+                problems.append(f"{name} digest {digest} != local {sha}")
+        if not problems:
+            print("Uploaded packages verified by sha256: "
+                  + ", ".join(sorted(expected_sha256)), file=sys.stderr)
+            return
+        last = "; ".join(problems)
+        print(f"Verifying uploaded packages (attempt {attempt}/3): {last}",
+              file=sys.stderr)
+        time.sleep(2 * attempt)
+    raise SystemExit(
+        f"Uploaded package verification failed ({last}); refusing "
+        "to update the source feed to point at unverified bytes."
+    )
+
+
+def verify_published_feed(release_tag, expected_version, ipa_path):
+    """Read the published feed back and check it after publishing.
+
+    The nightly entry must describe exactly the package just
+    uploaded (version, versioned download URL, size, sha256)
+    and the stable channel must still be present. Anything else
+    means the publish left the source in a wrong state and must
+    be loud, not silent.
+    """
+    ipa_path = Path(ipa_path)
+    feed_path = ROOT / ".verify-feed" / "apps_sidestore.json"
+    if fetch_previous_feed(release_tag, feed_path) != "downloaded":
+        raise SystemExit("Published feed missing right after upload; "
+                         "publish did not land.")
+    app = json.loads(feed_path.read_text())["apps"][0]
+    channels = {c.get("track"): c for c in app.get("releaseChannels", [])}
+    nightly = (channels.get("nightly", {}).get("releases") or [{}])[0]
+    expected_url = (
+        f"https://github.com/vaeann/SideStore/releases/download/"
+        f"{release_tag}/SideStore-{expected_version}.ipa"
+    )
+    problems = []
+    if app.get("version") != expected_version:
+        problems.append(f"app version {app.get('version')} != {expected_version}")
+    if nightly.get("version") != expected_version:
+        problems.append(
+            f"nightly version {nightly.get('version')} != {expected_version}")
+    if nightly.get("downloadURL") != expected_url:
+        problems.append(f"nightly downloadURL {nightly.get('downloadURL')} "
+                        f"!= {expected_url}")
+    if nightly.get("sha256") != sha256_file(ipa_path):
+        problems.append("nightly sha256 does not match the uploaded IPA")
+    if nightly.get("size") != ipa_path.stat().st_size:
+        problems.append("nightly size does not match the uploaded IPA")
+    stable = channels.get("stable", {}).get("releases") or []
+    if not stable:
+        problems.append("stable channel missing from published feed")
+    if problems:
+        raise SystemExit("Published feed self-check failed: "
+                         + "; ".join(problems))
+    print(f"Published feed verified: nightly {expected_version}, "
+          f"stable {stable[0].get('version')}", file=sys.stderr)
 
 
 def upload_release(release_name, release_tag, commit_sha, repo, upstream_tag_recommended, is_stable=False):
@@ -765,6 +848,28 @@ def upload_release(release_name, release_tag, commit_sha, repo, upstream_tag_rec
     versioned_action = versioned_asset_action(
         assets, versioned_name, local_sha256
     )
+
+    # Publish-time version recheck (nightly): an older run that
+    # finishes after a newer one published must not downgrade
+    # the release or the feed. Checked before touching the
+    # release at all. Re-running the exact published version is
+    # allowed only when its package is already there identical
+    # (idempotent rerun); anything older stops here.
+    if release_tag == "nightly" and not is_stable:
+        guard_path = ROOT / ".prev-feed-guard" / "apps_sidestore.json"
+        if fetch_previous_feed(release_tag, guard_path) == "downloaded":
+            online_num = feed_nightly_build_num(
+                json.loads(guard_path.read_text()))
+            new_num = parse_build_num(marketing_version)
+            if new_num < online_num or (
+                new_num == online_num and versioned_action != "skip"
+            ):
+                raise SystemExit(
+                    f"Refusing to publish nightly {marketing_version}: "
+                    f"the published feed is already at build "
+                    f"{online_num}. An older run finishing late must "
+                    "not downgrade the source."
+                )
 
     dt = datetime.datetime.fromisoformat(
         build_datetime.replace("Z", "+00:00")
@@ -847,19 +952,43 @@ def upload_release(release_name, release_tag, commit_sha, repo, upstream_tag_rec
             file=sys.stderr,
         )
 
+    # Build logs never go to the public release (Codemagic has
+    # no zip password, so they would be plaintext; even
+    # encrypted they do not belong in public). Logs stay in CI
+    # artifacts only.
     run(
         f'gh release upload "{release_tag}" '
-        f'SideStore.ipa SideStore.dSYMs.zip build-logs.zip '
+        f'SideStore.ipa SideStore.dSYMs.zip '
         f'--clobber'
     )
 
+    # Verify the uploaded bytes by digest before anything
+    # points at them (feed update happens after this returns).
+    verify_uploaded_assets(release_tag, {
+        versioned_name: local_sha256,
+        "SideStore.ipa": local_sha256,
+    })
+
+    # One-time cleanup: releases published before this change
+    # carry a public build-logs.zip; remove it on the next
+    # publish. Failure only warns.
+    if assets and any(a.get("name") == "build-logs.zip" for a in assets):
+        result = _gh_capture(
+            ["release", "delete-asset", release_tag,
+             "build-logs.zip", "--yes"])
+        if result.returncode == 0:
+            print("Removed public build-logs.zip from release",
+                  file=sys.stderr)
+        else:
+            print("warning: could not remove public build-logs.zip "
+                  f"({result.stderr.strip()})", file=sys.stderr)
+
     move_release_tag(release_tag, commit_sha, repo)
 
-    # Keep only the newest three versioned nightly packages
-    # (Ann, 2026-12-28). Stable releases are permanent and
-    # never pruned; pruning failures only warn.
-    if release_tag == "nightly" and not is_stable:
-        prune_old_versioned(release_tag)
+    # Pruning old versioned packages is NOT done here: it runs
+    # after the feed update + self-check (prune-old-versioned
+    # in nightly.yml / codemagic.yaml), so it can never delete
+    # the package the published feed still points at.
 
 
 def getFormattedUploadMsg(release_name, commit_sha, repo, upstream_block, built_time, built_date, marketing_version, is_stable):
@@ -944,6 +1073,9 @@ COMMANDS = {
                                  "<release_tag> <output_path>"),
     "next-build-num"          : (next_build_num,             0,
                                  "[feed_json] [asset_names_json]"),
+    "prune-old-versioned"     : (prune_old_versioned,        1, "<release_tag>"),
+    "verify-published-feed"   : (verify_published_feed,      3,
+                                 "<release_tag> <expected_version> <ipa_path>"),
     "upload-release"          : (upload_release,             5,
                                  "<release_name> <release_tag> <commit_sha> <repo> <upstream_tag_recommended> [is_stable]"),}
 

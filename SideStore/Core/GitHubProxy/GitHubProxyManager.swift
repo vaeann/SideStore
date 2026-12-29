@@ -13,7 +13,9 @@
 //  is remembered. Manual 测速 tests the current pick
 //  (1/5/10 MB, timed from the first byte), or from the
 //  pick downward through the list when 连续测速 is on;
-//  each result re-sorts the list at once, dead ones are
+//  the testing row shows live speed and percent, results
+//  update in place, and the list re-sorts only after the
+//  user leaves it (Ann 2026-12-29), dead ones are
 //  marked 暂不可用. Downloads use the pick, rotate to
 //  the next only on failure or a stall (never for being
 //  slow), and go direct when all fail.
@@ -134,7 +136,19 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
     @Published private(set) var probeSizeMB: Int
     @Published private(set) var continuousTest: Bool
     @Published private(set) var testingBase: String?
+    /// Live progress of the mirror being tested, shown
+    /// in its row instead of 测速中… (Ann 2026-12-29).
+    @Published private(set) var testingSpeedMBs = 0.0
+    @Published private(set) var testingPercent = 0
     var isTesting: Bool { isRefreshingList || isMeasuringSpeed }
+    var testingDetail: String
+    {
+        String(format: "%.1f MB/s · %d%%", testingSpeedMBs, testingPercent)
+    }
+    /// Whether the mirror list is on screen. Results do
+    /// not re-sort it while it is open, so rows do not
+    /// jump under the user's finger (Ann 2026-12-29).
+    private var isListVisible = false
 
     /// In-flight list refresh / manual test, so turning
     /// the switch off can cancel it instead of letting
@@ -193,7 +207,8 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
             refreshTask = nil
             isRefreshingList = false
             isMeasuringSpeed = false
-            testingBase = nil
+            clearTestingProgress()
+            sortEntriesIfListHidden()
         }
     }
 
@@ -237,6 +252,48 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
         }
     }
 
+    /// Mirror list appeared: hold the row order until
+    /// the user leaves, even if a test finishes inside.
+    @MainActor func listDidAppear()
+    {
+        isListVisible = true
+    }
+
+    /// Mirror list left: now re-sort by the measured
+    /// speeds. A test still running re-sorts when it
+    /// finishes, unless the user comes back first.
+    @MainActor func listDidDisappear()
+    {
+        isListVisible = false
+        if !isMeasuringSpeed
+        {
+            sortEntries()
+        }
+    }
+
+    @MainActor private func sortEntries()
+    {
+        Self.defaultsLock.withLock {
+            entries = GitHubProxyEntry.sorted(entries)
+            persistState()
+        }
+    }
+
+    @MainActor private func sortEntriesIfListHidden()
+    {
+        if !isListVisible
+        {
+            sortEntries()
+        }
+    }
+
+    @MainActor private func clearTestingProgress()
+    {
+        testingBase = nil
+        testingSpeedMBs = 0
+        testingPercent = 0
+    }
+
     // MARK: - List refresh / manual speed test
 
     /// App launch hook.
@@ -261,8 +318,9 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
 
     /// Manual 测速: test the current pick; with
     /// 连续测速 on, continue downward through the
-    /// list. Each result re-sorts at once, the pick
-    /// stays (Ann 2026-12-26).
+    /// list. Results update in place and the list
+    /// re-sorts after the user leaves it, the pick
+    /// stays (Ann 2026-12-26, re-sort 2026-12-29).
     @MainActor func testManually()
     {
         guard isEnabled, !isTesting, let current = currentEntry else { return }
@@ -294,7 +352,8 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
         refreshTask = nil
         isRefreshingList = false
         isMeasuringSpeed = false
-        testingBase = nil
+        clearTestingProgress()
+        sortEntriesIfListHidden()
     }
 
     @MainActor private func measure(_ queue: [GitHubProxyEntry],
@@ -304,8 +363,9 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
             if generation == refreshGeneration
             {
                 isMeasuringSpeed = false
-                testingBase = nil
+                clearTestingProgress()
                 refreshTask = nil
+                sortEntriesIfListHidden()
             }
         }
         for entry in queue
@@ -313,7 +373,20 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
             guard isEnabled, !Task.isCancelled,
                   generation == refreshGeneration else { return }
             testingBase = entry.base
+            testingSpeedMBs = 0
+            testingPercent = 0
+            let base = entry.base
             let measured = await Self.measureSpeed(entry, sizeMB: sizeMB)
+            { [weak self] speed, percent in
+                DispatchQueue.main.async
+                {
+                    guard let self,
+                          generation == self.refreshGeneration,
+                          self.testingBase == base else { return }
+                    self.testingSpeedMBs = speed
+                    self.testingPercent = percent
+                }
+            }
             guard isEnabled, !Task.isCancelled,
                   generation == refreshGeneration else { return }
             Self.defaultsLock.withLock {
@@ -321,7 +394,10 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
                 {
                     entries[index] = measured
                 }
-                entries = GitHubProxyEntry.sorted(entries)
+                // No re-sort here: the row stays where it
+                // is until the user leaves the list.
+                // Downloads still sort by speed at once
+                // (candidatePlan), only the display waits.
                 persistState()
             }
         }
@@ -419,7 +495,8 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
     /// the stream at the target keeps a mirror that
     /// ignores Range from sending the whole IPA.
     private nonisolated static func measureSpeed(_ entry: GitHubProxyEntry,
-                                                 sizeMB: Int) async -> GitHubProxyEntry
+                                                 sizeMB: Int,
+                                                 onProgress: @escaping @Sendable (Double, Int) -> Void) async -> GitHubProxyEntry
     {
         var result = entry
         result.measuredSpeedMBs = nil
@@ -435,7 +512,8 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
         configuration.timeoutIntervalForResource = 30
         // Count received data chunks, not bytes: byte-by-
         // byte counting throttles the probe itself.
-        let probe = SpeedProbeDelegate(targetBytes: targetBytes)
+        let probe = SpeedProbeDelegate(targetBytes: targetBytes,
+                                       onProgress: onProgress)
         let probeSession = URLSession(configuration: configuration,
                                       delegate: probe,
                                       delegateQueue: nil)
@@ -463,6 +541,7 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
     private final class SpeedProbeDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable
     {
         private let targetBytes: Int
+        private let onProgress: @Sendable (Double, Int) -> Void
         private let lock = NSLock()
         private var received = 0
         /// First bytes seen, checked against the zip
@@ -482,10 +561,14 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
         private var firstByteTask: Task<Void, Never>?
         private var slowTask: Task<Void, Never>?
         private var finished = false
+        private var lastProgressPercent = -1
+        private var lastProgressTime: TimeInterval = 0
 
-        init(targetBytes: Int)
+        init(targetBytes: Int,
+             onProgress: @escaping @Sendable (Double, Int) -> Void)
         {
             self.targetBytes = targetBytes
+            self.onProgress = onProgress
         }
 
         func run(session: URLSession, request: URLRequest) async -> (bytes: Int, total: Int, elapsed: TimeInterval, slow: Bool)?
@@ -562,11 +645,12 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
                         didReceive data: Data)
         {
-            let verdict = lock.withLock { () -> (total: Int, badHeader: Bool, isFirst: Bool) in
+            let verdict = lock.withLock { () -> (total: Int, badHeader: Bool, isFirst: Bool, progress: (speed: Double, percent: Int)?) in
+                let now = CFAbsoluteTimeGetCurrent()
                 let isFirst = firstByteTime == nil
                 if isFirst
                 {
-                    firstByteTime = CFAbsoluteTimeGetCurrent()
+                    firstByteTime = now
                     firstChunkBytes = data.count
                 }
                 received += data.count
@@ -574,7 +658,25 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
                 {
                     header.append(data.prefix(4 - header.count))
                 }
-                return (received, hasBadHeader, isFirst)
+                // Live speed the same way the final result
+                // is timed: bytes after the first chunk
+                // over time since the first byte. Report
+                // on each percent step, and at least every
+                // 0.25 s so a slow mirror still moves.
+                let elapsed = max(now - (firstByteTime ?? now), 0.001)
+                let speed = Double(max(received - firstChunkBytes, 0))
+                    / elapsed / 1_000_000
+                let percent = min(100, received * 100 / targetBytes)
+                let shouldReport = !hasBadHeader
+                    && (percent != lastProgressPercent
+                        || now - lastProgressTime >= 0.25)
+                if shouldReport
+                {
+                    lastProgressPercent = percent
+                    lastProgressTime = now
+                }
+                return (received, hasBadHeader, isFirst,
+                        shouldReport ? (speed: speed, percent: percent) : nil)
             }
             if verdict.badHeader
             {
@@ -582,6 +684,10 @@ final class GitHubProxyManager: ObservableObject, @unchecked Sendable
                 dataTask.cancel()
                 finish(nil)
                 return
+            }
+            if let progress = verdict.progress
+            {
+                onProgress(progress.speed, progress.percent)
             }
             if verdict.isFirst
             {
@@ -734,10 +840,22 @@ private struct GitHubProxyTestButton: View
     }
 }
 
+/// Testing-row green: the C preview's dark green on
+/// light backgrounds, system green on dark ones so it
+/// stays readable (Ann 2026-12-29: A layout, C color,
+/// no capsule).
+private func testingGreenColor(for scheme: ColorScheme) -> Color
+{
+    scheme == .dark
+        ? .green
+        : Color(red: 24 / 255, green: 128 / 255, blue: 56 / 255)
+}
+
 /// Current-mirror row shown under the GitHub加速 toggle.
 struct GitHubProxyCurrentRow: View
 {
     @ObservedObject var manager = GitHubProxyManager.shared
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View
     {
@@ -754,8 +872,12 @@ struct GitHubProxyCurrentRow: View
                     Text("当前镜像")
                         .foregroundStyle(.primary)
                     Text(subtitle)
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
+                        .font(.footnote.weight(
+                            manager.isMeasuringSpeed ? .semibold : .regular))
+                        .foregroundColor(manager.isMeasuringSpeed
+                            ? testingGreenColor(for: colorScheme)
+                            : .secondary)
+                        .monospacedDigit()
                 }
             }
             Spacer()
@@ -768,7 +890,12 @@ struct GitHubProxyCurrentRow: View
     {
         if manager.isMeasuringSpeed
         {
-            return "测速中…"
+            if let base = manager.testingBase,
+               let entry = manager.entries.first(where: { $0.base == base })
+            {
+                return "\(entry.name) · \(manager.testingDetail)"
+            }
+            return manager.testingDetail
         }
         if manager.isRefreshingList
         {
@@ -802,6 +929,7 @@ private func detailParts(for entry: GitHubProxyEntry) -> [String]
 struct GitHubProxyListView: View
 {
     @ObservedObject var manager = GitHubProxyManager.shared
+    @Environment(\.colorScheme) private var colorScheme
     var body: some View
     {
         List
@@ -838,21 +966,29 @@ struct GitHubProxyListView: View
                                 .foregroundStyle(.primary)
                             Spacer()
                             Text(detail(for: entry))
-                                .font(.subheadline)
-                                .foregroundColor(.secondary)
+                                .font(.subheadline.weight(
+                                    manager.testingBase == entry.base
+                                        ? .bold : .regular))
+                                .foregroundColor(
+                                    manager.testingBase == entry.base
+                                        ? testingGreenColor(for: colorScheme)
+                                        : .secondary)
+                                .monospacedDigit()
                         }
                     }
                 }
             }
         }
         .navigationTitle("GitHub镜像")
+        .onAppear { manager.listDidAppear() }
+        .onDisappear { manager.listDidDisappear() }
     }
 
     private func detail(for entry: GitHubProxyEntry) -> String
     {
         if manager.testingBase == entry.base
         {
-            return "测速中…"
+            return manager.testingDetail
         }
         if entry.reachable == false
         {

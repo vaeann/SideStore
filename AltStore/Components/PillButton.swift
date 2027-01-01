@@ -237,6 +237,32 @@ class PillButton: UIButton
 }
 
 extension PillButton {
+    /// Expiry pill title: "6天23时" at a day or more,
+    /// "23小时" under a day, "59分钟" under an hour.
+    /// Rounded to the nearest hour (minute under an hour)
+    /// so a just-refreshed app reads "7天0时" instead of
+    /// dropping to "6天23时" seconds after refreshing.
+    static func expirationTitle(from currentDate: Date, to expirationDate: Date) -> String {
+        let interval = expirationDate.timeIntervalSince(currentDate)
+        guard interval > 0 else {
+            return String(format: NSLocalizedString("%dm", comment: "Minutes remaining until expiry"), 0)
+        }
+
+        if interval < 60 * 60 {
+            let minutes = Int(interval / 60)
+            if minutes < 60 {
+                return String(format: NSLocalizedString("%dm", comment: "Minutes remaining until expiry"), minutes)
+            }
+        }
+
+        let totalHours = Int(interval / (60 * 60))
+        if totalHours < 24 {
+            return String(format: NSLocalizedString("%dh", comment: "Hours remaining until expiry"), totalHours)
+        }
+
+        return String(format: NSLocalizedString("%dd%dh", comment: "Days and hours remaining until expiry"), totalHours / 24, totalHours % 24)
+    }
+
     func configure(for installedApp: InstalledApp) {
         let currentDate = Date()
         let expirationDate = installedApp.expirationDate
@@ -249,11 +275,7 @@ extension PillButton {
         } else if isExpired || installedApp.certificateStatus == .expired {
             self.setDisplayState(.expired)
         } else {
-            let formatter = DateComponentsFormatter()
-            formatter.unitsStyle = .full
-            formatter.allowedUnits = [.day, .hour, .minute]
-            formatter.maximumUnitCount = 1
-            let title = formatter.string(from: currentDate, to: expirationDate) ?? ""
+            let title = PillButton.expirationTitle(from: currentDate, to: expirationDate)
             let days = Calendar.current.dateComponents([.day], from: currentDate, to: expirationDate).day ?? 0
             
             if case .valid(let isCrossSigned) = installedApp.certificateStatus, isCrossSigned {

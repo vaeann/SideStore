@@ -44,6 +44,7 @@ final class AppIDsViewController: UICollectionViewController
         super.viewDidLoad()
         
         self.navigationController?.additionalSafeAreaInsets.top = 20
+        self.navigationController?.view.tintColor = .altPrimary
         self.doneBarButtonItem = self.navigationItem.rightBarButtonItem
         
         NotificationCenter.default.addObserver(self, selector: #selector(AppIDsViewController.themeColorDidChange(_:)), name: ThemeManager.themeDidChangeNotification, object: nil)
@@ -114,17 +115,7 @@ private extension AppIDsViewController
                 
                 cell.bannerView.buttonLabel.isHidden = false
 
-                let currentDate = Date()
-
-                let formatter = DateComponentsFormatter()
-                formatter.unitsStyle = .full
-                formatter.includesApproximationPhrase = false
-                formatter.includesTimeRemainingPhrase = false
-                formatter.allowedUnits = [.minute, .hour, .day]
-                formatter.maximumUnitCount = 1
-
-                let timeInterval = formatter.string(from: currentDate, to: expirationDate)
-                let timeIntervalText = timeInterval ?? NSLocalizedString("Unknown", comment: "")
+                let timeIntervalText = PillButton.expirationTitle(from: Date(), to: expirationDate)
                 cell.bannerView.button.setTitle(timeIntervalText.uppercased(), for: .normal)
                 
                 attributedAccessibilityLabel.mutableString.append(timeIntervalText)
@@ -163,6 +154,7 @@ private extension AppIDsViewController
     {
         // Cells read the theme color when configured; reload so
         // they pick up the new one.
+        self.navigationController?.view.tintColor = .altPrimary
         self.collectionView.reloadData()
     }
     

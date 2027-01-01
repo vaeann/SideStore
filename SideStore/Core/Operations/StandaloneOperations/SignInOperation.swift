@@ -173,9 +173,31 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
         do {
             return try await self.signIn(appleID: appleID, password: password)
         } catch {
-            guard Self.isIdentityRejected(error), !self.verificationRequested else { throw error }
-            AnisetteConfigManager.shared.noteSerialIdentityRejected()
-            self.debugLog("[SignInOperation] Identity rejected (-29004), prompting for identity retry.")
+            // Ann (2027-01-01): opt-in serial auto-switch.
+            // -20970 with the switch on: do not surface the
+            // error, switch to a random serial and retry
+            // sign-in exactly once. A second refusal (or any
+            // other error) surfaces unchanged. Never after a
+            // verification code was requested.
+            if Self.isSerialRejected(error), !self.verificationRequested,
+               AnisetteConfigManager.shared.isSerialAutoSwitchEnabled {
+                let random = await AnisetteConfigManager.shared.switchToRandomSerialNumber()
+                self.debugLog("[SignInOperation] Serial rejected (-20970), auto-switching to random serial \(random) and retrying once.")
+                do {
+                    return try await self.signIn(appleID: appleID, password: password)
+                } catch {
+                    // A -29004 on the retry is the identity
+                    // problem, not the serial: fall through
+                    // to the identity-retry prompt below.
+                    guard Self.isIdentityRejected(error), !self.verificationRequested else { throw error }
+                    AnisetteConfigManager.shared.noteSerialIdentityRejected()
+                    self.debugLog("[SignInOperation] Identity rejected (-29004) after serial switch, prompting for identity retry.")
+                }
+            } else {
+                guard Self.isIdentityRejected(error), !self.verificationRequested else { throw error }
+                AnisetteConfigManager.shared.noteSerialIdentityRejected()
+                self.debugLog("[SignInOperation] Identity rejected (-29004), prompting for identity retry.")
+            }
         }
 
         var attempted = 0
@@ -242,11 +264,19 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
     private var identityRetryTask: Task<(ALTAccount, ALTAppleAPISession)?, Error>?
 
     private static func isIdentityRejected(_ error: Error) -> Bool {
+        Self.serverErrorCode(error) == -29004
+    }
+
+    private static func isSerialRejected(_ error: Error) -> Bool {
+        Self.serverErrorCode(error) == -20970
+    }
+
+    private static func serverErrorCode(_ error: Error) -> Int {
         if let serverError = error as? ServerError,
            case .underlyingError(let code, _) = serverError {
-            return code == -29004
+            return code
         }
-        return (error as NSError).code == -29004
+        return (error as NSError).code
     }
 
     private func signIn(appleID: String, password: String) async throws -> (ALTAccount, ALTAppleAPISession) {

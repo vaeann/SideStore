@@ -80,7 +80,45 @@ public actor AnisetteConfigManager {
     // the identity: nil means made without one (AnisetteKit's
     // default "0" goes out instead, as before), and existing
     // identities are never given one after the fact.
-    private static let newIdentitySerialNumber = "C02000000000"
+    // Ann (2027-01-01): C02000000000 was blacklisted
+    // (-20970); new identities use the next value.
+    // Identities already made keep their stored serial.
+    public nonisolated static let defaultSerialNumber = "C02000010000"
+    private static let newIdentitySerialNumber = defaultSerialNumber
+
+    public nonisolated var isSerialAutoSwitchEnabled: Bool {
+        get { UserDefaults.standard.isAnisetteSerialAutoSwitchEnabled }
+        set { UserDefaults.standard.isAnisetteSerialAutoSwitchEnabled = newValue }
+    }
+
+    /// A random serial in the same shape as the default
+    /// (C02 + 9 digits), never the blacklisted value and
+    /// never `excluding` (the one just refused).
+    public nonisolated static func randomSerialNumber(excluding: String? = nil) -> String {
+        while true {
+            let digits = (0..<9).map { _ in String(Int.random(in: 0...9)) }.joined()
+            let candidate = "C02" + digits
+            if candidate != "C02000000000" && candidate != excluding {
+                return candidate
+            }
+        }
+    }
+
+    /// Switches the hand-set serial to a fresh random one
+    /// and persists it (UserDefaults + config file, via
+    /// saveConfig), so the input in Client Config shows it
+    /// and later sign-ins keep using it. Only called for
+    /// the opt-in -20970 auto-switch retry.
+    public func switchToRandomSerialNumber() -> String {
+        var config = loadConfig()
+        let current = config.customSerialNumber.flatMap { $0.isEmpty ? nil : $0 }
+            ?? identitySnapshot().serialNumber
+            ?? Self.defaultSerialNumber
+        let random = Self.randomSerialNumber(excluding: current)
+        config.customSerialNumber = random
+        saveConfig(config)
+        return random
+    }
     // How many identities with the serial Apple may refuse in
     // one sign-in before the next are made without: every
     // sideloader sends the same one, so Apple can stop taking

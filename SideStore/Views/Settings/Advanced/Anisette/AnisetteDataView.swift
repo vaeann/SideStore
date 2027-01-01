@@ -21,6 +21,7 @@ class AnisetteDataViewModel: ObservableObject {
     @Published var customXcodeVersion: String = ""
     
     @Published var isOfflineMode: Bool = false
+    @Published var isSerialAutoSwitchEnabled: Bool = false
     @Published var isLoading: Bool = false
     
     @Published var viewMode: Int = 0 // 0 = Interactive, 1 = Raw JSON
@@ -35,6 +36,7 @@ class AnisetteDataViewModel: ObservableObject {
     
     func loadData() async {
         isOfflineMode = AnisetteConfigManager.shared.isOfflineMode
+        isSerialAutoSwitchEnabled = AnisetteConfigManager.shared.isSerialAutoSwitchEnabled
         let config = await AnisetteConfigManager.shared.loadConfig()
         clientInfo = config.clientInfo
         userAgent = config.userAgent
@@ -119,6 +121,8 @@ class AnisetteDataViewModel: ObservableObject {
     }
     
     func reset() async {
+        isSerialAutoSwitchEnabled = false
+        AnisetteConfigManager.shared.isSerialAutoSwitchEnabled = false
         let config = await AnisetteConfigManager.shared.resetToDefaults()
         clientInfo = config.clientInfo
         userAgent = config.userAgent
@@ -292,6 +296,40 @@ struct AnisetteDataView: View {
             }
 
             if viewModel.viewMode == 0 {
+                // SECTION 0: SERIAL NUMBER (Ann 2027-01-01)
+                // Empty means the default serial for new
+                // identities; a value here is hand-set and
+                // wins. Random fills the field; Save
+                // Overrides below persists it, like every
+                // other field on this page. The auto-switch
+                // toggle applies immediately.
+                Section {
+                    HStack(spacing: 8) {
+                        TextField(AnisetteConfigManager.defaultSerialNumber, text: $viewModel.customSerialNumber)
+                            .font(.system(size: 13, design: .monospaced))
+                            .foregroundColor(.primary)
+                            .autocapitalization(.allCharacters)
+                            .disableAutocorrection(true)
+                        SwiftUI.Button {
+                            viewModel.customSerialNumber = AnisetteConfigManager.randomSerialNumber(
+                                excluding: viewModel.customSerialNumber.isEmpty ? AnisetteConfigManager.defaultSerialNumber : viewModel.customSerialNumber
+                            )
+                        } label: {
+                            Text("Random")
+                        }
+                        .buttonStyle(.borderless)
+                    }
+
+                    Toggle("Auto Switch", isOn: $viewModel.isSerialAutoSwitchEnabled)
+                        .onChange(of: viewModel.isSerialAutoSwitchEnabled) { enabled in
+                            AnisetteConfigManager.shared.isSerialAutoSwitchEnabled = enabled
+                        }
+                } header: {
+                    Text("Serial Number")
+                } footer: {
+                    Text("Leave empty to use the default serial number. When Auto Switch is on, a sign-in refused with -20970 silently retries once with a random serial number.")
+                }
+
                 // SECTION 1: PRIMARY CLIENT HEADERS
                 Section {
                     headerFieldRow(
@@ -327,13 +365,6 @@ struct AnisetteDataView: View {
                         headerKey: "X-Apple-I-MD-LU",
                         text: $viewModel.customLocalUserID,
                         placeholder: "0"
-                    )
-
-                    headerFieldRow(
-                        title: "Serial Number",
-                        headerKey: "X-Apple-I-SRL-NO",
-                        text: $viewModel.customSerialNumber,
-                        placeholder: AppConstants.Anisette.defaultDeviceSerialNumber
                     )
 
                     headerFieldRow(

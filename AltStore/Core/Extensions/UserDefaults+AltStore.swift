@@ -92,6 +92,14 @@ public extension UserDefaults
         get { self.string(forKey: #function) }
         set { self.set(newValue, forKey: #function) }
     }
+    // Ann (2027-01-01): opt-in only. When on, a -20970
+    // sign-in refusal silently retries once with a random
+    // serial number. Default off (bool(forKey:) is false
+    // when unset), so existing users see no change.
+    @objc var isAnisetteSerialAutoSwitchEnabled: Bool {
+        get { self.bool(forKey: #function) }
+        set { self.set(newValue, forKey: #function) }
+    }
     @objc var customAnisetteRoutingInfo: String? {
         get { self.string(forKey: #function) }
         set { self.set(newValue, forKey: #function) }

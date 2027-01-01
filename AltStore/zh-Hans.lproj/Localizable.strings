@@ -55,6 +55,9 @@
 "%d days" = "%d 天";
 "%d devices" = "%d 台设备";
 "%d features" = "%d 项功能";
+"%dd%dh" = "%d天%d时";
+"%dh" = "%d小时";
+"%dm" = "%d分钟";
 "%d items" = "%d 项";
 "%d registered" = "已注册 %d 项";
 "%d registered on portal" = "开发者平台已注册 %d 项";
@@ -275,6 +278,7 @@
 "Auto-Fix AppGroup IDs" = "自动修复 App Group ID";
 "Auto-Launch App After Install" = "安装后自动启动应用";
 "Auto-Rotation" = "自动旋转";
+"Auto Switch" = "自动切换";
 "AutoFill Credential Provider" = "自动填充凭据提供程序";
 "Automatically fix App Group casing mismatches" = "自动修复 App Group 大小写不一致";
 "Automatically open apps after installation completes" = "安装完成后自动打开应用";
@@ -1386,6 +1390,7 @@
 "Raw Dump" = "原始转储";
 "Raw Inspection" = "原始内容检查";
 "Raw JSON" = "原始 JSON";
+"Random" = "随机";
 "Raw Type Identifier" = "原始类型标识符";
 "Reachable" = "可达";
 "Reaching catalog source '%@'..." = "正在连接目录软件源“%@”……";
@@ -1603,6 +1608,7 @@
 "Send Email" = "发送邮件";
 "Send Feedback" = "发送反馈";
 "Serial Number" = "序列号";
+"Leave empty to use the default serial number. When Auto Switch is on, a sign-in refused with -20970 silently retries once with a random serial number." = "留空使用默认序列号。开启自动切换后，登录报 -20970 时不提示，自动换随机序列号重试一次。";
 "Serial Number (dec)" = "序列号（十进制）";
 "Serial Number (hex)" = "序列号（十六进制）";
 "Serial: " = "序列号：";

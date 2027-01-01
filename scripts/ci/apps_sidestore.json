@@ -55,39 +55,47 @@
         {
           "releases": [
             {
+              "version": "0.7.0.165",
+              "date": "2026-12-29T09:54:22Z",
+              "localizedDescription": "稳定版，转正自每夜构建 0.7.0.165。\n\n更新内容：\n- 免回环直连：有 Lockdown 记录不用开回环软件，Wi-Fi 直接续签、安装，纯蜂窝开个人热点直连；刷新、安装、删除、停用、导出、JIT 全走直连，真失败才退回环\n- 后台续签先检查续签模式，再按直连/回环、Wi-Fi/蜂窝分路自动跑\n- 配对文件可导入、导出合并文件，两份记录一个文件备份恢复\n- 修复 Apple ID 登录失败（-20970）：登录请求补报应用名；新身份带序列号登录，过 -29004 更稳\n- 登录撞 -29004 时弹窗可选自动换身份重试，次数可选 10/20/30\n- 登录页新增「Anisette 服务器设置」，可直接换服务器、改客户端设置、重置 adi.pb\n- GitHub 镜像改版：全部镜像显示，测速中绿色实时速度加百分比，退出列表才重排，测速可手动停止\n- 快捷指令下载与操作教程改为应用内卡片打开，教程按现版本重写并配图\n- 源里安装、更新失败重试复用已下载包，不用重新下载\n- 控制台日志保留 7 天，清理缓存连 Payloads 一起删并有吐司反馈",
+              "downloadURL": "https://github.com/vaeann/SideStore/releases/download/v0.7.0.165/SideStore.ipa",
+              "size": 20864188,
+              "sha256": "bdfacc6bec3bf759bbda34f6279da17cf3db925d9f933263a8c72ad198410993"
+            },
+            {
+              "version": "0.7.0.147",
               "date": "2026-12-25T10:21:01Z",
-              "downloadURL": "https://github.com/vaeann/SideStore/releases/download/v0.7.0.147/SideStore.ipa",
               "localizedDescription": "稳定版，转正自每夜构建 0.7.0.147。\n\n更新内容：\n- 新增 GitHub 镜像：拉取镜像列表显示最快 5 个供手动选择，点测速逐个实测全部镜像后重选最快 5 个，下载失败自动换下一个并断点续传\n- 本机 Anisette 与「使用本地 VPN」默认关闭，默认客户端配置改为可正常登录的一套，新装可直接登录\n- 刷新宿主自己时缓存无包改读本体包，修复 targetAppBundle is nil 报错\n- 自定义应用 ID 改居中弹窗：液态玻璃按钮、颜色跟随主题、点空白不关闭\n- 下载横条流畅滑动与黄橙渐变美化",
-              "size": 20677259,
-              "version": "0.7.0.147"
+              "downloadURL": "https://github.com/vaeann/SideStore/releases/download/v0.7.0.147/SideStore.ipa",
+              "size": 20677259
             },
             {
+              "version": "0.7.0.134",
               "date": "2026-12-23T10:49:01Z",
-              "downloadURL": "https://github.com/vaeann/SideStore/releases/download/v0.7.0.134/SideStore.ipa",
               "localizedDescription": "稳定版，转正自每夜构建 0.7.0.134。\n\n更新内容：\n- 下载改为极简版：应用页顶部横条显示下载进度，下载失败弹窗询问是否重试并支持断点续传\n- 链接安装失败重试复用已下载包，不再重复下载\n- 安装卡片与正式卡交替衔接，删除时药丸显示「正在删除」\n- Anisette 服务器列表检测超时放宽至 20 秒，自动检测间隔改为 5 分钟\n- 修复新装卡片 100% 时整卡变色、临时卡「安装失败」未汉化\n- 健康图标定宽显示，不再挤压加号按钮",
-              "size": 20592793,
-              "version": "0.7.0.134"
+              "downloadURL": "https://github.com/vaeann/SideStore/releases/download/v0.7.0.134/SideStore.ipa",
+              "size": 20592793
             },
             {
+              "version": "0.7.0.110",
               "date": "2026-12-12T08:05:01Z",
-              "downloadURL": "https://github.com/vaeann/SideStore/releases/download/v0.7.0.110/SideStore.ipa",
               "localizedDescription": "稳定版，转正自每夜构建 0.7.0.110。\n\n更新内容：\n- 设置重构：新增「应用续签」分组，续签与回环、操作教程说明集中管理\n- 蜂窝续签改为一支「蜂窝回环控制」指令，前台操作两跳完成；下载完成后才开启回环，避免影响代理下载\n- 健康指示改为四态，代理回环真连验证并限制在 2 秒内返回，健康页检测流程优化\n- 新增自动检查更新开关；缓存包只保留最新一份并显示缓存大小\n- 主题管理器移入显示组，续签页按钮跟随自定义主题色\n- 应用页显示服务器状态，宿主卡片图标跟随桌面图标\n- 到期提醒档位调整为 24/6/1 小时，移除源新闻通知与静默续签",
-              "size": 20461209,
-              "version": "0.7.0.110"
+              "downloadURL": "https://github.com/vaeann/SideStore/releases/download/v0.7.0.110/SideStore.ipa",
+              "size": 20461209
             },
             {
+              "version": "0.7.0.71",
               "date": "2026-12-07T23:00:52Z",
-              "downloadURL": "https://github.com/vaeann/SideStore/releases/download/v0.7.0.71/SideStore.ipa",
               "localizedDescription": "稳定版，转正自每夜构建 0.7.0.71。\n\n更新内容：\n- 更新提示中点击「立即更新」后，自动跳转至应用页面\n- 来源页面、应用详情页面及历史版本安装或更新后，自动跳转至应用页面",
-              "size": 18974044,
-              "version": "0.7.0.71"
+              "downloadURL": "https://github.com/vaeann/SideStore/releases/download/v0.7.0.71/SideStore.ipa",
+              "size": 18974044
             },
             {
+              "version": "0.7.0.65",
               "date": "2026-12-06T18:40:06Z",
-              "downloadURL": "https://github.com/vaeann/SideStore/releases/download/v0.7.0.65/SideStore.ipa",
               "localizedDescription": "稳定版，转正自每夜构建 0.7.0.65。",
-              "size": 18976262,
-              "version": "0.7.0.65"
+              "downloadURL": "https://github.com/vaeann/SideStore/releases/download/v0.7.0.65/SideStore.ipa",
+              "size": 18976262
             }
           ],
           "track": "stable"

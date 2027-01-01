@@ -3597,10 +3597,19 @@ private extension MyAppsViewController
                 cell.deactivateBadge?.transform = CGAffineTransform.identity.scaledBy(x: 0.33, y: 0.33)
             }
             
-            cell.bannerView.button.configure(for: installedApp)
-            cell.bannerView.button.isIndicatingActivity = false
-            cell.bannerView.configure(for: installedApp, action: .custom(cell.bannerView.button.title(for: .normal) ?? ""))
-            cell.bannerView.subtitleLabel.text = Self.restingSubtitle(for: installedApp)
+            // No animation on the resting pill
+            // writes (Ann 2027-01-01): applyRowProgress
+            // below overwrites the day count with the
+            // percentage while a job runs, and an
+            // animated day-count write showed through
+            // on every reload — the pill jumped
+            // between time and percentage.
+            UIView.performWithoutAnimation {
+                cell.bannerView.button.configure(for: installedApp)
+                cell.bannerView.button.isIndicatingActivity = false
+                cell.bannerView.configure(for: installedApp, action: .custom(cell.bannerView.button.title(for: .normal) ?? ""))
+                cell.bannerView.subtitleLabel.text = Self.restingSubtitle(for: installedApp)
+            }
 
 
             if cell.bundleIdentifier != installedApp.bundleIdentifier
@@ -3612,8 +3621,10 @@ private extension MyAppsViewController
             
             let currentDate = Date()
             let isExpired = currentDate > installedApp.expirationDate
-            cell.bannerView.buttonLabel.isHidden = isExpired || installedApp.certificateStatus == .revoked
-            cell.bannerView.buttonLabel.text = NSLocalizedString("Expires in", comment: "")
+            UIView.performWithoutAnimation {
+                cell.bannerView.buttonLabel.isHidden = isExpired || installedApp.certificateStatus == .revoked
+                cell.bannerView.buttonLabel.text = NSLocalizedString("Expires in", comment: "")
+            }
             
             // The pill's single dispatch lives in the
             // banner (Ann 2026-12-16); configuration
@@ -3665,6 +3676,9 @@ private extension MyAppsViewController
 
             // Applied last so it wins over the countdown
             // configuration above while a job is running.
+            // Only the title writes are unanimated (in
+            // showRowProgress); the fill glide and entry
+            // crossfade stay animated (Ann 2027-01-01).
             self.applyRowProgress(to: cell, installedApp: installedApp)
         }
         dataSource.prefetchHandler = { (item, indexPath) in
@@ -3728,11 +3742,12 @@ private extension MyAppsViewController
             cell.deactivateBadge?.alpha = 0.0
             cell.deactivateBadge?.transform = CGAffineTransform.identity.scaledBy(x: 0.5, y: 0.5)
             
-            cell.bannerView.button.isIndicatingActivity = false
-            cell.bannerView.configure(for: installedApp, action: .custom(NSLocalizedString("ACTIVATE", comment: "")))
-            cell.bannerView.subtitleLabel.text = Self.restingSubtitle(for: installedApp)
-            
-            cell.bannerView.button.tintColor = tintColor
+            UIView.performWithoutAnimation {
+                cell.bannerView.button.isIndicatingActivity = false
+                cell.bannerView.configure(for: installedApp, action: .custom(NSLocalizedString("ACTIVATE", comment: "")))
+                cell.bannerView.subtitleLabel.text = Self.restingSubtitle(for: installedApp)
+                cell.bannerView.button.tintColor = tintColor
+            }
             cell.bannerView.pillActionHandler = { [weak self] _ in
                 self?.activate(installedApp)
             }

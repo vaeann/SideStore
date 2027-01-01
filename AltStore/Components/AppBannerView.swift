@@ -678,6 +678,31 @@ extension AppBannerView
         }
         self.buttonLabel.isHidden = false
         self.buttonLabel.textColor = self.savedButtonLabelColor
+
+        // Write the percentage before the entry
+        // crossfade (Ann 2027-01-01): on a reused
+        // or reset row the configure path has just
+        // written the day count, and a snapshot
+        // taken before this write faded the day
+        // count in and out over the percentage —
+        // the pill appeared to jump between the
+        // two, worst when several reloads landed
+        // together on returning to the foreground.
+        self.button.isIndicatingActivity = false
+        self.button.progress = nil
+        // No numeric roll (Ann 2026-12-15): the
+        // percentage changes in place, and only
+        // when it actually changes.
+        self.displayedPercent = fraction * 100
+        let percentTitle = "\(Int((fraction * 100).rounded()))%"
+        if self.button.title(for: .normal) != percentTitle
+        {
+            UIView.performWithoutAnimation {
+                self.button.setTitle(percentTitle, for: .normal)
+                self.button.layoutIfNeeded()
+            }
+        }
+
         if entering
         {
             UIView.transition(with: self.buttonLabel, duration: 0.25, options: [.transitionCrossDissolve, .allowUserInteraction]) {
@@ -692,13 +717,6 @@ extension AppBannerView
             self.buttonLabel.text = stageText
             self.button.tintColor = deepened
         }
-
-        self.button.isIndicatingActivity = false
-        self.button.progress = nil
-        // No numeric roll (Ann 2026-12-15): the
-        // percentage changes in place.
-        self.displayedPercent = fraction * 100
-        self.button.setTitle("\(Int((fraction * 100).rounded()))%", for: .normal)
     }
 
     /// Deletion paint (Ann 2026-12-20): no
